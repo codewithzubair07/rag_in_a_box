@@ -39,6 +39,8 @@ import javax.sql.DataSource
  *                          `RuntimeConfigManager`. By default the configuration file's, fixed.
  * @param collectionConfigs per-collection chunking configs; without them every document is
  *                          chunked with the runtime settings
+ * @param documentLock      what keeps writes of one document apart across servers; `create` and
+ *                          `createWithPermissions` use PostgreSQL advisory locks
  */
 class RAGService(
   config: AppConfig,
@@ -48,11 +50,12 @@ class RAGService(
   providerRegistry: ProviderRegistry = ProviderRegistry.default,
   dataSource: Option[DataSource] = None,
   runtimeSettings: Option[RuntimeSettings] = None,
-  collectionConfigs: Option[CollectionConfigRegistry] = None
+  collectionConfigs: Option[CollectionConfigRegistry] = None,
+  documentLock: DocumentLock = DocumentLock.none
 ) {
 
   private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings)
-  private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs)
+  private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
   private val queries = new QueryService(pipelines)
   private val stats = new StatsService(pipelines, documentRegistry, chunkStore)
   private val system = new SystemInfoService(config, pipelines, documentRegistry)
@@ -498,12 +501,14 @@ object RAGService {
     dataSource: DataSource,
     providerRegistry: ProviderRegistry = ProviderRegistry.default,
     runtimeSettings: Option[RuntimeSettings] = None,
-    collectionConfigs: Option[CollectionConfigRegistry] = None
+    collectionConfigs: Option[CollectionConfigRegistry] = None,
+    documentLock: Option[DocumentLock] = None
   ): IO[RAGService] =
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
-      service = new RAGService(config, registry, chunks, None, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs)
+      lock = documentLock.getOrElse(DocumentLock.forDatabase(config.database))
+      service = new RAGService(config, registry, chunks, None, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
       _ <- warmUp(service)
     } yield service
 
@@ -516,6 +521,8 @@ object RAGService {
    * @param searchIndex Pre-configured SearchIndex for permission-aware operations
    * @param runtimeSettings the runtime-modifiable settings (see the class description)
    * @param collectionConfigs per-collection chunking configs
+   * @param documentLock one writer per document; by default PostgreSQL advisory locks over
+   *                     connections of their own to `config.database`
    */
   def createWithPermissions(
     config: AppConfig,
@@ -523,12 +530,14 @@ object RAGService {
     searchIndex: SearchIndex,
     providerRegistry: ProviderRegistry = ProviderRegistry.default,
     runtimeSettings: Option[RuntimeSettings] = None,
-    collectionConfigs: Option[CollectionConfigRegistry] = None
+    collectionConfigs: Option[CollectionConfigRegistry] = None,
+    documentLock: Option[DocumentLock] = None
   ): IO[RAGService] =
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
-      service = new RAGService(config, registry, chunks, Some(searchIndex), providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs)
+      lock = documentLock.getOrElse(DocumentLock.forDatabase(config.database))
+      service = new RAGService(config, registry, chunks, Some(searchIndex), providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
       // Every ingest in permission mode needs the default collection, and vectors left without
       // a collection by earlier versions are unsearchable until migrated into it.
       migrated <- service.ensureDefaultCollection
