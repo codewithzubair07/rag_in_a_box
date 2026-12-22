@@ -4,6 +4,7 @@ import scala.compiletime.uninitialized
 import org.llm4s.ragbox.testkit.TestAuth.*
 
 import cats.effect.IO
+import cats.effect.unsafe.{IORuntime, Scheduler}
 import cats.effect.unsafe.implicits.global
 import io.circe.parser._
 import io.circe.syntax._
@@ -15,7 +16,11 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterEach
 import org.llm4s.ragbox.testkit.{MockRAGService, InMemoryQueryLogRegistry, TestFixtures}
+import org.llm4s.ragbox.auth.Principal
 import org.llm4s.ragbox.model._
+import org.llm4s.ragbox.service.RAGService
+
+import scala.concurrent.duration._
 
 class QueryRoutesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach {
 
@@ -61,6 +66,30 @@ class QueryRoutesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     val responseBody = response.as[String].unsafeRunSync()
     responseBody should include("This is the mock answer")
     responseBody should include("contexts")
+  }
+
+  it should "log a latency that a change of the server's clock does not skew" in {
+    @volatile var clockChange = 0L
+    val clock = new Scheduler {
+      def sleep(delay: FiniteDuration, task: Runnable): Runnable = global.scheduler.sleep(delay, task)
+      def nowMillis(): Long = global.scheduler.nowMillis() + clockChange
+      def monotonicNanos(): Long = global.scheduler.monotonicNanos()
+    }
+    val service = new MockRAGService() {
+      override def answer(
+        principal: Principal, question: String, collectionPattern: String, topK: Option[Int], overrides: RAGService.SettingsOverride
+      ): IO[QueryResponse] =
+        IO { clockChange = (-1).hour.toMillis } *> super.answer(principal, question, collectionPattern, topK, overrides)
+    }
+    val request = Request[IO](Method.POST, uri"/api/v1/query").withEntity("""{"question": "What is RAG?"}""")
+      .withContentType(`Content-Type`(MediaType.application.json))
+    val runtime = IORuntime.builder().setScheduler(clock, () => ()).build()
+    try QueryRoutes.routes(service, queryLogRegistry).asAdmin.orNotFound.run(request).unsafeRunSync()(using runtime)
+    finally runtime.shutdown()
+
+    val logged = queryLogRegistry.list(None, None, None).unsafeRunSync()._1
+    logged should have size 1
+    logged.head.totalLatencyMs should (be >= 0 and be < 60000)
   }
 
   it should "include usage information" in {
