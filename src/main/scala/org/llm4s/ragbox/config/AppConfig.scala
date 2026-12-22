@@ -126,6 +126,8 @@ final case class AppConfig(
       case _ => // OK
     }
 
+    RuntimeConfigManager.topKError(rag.search.topK).foreach(e => errors += s"RAG_TOP_K: $e (got ${rag.search.topK})")
+
     // Unknown reranking / query-transform strategies fail at startup, not on the first query
     rag.reranking.normalizedStrategy.left.foreach(errors += _)
     rag.queryTransform.normalizedStrategy.left.foreach(errors += _)
