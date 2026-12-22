@@ -37,8 +37,9 @@ behaviour was last reworked.
   delete, clear-all only with `?all=true` (#28)
 - Sync API for external ingesters: status, document states (`include`, `since`), batch check,
   prune with dry run; scoped access tokens (#33, #38)
-- Built-in sources: directory, URL, web crawler, database (JDBC) and S3, on an interval
-  schedule; each source syncs only its own documents, and the bookkeeping survives restarts (#33)
+- Built-in sources: directory, URL, web crawler, database (JDBC) and S3, on a cron or
+  interval schedule; each source syncs only its own documents, and the bookkeeping survives
+  restarts (#33)
 - Ingestion policy: directory ingestion only under allowed roots; URL and crawler ingestion only
   to public addresses unless allowed (SSRF) (#37)
 
@@ -120,10 +121,8 @@ llm4s's own. What ragbox still adds, because llm4s has no hook for it:
 ### Later
 - Real-time directory watching (NIO `WatchService`) with debouncing
 - More connectors: GCS, Azure Blob, Confluence, SharePoint, Google Drive
-- Cron schedules for ingestion (today schedules are intervals; see the configuration guide)
 - Incremental S3 listing (llm4s `DocumentLoader.loadChanged`), which needs each object's version kept in
   ragbox's document registry
-- Query-log ids in query responses, so API clients can send feedback
 - Evaluation datasets and offline scoring (RAGAS-style) alongside the online experiments
 
 ---
@@ -138,5 +137,5 @@ llm4s's own. What ragbox still adds, because llm4s has no hook for it:
 | Vector store | PostgreSQL + pgvector through llm4s; hybrid search with PostgreSQL full-text |
 | Schema | Flyway migrations owned by ragbox; llm4s owns its vector, keyword and permission tables |
 | Providers | Whatever llm4s's provider registry offers; no provider names hard-coded in ragbox |
-| Schedules | Intervals (`30m`, `6h`, `daily`), not cron |
+| Schedules | Cron expressions, `hourly` / `daily` / `weekly`, or intervals (`30m`, `6h`) |
 | Docs | Jekyll site in `docs/`, OpenAPI spec in `admin-ui/public/openapi.yaml` |

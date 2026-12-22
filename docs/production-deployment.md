@@ -562,7 +562,10 @@ After the same upgrade, check that:
 - custom `systemPrompt`s ask for `[n]` citations, if you want them.
 - clients that name a `collection` only in a document's `metadata`, in permission mode, expect the
   document in that collection (it used to go to `default`); see
-  [Which collection](/api/documents#target-collection).
+  [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
+  `403` when their metadata uses the key `collection` for anything but a collection they can query:
+  rename the key, or name the right one in the `collection` field.
+- API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
 - the log has no warning about access tokens with both the admin scope and a collection list. They can
   no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
   keep their list when they act for a user, so requests outside it get `403` (without permission mode,

@@ -156,7 +156,7 @@ class RuntimeConfigManager private (
    * Get configuration change history.
    */
   def getHistory(page: Int, pageSize: Int): IO[ConfigHistoryResponse] = ConnectionPool.withConnection(dataSource) { connection =>
-    val offset = (page - 1) * pageSize
+    val offset = (page - 1).toLong * pageSize
 
     // Get total count
     val countStmt = connection.createStatement()
@@ -176,7 +176,7 @@ class RuntimeConfigManager private (
     val stmt = connection.prepareStatement(sql)
     try {
       stmt.setInt(1, pageSize)
-      stmt.setInt(2, offset)
+      stmt.setLong(2, offset)
       val rs = stmt.executeQuery()
       val changes = scala.collection.mutable.ArrayBuffer.empty[ConfigChange]
       while (rs.next()) {
@@ -417,6 +417,12 @@ object RuntimeConfigManager {
       chunkOverlap = request.chunkOverlap.filterNot(_ => fields("chunkOverlap"))
     )
 
+  /** What is wrong with a `topK`, a setting's or a request's, if anything. */
+  def topKError(topK: Int): Option[String] =
+    if (topK < 1) Some("topK must be at least 1")
+    else if (topK > 100) Some("topK must be at most 100")
+    else None
+
   /**
    * Validate proposed changes against `current`. Pure.
    */
@@ -425,10 +431,8 @@ object RuntimeConfigManager {
     val warnings = scala.collection.mutable.ArrayBuffer.empty[String]
 
     request.topK.foreach { v =>
-      val (valid, error) = if (v < 1) (false, Some("topK must be at least 1"))
-        else if (v > 100) (false, Some("topK must be at most 100"))
-        else (true, None)
-      validations += SettingValidation("topK", valid, current.topK.toString, v.toString, error)
+      val error = topKError(v)
+      validations += SettingValidation("topK", error.isEmpty, current.topK.toString, v.toString, error)
     }
 
     request.fusionStrategy.foreach { v =>

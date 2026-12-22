@@ -116,7 +116,7 @@ GET /api/v1/config/runtime
     "chunkOverlap": 150
   },
   "lastModified": "2026-01-15T10:30:00Z",
-  "hotSettings": ["topK", "fusionStrategy", "rrfK", "systemPrompt", "llmModel", "llmTemperature"],
+  "hotSettings": ["topK", "fusionStrategy", "rrfK", "systemPrompt", "llmTemperature"],
   "warmSettings": ["chunkingStrategy", "chunkSize", "chunkOverlap"]
 }
 ```

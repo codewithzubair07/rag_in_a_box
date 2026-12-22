@@ -8,7 +8,7 @@ import org.http4s.circe._
 import org.http4s.circe.CirceEntityCodec._
 import org.http4s.dsl.io._
 import org.llm4s.rag.permissions._
-import org.llm4s.ragbox.config.AppConfig
+import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{QueryLogRegistryBase, QueryLogging}
 import org.llm4s.ragbox.service.{AnswerEvent, ExperimentService, InvalidRequestError, RAGService}
@@ -72,7 +72,7 @@ object QueryRoutes {
         // Validate query input
         validation = InputValidation.validateQuery(body.query)
         response <- InputValidation.toResponse(validation)
-          .orElse(topKError("topK", body.topK))
+          .orElse(topKError(body.topK))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
@@ -133,13 +133,14 @@ object QueryRoutes {
     includeMetadata: Boolean = true
   )
 
-  /** 400 for a `topK` below 1, which llm4s refuses. */
-  private def topKError(field: String, topK: Option[Int]): Option[IO[Response[IO]]] =
-    topK.filter(_ < 1).map(k => BadRequest(ErrorResponse.badRequest(s"$field must be at least 1 (got $k)").asJson))
+  /** 400 for a `topK` the runtime settings would not accept either. `parent` is the path of the object it is in. */
+  private def topKError(topK: Option[Int], parent: String = ""): Option[IO[Response[IO]]] =
+    topK.flatMap(k => RuntimeConfigManager.topKError(k).map(error =>
+      BadRequest(ErrorResponse.badRequest(s"$parent$error (got $k)").asJson)))
 
-  /** 400 for a setting out of range: `topK` below 1, `llmTemperature` outside 0 to 2, `similarityThreshold` outside 0 to 1. */
+  /** 400 for a setting out of range: `topK` outside 1 to 100, `llmTemperature` outside 0 to 2, `similarityThreshold` outside 0 to 1. */
   private def settingsError(body: QueryRequest): Option[IO[Response[IO]]] =
-    topKError("topK", body.topK).orElse(topKError("overrides.topK", body.overrides.flatMap(_.topK))).orElse(body.overrides.flatMap { o =>
+    topKError(body.topK).orElse(topKError(body.overrides.flatMap(_.topK), "overrides.")).orElse(body.overrides.flatMap { o =>
       o.llmTemperature.collect {
         case t if t.isNaN || t < 0 || t > 2 => s"overrides.llmTemperature must be between 0 and 2 (got $t)"
       }.orElse(o.similarityThreshold.collect {

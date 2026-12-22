@@ -3399,6 +3399,7 @@ components:
         topK:
           type: integer
           minimum: 1
+          maximum: 100
         fusionStrategy:
           type: string
         systemPrompt:
@@ -3430,6 +3431,7 @@ components:
         topK:
           type: integer
           minimum: 1
+          maximum: 100
         includeMetadata:
           type: boolean
           default: true
@@ -3515,6 +3517,7 @@ components:
         topK:
           type: integer
           minimum: 1
+          maximum: 100
         collection:
           type: string
     SearchResponse:

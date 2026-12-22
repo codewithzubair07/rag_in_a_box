@@ -41,6 +41,7 @@ test.describe('Chat', () => {
   })
 
   test('streams /query/stream as raw server-sent events', async ({ request }) => {
+    await createDocument(request)
     const response = await request.post('/api/v1/query/stream', { data: { question: 'What does the fox do?' } })
     expect(response.ok()).toBeTruthy()
     expect(response.headers()['content-type']).toContain('text/event-stream')

@@ -161,50 +161,12 @@ object Main extends IOApp {
         .withShutdownTimeout(shutdownTimeout)
         .build
         .evalTap(_ => logger.info(s"Server started on http://${config.server.host}:${config.server.port}"))
-        .evalTap(_ => logEndpoints())
         // In the background: a long run must not hold up the schedule and session cleanup
         .evalTap(_ => supervisor.supervise(runOnStartupIngestion(config, app.ingestionService)))
         .evalTap(_ => app.startBackgroundTasks(supervisor))
         .evalTap(_ => logger.info("Server ready. Press Ctrl+C to stop"))
       _ <- Resource.onFinalize(logger.info(s"Shutting down (waiting up to $shutdownTimeout for open connections)..."))
     } yield server
-  }
-
-  /**
-   * Log all available endpoints at startup.
-   */
-  private def logEndpoints(): IO[Unit] = {
-    val endpoints = Seq(
-      "Document Endpoints:",
-      "  POST   /api/v1/documents      - Upload document",
-      "  PUT    /api/v1/documents/{id} - Upsert document (idempotent)",
-      "  GET    /api/v1/documents      - List documents",
-      "  DELETE /api/v1/documents/{id} - Delete document",
-      "  GET    /api/v1/collections    - List collections",
-      "",
-      "Sync Endpoints:",
-      "  GET  /api/v1/sync/status      - Get sync status",
-      "  GET  /api/v1/sync/documents   - List synced document IDs",
-      "  POST /api/v1/sync             - Mark sync complete (prune)",
-      "",
-      "Query Endpoints:",
-      "  POST /api/v1/query            - Query with answer",
-      "  POST /api/v1/search           - Search only",
-      "",
-      "Ingestion Endpoints:",
-      "  POST /api/v1/ingest/directory - Ingest from directory",
-      "  POST /api/v1/ingest/url       - Ingest from URLs",
-      "  POST /api/v1/ingest/run       - Run all configured sources",
-      "",
-      "Config & Health:",
-      "  GET  /api/v1/config           - Get configuration",
-      "  GET  /health                  - Health check",
-      "  GET  /health/ready            - Readiness check",
-      "",
-      "Admin UI:",
-      "  GET  /admin                   - Admin Dashboard"
-    )
-    logger.debug(endpoints.mkString("\n"))
   }
 
   /**
