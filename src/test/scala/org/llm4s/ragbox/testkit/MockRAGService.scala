@@ -4,7 +4,7 @@ import cats.effect.IO
 import org.llm4s.ragbox.config._
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{DocumentEntry, DocumentRegistry}
-import org.llm4s.ragbox.service.RAGService
+import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.llm4s.ragbox.store.ChunkStore
 
 import java.time.Instant
@@ -194,7 +194,8 @@ class MockRAGService(
     content: String,
     metadata: Map[String, String],
     providedHash: Option[String],
-    sourceId: Option[String]
+    sourceId: Option[String],
+    check: DocumentCheck
   ): IO[DocumentUpsertResponse] = {
     val hash = providedHash.getOrElse(computeHash(content))
     // Record the owner, as the real upsert does
@@ -202,7 +203,7 @@ class MockRAGService(
       documentRegistry.get(documentId).flatMap(_.fold(IO.unit)(e => documentRegistry.put(e.copy(sourceId = Some(s)))))
     )
 
-    documentRegistry.get(documentId).flatMap {
+    documentRegistry.get(documentId).flatTap(check).flatMap {
       case Some(existing) if existing.contentHash == hash =>
         IO.pure(DocumentUpsertResponse(documentId, existing.chunkCount, "unchanged", "Document unchanged"))
 
@@ -219,7 +220,7 @@ class MockRAGService(
     }.flatTap(_ => claim)
   }
 
-  override def deleteDocument(documentId: String): IO[Unit] = {
+  override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = documentRegistry.get(documentId).flatMap(check) >> {
     deleteCalls = deleteCalls :+ documentId
     errorToThrow match {
       case Some(e) => IO.raiseError(e)

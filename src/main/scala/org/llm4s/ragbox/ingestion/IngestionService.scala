@@ -5,7 +5,7 @@ import cats.syntax.all._
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.s3.S3Loader
-import org.llm4s.ragbox.service.RAGService
+import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 
@@ -457,7 +457,7 @@ class IngestionService(
   private def removeUnlistedDocuments(sourceId: String, seenIds: Set[String]): IO[Int] =
     ragService.listSourceDocumentIds(sourceId).flatMap { owned =>
       owned.filterNot(seenIds.contains).toList.traverse { id =>
-        ragService.deleteDocument(id).attempt.flatTap {
+        ragService.deleteDocument(id, DocumentCheck.ownedBy(sourceId)).attempt.flatTap {
           case Left(e) => IO(logger.warn(s"$sourceId: failed to remove '$id': ${e.getMessage}"))
           case Right(_) => IO.unit
         }

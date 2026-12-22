@@ -47,6 +47,13 @@ import scala.util.Using
  * before the vectors change until the last write, the entry admits only who may read both the old
  * and the new version (see [[restrictWhileIncomplete]]). If the ingest fails, or the server stops
  * and restarts, the entry is made to describe the vectors again (see [[repairIncomplete]]).
+ *
+ * '''One writer per document.''' Every write of a document - ingest, upsert, delete - holds the
+ * document's [[DocumentLock]] from its first read to its last write, on every server, so two
+ * writes of one document never interleave their steps. The lock is taken once, by the public entry
+ * point, and the private steps it calls take none (the lock is not reentrant). What a caller decided
+ * before the lock was taken, such as that the document may be written, is checked again under it
+ * (see [[DocumentCheck]]).
  */
 final class DocumentIngestion(
   config: AppConfig,
@@ -54,7 +61,8 @@ final class DocumentIngestion(
   documentRegistry: DocumentRegistry,
   chunkStore: ChunkStore,
   dataSource: Option[DataSource],
-  collectionConfigs: Option[CollectionConfigRegistry]
+  collectionConfigs: Option[CollectionConfigRegistry],
+  documentLock: DocumentLock = DocumentLock.none
 ) {
   import RAGService.DefaultCollection
 
@@ -83,8 +91,10 @@ final class DocumentIngestion(
     if (pipelines.hasPermissions)
       ingestWithPermissions(metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata)
     else
-      ingestAndRegister(documentId, content, DocumentIngestion.contentHash(content), metadata, sourceId = None).map { result =>
-        DocumentUploadResponse(documentId, result.chunks, s"Successfully ingested ${result.chunks} chunks")
+      documentLock.withLock(documentId) {
+        ingestAndRegister(documentId, content, DocumentIngestion.contentHash(content), metadata, sourceId = None).map { result =>
+          DocumentUploadResponse(documentId, result.chunks, s"Successfully ingested ${result.chunks} chunks")
+        }
       }
 
   /**
@@ -117,8 +127,11 @@ final class DocumentIngestion(
    * Delete a document by ID: its vectors, its visible chunks and its registry entry. In permission
    * mode llm4s's `RAG.deleteDocument` removes it from every collection.
    */
-  def deleteDocument(documentId: String): IO[Unit] =
-    deleteVectors(documentId) *> chunkStore.deleteByDocument(documentId) *> documentRegistry.remove(documentId)
+  def deleteDocument(documentId: String, check: DocumentCheck = DocumentCheck.none): IO[Unit] =
+    documentLock.withLock(documentId) {
+      documentRegistry.get(documentId).flatMap(check) *>
+        deleteVectors(documentId) *> chunkStore.deleteByDocument(documentId) *> documentRegistry.remove(documentId)
+    }
 
   private def deleteVectors(documentId: String): IO[Unit] =
     pipelines.withCurrent(r => blockingResult(r.deleteDocument(documentId)))
@@ -146,9 +159,10 @@ final class DocumentIngestion(
     content: String,
     metadata: Map[String, String],
     providedHash: Option[String],
-    sourceId: Option[String] = None
+    sourceId: Option[String] = None,
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    upsertFrom(sourceId, documentId, content, metadata, providedHash)
+    upsertFrom(sourceId, documentId, content, metadata, providedHash, check)
 
   /**
    * Upsert a document on behalf of an ingestion source, recording the source as its owner.
@@ -169,7 +183,8 @@ final class DocumentIngestion(
     documentId: String,
     content: String,
     metadata: Map[String, String],
-    providedHash: Option[String]
+    providedHash: Option[String],
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
     if (pipelines.hasPermissions)
       upsertWithPermissions(
@@ -178,24 +193,29 @@ final class DocumentIngestion(
         content = content,
         metadata = metadata,
         providedHash = providedHash,
-        sourceId = sourceId
+        sourceId = sourceId,
+        check = check
       )
-    else upsertWithoutPermissions(documentId, content, metadata, providedHash, sourceId)
+    else upsertWithoutPermissions(documentId, content, metadata, providedHash, sourceId, check)
 
   private def upsertWithoutPermissions(
     documentId: String,
     content: String,
     metadata: Map[String, String],
     providedHash: Option[String],
-    sourceId: Option[String]
+    sourceId: Option[String],
+    check: DocumentCheck
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
-    documentRegistry.get(documentId).flatMap {
-      case Some(existing) if existing.contentHash == contentHash =>
-        claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
-      case existing =>
-        ingestAndRegister(documentId, content, contentHash, metadata, sourceId)
-          .map(_.copy(action = if (existing.isDefined) "updated" else "created"))
+    // The registry is read and written under one lock, so the hash it is compared with is current
+    documentLock.withLock(documentId) {
+      documentRegistry.get(documentId).flatTap(check).flatMap {
+        case Some(existing) if existing.contentHash == contentHash =>
+          claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
+        case existing =>
+          ingestAndRegister(documentId, content, contentHash, metadata, sourceId)
+            .map(_.copy(action = if (existing.isDefined) "updated" else "created"))
+      }
     }
   }
 
@@ -361,14 +381,16 @@ final class DocumentIngestion(
 
   /**
    * Delete the documents not in `keepDocumentIds` (garbage collection after a sync). A document
-   * that fails to delete is skipped.
+   * that fails to delete, or changes before its lock is held, is skipped.
    *
    * @return how many were deleted
    */
   def pruneDocuments(keepDocumentIds: Set[String]): IO[Int] =
-    documentRegistry.findOrphans(keepDocumentIds).flatMap { toDelete =>
-      toDelete.toList.traverse(id => deleteDocument(id).attempt.map(_.isRight)).map(_.count(identity))
-    }
+    documentRegistry.findOrphans(keepDocumentIds)
+      // Every entry is read before the first delete, which may wait
+      .flatMap(_.toList.traverse(documentRegistry.get))
+      .flatMap(_.flatten.traverse(picked => deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)))
+      .map(_.count(identity))
 
   /**
    * Ingest a document with permission controls.
@@ -384,7 +406,9 @@ final class DocumentIngestion(
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty
   ): IO[DocumentUploadResponse] =
-    ingestIntoCollection(collectionPath, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None)
+    documentLock.withLock(documentId) {
+      ingestIntoCollection(collectionPath, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None)
+    }
 
   /**
    * Ingest into a collection: chunk the document once (with its collection's chunking, see
@@ -465,7 +489,8 @@ final class DocumentIngestion(
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty,
     providedHash: Option[String] = None,
-    sourceId: Option[String] = None
+    sourceId: Option[String] = None,
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
 
@@ -474,16 +499,19 @@ final class DocumentIngestion(
       ingestIntoCollection(collectionPath, documentId, content, metadata, readableBy, contentHash, sourceId)
         .map(result => DocumentUpsertResponse(result.documentId, result.chunks, action, result.message))
 
-    (DocumentIngestion.parsePath(collectionPath), documentRegistry.get(documentId)).flatMapN {
-      case (path, Some(existing))
-          if existing.contentHash == contentHash &&
-            existing.collection.getOrElse(DefaultCollection) == path.value &&
-            existing.readableBy == readableBy.map(_.value) =>
-        // Content, collection and access list unchanged - skip re-indexing
-        claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
+    // One lock covers the registry read that decides "unchanged" and the writes that follow it
+    documentLock.withLock(documentId) {
+      (DocumentIngestion.parsePath(collectionPath), documentRegistry.get(documentId).flatTap(check)).flatMapN {
+        case (path, Some(existing))
+            if existing.contentHash == contentHash &&
+              existing.collection.getOrElse(DefaultCollection) == path.value &&
+              existing.readableBy == readableBy.map(_.value) =>
+          // Content, collection and access list unchanged - skip re-indexing
+          claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
 
-      case (_, existing) =>
-        ingest(if (existing.isDefined) "updated" else "created")
+        case (_, existing) =>
+          ingest(if (existing.isDefined) "updated" else "created")
+      }
     }
   }
 
@@ -537,8 +565,9 @@ final class DocumentIngestion(
    * document again. An entry registered for a new document that got no vectors is removed. One
    * whose vectors do not all agree stays restricted.
    *
-   * shortcut: another replica's ingest running at this moment is not detected, so its entry may
-   * admit the old readers until it finishes; needs a lock per document if that ever matters
+   * At startup ([[restoreReaders]], all documents) another replica's ingest running at this moment
+   * is not detected, so its entry may admit the old readers until it finishes. After a failed
+   * ingest (one document) the caller holds the document's [[DocumentLock]], so nothing races it.
    */
   private def repairIncomplete(documentId: Option[String]): IO[Int] =
     dataSource.fold(IO.pure(0)) { ds =>

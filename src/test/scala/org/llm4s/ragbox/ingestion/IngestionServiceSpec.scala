@@ -1,5 +1,6 @@
 package org.llm4s.ragbox.ingestion
 
+import org.llm4s.ragbox.service.DocumentCheck
 import org.llm4s.ragbox.testkit.TestAuth.*
 
 import cats.effect.{Deferred, IO}
@@ -263,7 +264,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     @volatile var closed = false
     val service = new MockRAGService() {
       override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq("kept", "gone"))
-      override def deleteDocument(documentId: String): IO[Unit] = IO { deleted = deleted :+ documentId }
+      override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO { deleted = deleted :+ documentId }
     }
     val loader = new DocumentLoader {
       def load(): Iterator[LoadResult] = Iterator(LoadResult.Unchanged("s3://bucket/kept", "kept"))
@@ -308,7 +309,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
           metadata: Map[String, String]
         ): IO[DocumentUpsertResponse] = IO.pure(DocumentUpsertResponse(documentId, 1, "created", "ok"))
         override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(s"$site/gone", s"$site/c"))
-        override def deleteDocument(documentId: String): IO[Unit] = IO { deleted = deleted :+ documentId }
+        override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO { deleted = deleted :+ documentId }
       }
       val config = IngestionConfig(
         enabled = true,

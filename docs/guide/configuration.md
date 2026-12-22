@@ -51,7 +51,7 @@ PostgreSQL with pgvector is required for vector storage.
 | `PG_PASSWORD` | `rag` | Database password |
 | `PG_TABLE_NAME` | `rag_embeddings` | Table for vector embeddings |
 | `DATABASE_URL` | - | Alternative: full connection URL (overrides the settings above) |
-| `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
+| `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup (see below) |
 | `PERMISSIONS_REQUIRED` | `false` | Fail startup if permission-based RAG cannot be initialized (see below) |
 
@@ -579,7 +579,12 @@ Runs can always be started with `POST /api/v1/ingest/run`.
 
 ### Several replicas
 
-Replicas sharing a database coordinate their ingestion runs, so `INGEST_SCHEDULE` and
+Replicas sharing a database write a document one at a time: each ingest, upsert and delete holds a
+PostgreSQL session-level advisory lock for that document, on a separate pool of up to
+`DB_POOL_SIZE` connections. Session locks do not work through a connection pooler in transaction
+mode (e.g. PgBouncer `pool_mode = transaction`).
+
+They also coordinate their ingestion runs, so `INGEST_SCHEDULE` and
 `INGEST_ON_STARTUP` can be set on every replica:
 
 - Each source has a cluster-wide lock, a PostgreSQL session-level advisory lock. A run takes
@@ -598,8 +603,8 @@ Replicas sharing a database coordinate their ingestion runs, so `INGEST_SCHEDULE
   locks with it.
 - Each running run holds its lock on a **dedicated connection**, opened when the run starts and
   closed when it ends, outside the `DB_POOL_SIZE` pool (so a long run never ties up a pooled
-  connection). Allow for them in PostgreSQL's `max_connections`: per replica, `DB_POOL_SIZE`
-  plus one for a run of the configured sources plus one per concurrent one-shot directory
+  connection). Allow for them in PostgreSQL's `max_connections`: per replica, twice `DB_POOL_SIZE`
+  (the pool and the document locks) plus one for a run of the configured sources plus one per concurrent one-shot directory
   ingest. Connection poolers in transaction mode (e.g. PgBouncer `pool_mode = transaction`) do
   not keep session-level locks; connect ragbox to PostgreSQL directly or in session mode.
 - `GET /api/v1/ingest/status` reports `running` for the replica that answers.

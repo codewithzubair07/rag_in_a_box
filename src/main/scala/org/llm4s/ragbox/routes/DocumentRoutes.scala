@@ -15,7 +15,7 @@ import org.llm4s.rag.permissions.CollectionPath
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentEntry
 import org.llm4s.ragbox.routes.Params.{opt, withValid, Page, PageSize, Paging, Since}
-import org.llm4s.ragbox.service.RAGService
+import org.llm4s.ragbox.service.{DocumentCheck, ForbiddenError, RAGService}
 import org.llm4s.ragbox.service.RagPipelines.blockingResult
 import org.llm4s.ragbox.validation.InputValidation
 
@@ -151,7 +151,7 @@ object DocumentRoutes {
   private def invalidBody(details: String): IO[Response[IO]] =
     BadRequest(ErrorResponse.badRequest("Invalid request body", Some(details)).asJson)
 
-  private def batchDelete(ragService: RAGService, batchReq: BatchDeleteRequest): IO[Response[IO]] =
+  private def batchDelete(ragService: RAGService, principal: Principal, batchReq: BatchDeleteRequest): IO[Response[IO]] =
     if (batchReq.dryRun.getOrElse(false)) {
       // Dry run - check which documents exist
       for {
@@ -170,7 +170,7 @@ object DocumentRoutes {
       // Actually delete the documents
       for {
         results <- batchReq.documentIds.toList.traverse { id =>
-          ragService.deleteDocument(id).attempt.map(r => id -> r.isRight)
+          ragService.deleteDocument(id, mayWrite(ragService, principal)).attempt.map(r => id -> r.isRight)
         }
         deleted = results.filter(_._2).map(_._1)
         failed = results.filterNot(_._2).map(_._1)
@@ -231,6 +231,18 @@ object DocumentRoutes {
               case None => operation
             })
         }
+      }
+
+  /**
+   * [[requireWriteAccess]]'s check of an existing document, run again once the write holds the
+   * document's lock: the document can change while the write waits.
+   */
+  private def mayWrite(ragService: RAGService, principal: Principal): DocumentCheck = entry =>
+    if (principal.isAdmin) IO.unit
+    else
+      entry.traverse_ { e =>
+        Access.of(ragService, principal).flatMap(access =>
+          IO.raiseUnless(access.document(e))(ForbiddenError(s"Not allowed to use document '${e.documentId}'")))
       }
 
   /**
@@ -408,7 +420,7 @@ object DocumentRoutes {
           // The target collection must be allowed, and so must the document if it exists
           case None => writeInto(ragService, principal, body.collection, body.metadata.getOrElse(Map.empty), Seq(id)) { (collection, metadata) =>
             // The document belongs to `source` (default `api`), so that source's sync prunes it
-            ragService.upsertAs(id, body.content, metadata, collection, body.readableBy, body.contentHash, Some(source)).flatMap { upserted =>
+            ragService.upsertAs(id, body.content, metadata, collection, body.readableBy, body.contentHash, Some(source), mayWrite(ragService, principal)).flatMap { upserted =>
               if (upserted.action == "created") Created(upserted.asJson) else Ok(upserted.asJson)
             }
           }
@@ -431,7 +443,7 @@ object DocumentRoutes {
     case DELETE -> Root / "api" / "v1" / "documents" / id as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsWrite) {
         requireWriteAccess(ragService, principal, ids = Seq(id)) {
-          ragService.deleteDocument(id) *> NoContent()
+          ragService.deleteDocument(id, mayWrite(ragService, principal)) *> NoContent()
         }
       }
 
@@ -563,7 +575,7 @@ object DocumentRoutes {
           case (_, Right(Some(batchReq))) =>
             InputValidation.withValidation(InputValidation.validateBatchSize(batchReq.documentIds.size)) {
               Authz.requireScope(principal, TokenScope.DocumentsWrite) {
-                requireWriteAccess(ragService, principal, ids = batchReq.documentIds)(batchDelete(ragService, batchReq))
+                requireWriteAccess(ragService, principal, ids = batchReq.documentIds)(batchDelete(ragService, principal, batchReq))
               }
             }
         }

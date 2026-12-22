@@ -76,8 +76,9 @@ Response example:
    `DATABASE_URL`, when set, overrides the `PG_*` settings.
 
 4. Check for connection pool exhaustion:
-   - Each instance uses one pool of `DB_POOL_SIZE` connections (default 10)
-   - Check PostgreSQL `max_connections` against replicas x `DB_POOL_SIZE`
+   - Each instance uses a pool of `DB_POOL_SIZE` connections (default 10), another of the same
+     size for document locks, and one connection per ingestion run
+   - Check PostgreSQL `max_connections` against replicas x (2 x `DB_POOL_SIZE` + 2)
 
 #### RAG Instance Failed
 

@@ -6,6 +6,7 @@ import cats.syntax.all._
 import org.llm4s.error.LLMError
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.model._
+import org.llm4s.ragbox.service.DocumentCheck
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
 import org.llm4s.ragbox.testkit.{InMemoryChunkStore, InMemoryDocumentRegistry, MockCollectionStore, MockPrincipalStore, TestAuth, TestFixtures}
 import org.llm4s.vectorstore.{MetadataFilter, ScoredRecord}
@@ -63,11 +64,11 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
       IO { calls += "ingestDocument" -> (documentId, metadata) }.as(uploaded)
     override def ingestWithPermissions(path: String, documentId: String, content: String, metadata: Map[String, String], readableBy: Set[PrincipalId]): IO[DocumentUploadResponse] =
       IO { calls += "ingestWithPermissions" -> (path, documentId, readableBy) }.as(uploaded)
-    override def upsertDocument(documentId: String, content: String, metadata: Map[String, String], hash: Option[String], sourceId: Option[String]): IO[DocumentUpsertResponse] =
+    override def upsertDocument(documentId: String, content: String, metadata: Map[String, String], hash: Option[String], sourceId: Option[String], check: DocumentCheck): IO[DocumentUpsertResponse] =
       IO { calls += "upsertDocument" -> (documentId, hash) }.as(upserted)
     override def upsertWithPermissions(
       path: String, documentId: String, content: String, metadata: Map[String, String], readableBy: Set[PrincipalId],
-      hash: Option[String], sourceId: Option[String]
+      hash: Option[String], sourceId: Option[String], check: DocumentCheck
     ): IO[DocumentUpsertResponse] =
       IO { calls += "upsertWithPermissions" -> (path, documentId, readableBy, hash) }.as(upserted)
   }
