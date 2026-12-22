@@ -217,7 +217,7 @@ class QueryLogRegistry(dataSource: DataSource) extends QueryLogRegistryBase {
       val total = if (countRs.next()) countRs.getInt(1) else 0
 
       // Get paginated results
-      val offset = (page - 1) * pageSize
+      val offset = (page - 1).toLong * pageSize
       val sql =
         s"""SELECT id, query_text, collection_pattern, user_id,
            |       embedding_latency_ms, search_latency_ms, llm_latency_ms, total_latency_ms,
@@ -244,7 +244,7 @@ class QueryLogRegistry(dataSource: DataSource) extends QueryLogRegistryBase {
           idx += 1
         }
         stmt.setInt(idx, pageSize)
-        stmt.setInt(idx + 1, offset)
+        stmt.setLong(idx + 1, offset)
 
         val rs = stmt.executeQuery()
         val entries = scala.collection.mutable.ArrayBuffer.empty[QueryLogEntry]

@@ -112,7 +112,7 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
   }
 
   override def listChunks(page: Int, pageSize: Int): IO[ChunkListResponse] = ConnectionPool.withConnection(dataSource) { connection =>
-    val offset = (page - 1) * pageSize
+    val offset = (page - 1).toLong * pageSize
 
     // Get total count
     val countStmt = connection.createStatement()
@@ -133,7 +133,7 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
     val stmt = connection.prepareStatement(sql)
     try {
       stmt.setInt(1, pageSize)
-      stmt.setInt(2, offset)
+      stmt.setLong(2, offset)
       val rs = stmt.executeQuery()
       val chunks = scala.collection.mutable.ArrayBuffer.empty[ChunkInfo]
       while (rs.next()) {

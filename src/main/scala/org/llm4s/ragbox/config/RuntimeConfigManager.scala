@@ -156,7 +156,7 @@ class RuntimeConfigManager private (
    * Get configuration change history.
    */
   def getHistory(page: Int, pageSize: Int): IO[ConfigHistoryResponse] = ConnectionPool.withConnection(dataSource) { connection =>
-    val offset = (page - 1) * pageSize
+    val offset = (page - 1).toLong * pageSize
 
     // Get total count
     val countStmt = connection.createStatement()
@@ -176,7 +176,7 @@ class RuntimeConfigManager private (
     val stmt = connection.prepareStatement(sql)
     try {
       stmt.setInt(1, pageSize)
-      stmt.setInt(2, offset)
+      stmt.setLong(2, offset)
       val rs = stmt.executeQuery()
       val changes = scala.collection.mutable.ArrayBuffer.empty[ConfigChange]
       while (rs.next()) {
