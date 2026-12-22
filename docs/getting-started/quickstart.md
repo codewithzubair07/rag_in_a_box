@@ -74,7 +74,7 @@ overrides them.)
 
 ## Option 3: From Source
 
-Requires JDK 21, sbt and Node.js 20+.
+Requires JDK 21, sbt and Node.js 22.22.2+.
 
 ```bash
 # 1. PostgreSQL with pgvector, on localhost:15432 (the default the server expects)

@@ -86,7 +86,7 @@ compose `postgres` service), the listen address and `INGEST_DIR` are fixed. File
 
 ### Local development
 
-Needs Java 21, sbt, Node.js 20+ and Docker.
+Needs Java 21, sbt, Node.js 22.22.2+ and Docker.
 
 ```bash
 # PostgreSQL with pgvector (the init script only creates the extension; Flyway creates the schema)
