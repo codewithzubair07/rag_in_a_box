@@ -8,6 +8,7 @@ import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.headers.Authorization
+import org.http4s.multipart.{Multiparts, Part}
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
@@ -550,6 +551,91 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
         }
       }
     }
+
+  // ------------------------------------------------------------ the collection a document goes to (#127)
+
+  /** POST /documents, POST /documents/upload and PUT /documents/{id}, with a `collection` field, metadata key, both or neither. */
+  private def writes(field: Option[String], inMetadata: Option[String]): IO[List[(String, Request[IO])]] = {
+    val metadata = inMetadata.map("collection" -> _).toMap
+    val body = Json.obj("content" -> "Solar panels.".asJson, "metadata" -> metadata.asJson, "collection" -> field.asJson)
+    val parts = Vector(
+      Part.fileData[IO]("file", "solar.txt", fs2.Stream.emits("Solar panels.".getBytes)),
+      Part.formData[IO]("metadata", metadata.asJson.noSpaces)
+    ) ++ field.map(Part.formData[IO]("collection", _))
+    Multiparts.forSync[IO].flatMap(_.multipart(parts)).map { multipart =>
+      List(
+        "create" -> post("/api/v1/documents", body),
+        "upload" -> req(Method.POST, "/api/v1/documents/upload").withEntity(multipart).withHeaders(multipart.headers),
+        "upsert" -> put("/api/v1/documents/upserted", body)
+      )
+    }
+  }
+
+  /** What each of [[writes]] answers and, if it was written, the document's collection and its metadata's. */
+  private def written(
+    f: Fixture, r: Request[IO] => Request[IO], field: Option[String], inMetadata: Option[String]
+  ): IO[List[(String, Status, Option[(String, Option[String])])]] =
+    writes(field, inMetadata).flatMap(_.traverse { case (name, request) =>
+      for {
+        answer <- f.run(r(request))
+        document <- answer._2.hcursor.get[String]("documentId").toOption.traverse { id =>
+          (
+            // GET /documents/{id} may take the collection from the metadata; the sync state never does
+            f.run(asAdmin(get(s"/api/v1/sync/documents/$id"))).map(_._2.hcursor.get[String]("collection").getOrElse("default")),
+            f.run(asAdmin(get(s"/api/v1/documents/$id"))).map(_._2.hcursor.downField("metadata").get[String]("collection").toOption)
+          ).tupled <* f.status(asAdmin(req(Method.DELETE, s"/api/v1/documents/$id")))
+        }
+      } yield (name, answer._1, document)
+    })
+
+  private def allWritten(collection: String, inMetadata: Option[String]) =
+    List("create", "upload", "upsert").map((_, Status.Created, Some((collection, inMetadata))))
+
+  List(true, false).foreach { permissions =>
+    val mode = if (permissions) "in permission mode" else "without permission mode"
+
+    s"A collection named in metadata only, $mode," should "be the one that is checked and written to" in
+      withFixture(permissions = permissions) { f =>
+        for {
+          _ <- IO.whenA(permissions)(List("a", "b").traverse_(c =>
+            f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))).map(_ shouldBe Status.Created)))
+          token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("default", "a").asJson)
+          refused <- written(f, as(token), None, Some("b"))
+          total <- listed(f, asAdmin).map(_._2)
+          allowed <- written(f, as(token), None, Some("a"))
+          byAdmin <- written(f, asAdmin, None, Some("b"))
+          fieldWins <- written(f, as(token), Some("a"), Some("b"))
+          fieldRefused <- written(f, as(token), Some("b"), Some("a"))
+          neither <- written(f, as(token), None, None)
+          blank <- written(f, as(token), None, Some(" "))
+        } yield {
+          refused shouldBe List("create", "upload", "upsert").map((_, Status.Forbidden, None))
+          total shouldBe 0
+          allowed shouldBe allWritten("a", Some("a"))
+          byAdmin shouldBe allWritten("b", Some("b"))
+          fieldWins shouldBe allWritten("a", Some("a"))
+          fieldRefused.map(_._2).toSet shouldBe Set(Status.Forbidden)
+          neither shouldBe allWritten("default", None)
+          blank shouldBe allWritten("default", None)
+        }
+      }
+  }
+
+  "A metadata collection that cannot hold documents" should "still mean the default one in permission mode" in withFixture() { f =>
+    for {
+      _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "parent".asJson, "isLeaf" -> false.asJson))))
+        .map(_ shouldBe Status.Created)
+      token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("a").asJson)
+      byAdmin <- List("unknown", "Not a path!", "parent").traverse(c => written(f, asAdmin, None, Some(c)))
+      byUser <- written(f, as(f.bob), None, Some("unknown"))
+      // The default collection is outside this token's restriction
+      byToken <- written(f, as(token), None, Some("a/unknown"))
+    } yield {
+      byAdmin.foreach(_ shouldBe allWritten("default", Some("default")))
+      byUser.map(_._2).toSet shouldBe Set(Status.Forbidden)
+      byToken.map(_._2).toSet shouldBe Set(Status.Forbidden)
+    }
+  }
 
   // ------------------------------------------------------------ identity headers
 

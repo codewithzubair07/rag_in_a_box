@@ -76,7 +76,8 @@ has every scope.
 A token created with `collections` can only use those collections **and their
 sub-collections** (`confluence/ENG` also allows `confluence/ENG/api`):
 
-- writes to any other collection, and deletes of documents in one, answer `403`
+- writes to any other collection, and deletes of documents in one, answer `403`; it does not matter
+  whether the request's `collection` field or its metadata names the collection
 - document and sync listings only show documents in the allowed collections; other documents
   answer `404`
 - `GET /api/v1/stats` and `GET /api/v1/sync/status` count only the allowed collections

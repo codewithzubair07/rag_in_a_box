@@ -629,6 +629,7 @@ paths:
                   format: binary
                 collection:
                   type: string
+                  description: Defaults to the `collection` key of `metadata`, else `default`
                 metadata:
                   type: string
                   description: A JSON object of string values
@@ -3150,7 +3151,7 @@ components:
           $ref: '#/components/schemas/Metadata'
         collection:
           type: string
-          description: Defaults to `default`
+          description: Defaults to the `collection` key of `metadata`, else `default`
         readableBy:
           type: array
           description: Principals allowed to read it (permission mode), e.g. `user:alice`, `group:eng`
@@ -3212,6 +3213,7 @@ components:
           description: Your hash of the content; defaults to the server's SHA-256
         collection:
           type: string
+          description: Defaults to the `collection` key of `metadata`, else `default`
         readableBy:
           type: array
           items:

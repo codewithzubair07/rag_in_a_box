@@ -11,10 +11,12 @@ import org.http4s.circe.CirceEntityCodec._
 import org.http4s.dsl.io._
 import org.http4s.dsl.impl.{OptionalQueryParamDecoderMatcher, OptionalValidatingQueryParamDecoderMatcher}
 import org.http4s.multipart.Multipart
+import org.llm4s.rag.permissions.CollectionPath
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentEntry
 import org.llm4s.ragbox.routes.Params.{opt, withValid, Page, PageSize, Paging, Since}
 import org.llm4s.ragbox.service.RAGService
+import org.llm4s.ragbox.service.RagPipelines.blockingResult
 import org.llm4s.ragbox.validation.InputValidation
 
 import java.util.UUID
@@ -198,9 +200,7 @@ object DocumentRoutes {
     // Filename is optional (e.g. pasted text); fall back to a stable placeholder
     val filename = filenameOpt.map(_.trim).filter(_.nonEmpty)
       .getOrElse(s"untitled-${documentId.take(8)}.txt")
-    val metadata = userMetadata +
-      ("filename" -> filename) ++
-      collection.map("collection" -> _).toMap
+    val metadata = userMetadata + ("filename" -> filename)
     ragService.createDocument(documentId, content, metadata, collection, readableByIds).flatMap(r => Created(r.asJson))
   }
 
@@ -232,6 +232,36 @@ object DocumentRoutes {
             })
         }
       }
+
+  /**
+   * Run `write` with the collection a document goes to and its metadata naming that collection, if
+   * `principal` may use it and the existing documents `ids` (see [[requireWriteAccess]]).
+   *
+   * The collection is the request's `collection` or else the metadata's; `None` is the default one.
+   * In permission mode a metadata value that is no collection holding documents means the default one.
+   */
+  private def writeInto(
+    ragService: RAGService,
+    principal: Principal,
+    collection: Option[String],
+    metadata: Map[String, String],
+    ids: Seq[String] = Nil
+  )(write: (Option[String], Map[String, String]) => IO[Response[IO]]): IO[Response[IO]] = {
+    val target = collection.orElse(metadata.get("collection").filter(_.trim.nonEmpty))
+    requireWriteAccess(ragService, principal, Some(target.getOrElse(RAGService.DefaultCollection)), ids) {
+      // Only after the check above, so that a caller cannot learn which collections exist
+      val usable = if (collection.isDefined) IO.pure(true) else target.forallM(holdsDocuments(ragService, _))
+      usable.ifM(
+        write(target, metadata - "collection" ++ target.map("collection" -> _)),
+        writeInto(ragService, principal, Some(RAGService.DefaultCollection), metadata, ids)(write)
+      )
+    }
+  }
+
+  /** Whether documents can go into `collection`: without permission mode into any, otherwise into an existing leaf. */
+  private def holdsDocuments(ragService: RAGService, collection: String): IO[Boolean] =
+    ragService.collections.forallM(store =>
+      CollectionPath.create(collection).toOption.existsM(path => blockingResult(store.get(path)).map(_.exists(_.isLeaf))))
 
   private def syncState(entry: DocumentEntry, includeHash: Boolean = true, includeUpdatedAt: Boolean = true): DocumentSyncState =
     DocumentSyncState(
@@ -278,8 +308,8 @@ object DocumentRoutes {
         response <- InputValidation.toResponse(validation) match {
           case Some(errorResponse) => errorResponse
           case None =>
-            requireWriteAccess(ragService, principal, Some(body.collection.getOrElse(RAGService.DefaultCollection))) {
-              createDocument(ragService, body.content, body.filename, body.metadata.getOrElse(Map.empty), body.collection, body.readableBy)
+            writeInto(ragService, principal, body.collection, body.metadata.getOrElse(Map.empty)) { (collection, metadata) =>
+              createDocument(ragService, body.content, body.filename, metadata, collection, body.readableBy)
             }
         }
       } yield response }
@@ -324,8 +354,8 @@ object DocumentRoutes {
                       InputValidation.toResponse(InputValidation.validateDocumentContent(text)) match {
                         case Some(errorResponse) => errorResponse
                         case None =>
-                          requireWriteAccess(ragService, principal, Some(collection.getOrElse(RAGService.DefaultCollection))) {
-                            createDocument(ragService, text, Some(filename), extracted ++ userMetadata, collection, readableBy)
+                          writeInto(ragService, principal, collection, extracted ++ userMetadata) { (target, metadata) =>
+                            createDocument(ragService, text, Some(filename), metadata, target, readableBy)
                           }
                       }
                     }
@@ -376,10 +406,9 @@ object DocumentRoutes {
         response <- InputValidation.toResponse(validation).orElse(invalidSource(source)).orElse(reservedSource(ingestionSources)(source)) match {
           case Some(errorResponse) => errorResponse
           // The target collection must be allowed, and so must the document if it exists
-          case None => requireWriteAccess(ragService, principal, Some(body.collection.getOrElse(RAGService.DefaultCollection)), Seq(id)) {
-            val metadata = body.metadata.getOrElse(Map.empty) ++ body.collection.map("collection" -> _).toMap
+          case None => writeInto(ragService, principal, body.collection, body.metadata.getOrElse(Map.empty), Seq(id)) { (collection, metadata) =>
             // The document belongs to `source` (default `api`), so that source's sync prunes it
-            ragService.upsertAs(id, body.content, metadata, body.collection, body.readableBy, body.contentHash, Some(source)).flatMap { upserted =>
+            ragService.upsertAs(id, body.content, metadata, collection, body.readableBy, body.contentHash, Some(source)).flatMap { upserted =>
               if (upserted.action == "created") Created(upserted.asJson) else Ok(upserted.asJson)
             }
           }

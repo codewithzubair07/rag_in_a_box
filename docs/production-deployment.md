@@ -560,3 +560,6 @@ After the same upgrade, check that:
 - API clients that set `similarityThreshold` expect chunks found by keyword search only to be
   dropped (they used to be kept).
 - custom `systemPrompt`s ask for `[n]` citations, if you want them.
+- clients that name a `collection` only in a document's `metadata`, in permission mode, expect the
+  document in that collection (it used to go to `default`); see
+  [Which collection](/api/documents#target-collection).
