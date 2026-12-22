@@ -136,7 +136,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `RAG_CHUNKING_STRATEGY` | `sentence` | Chunking strategy (simple, sentence, markdown, semantic) |
 | `RAG_CHUNK_SIZE` | `800` | Target chunk size in characters |
 | `RAG_CHUNK_OVERLAP` | `150` | Overlap between chunks |
-| `RAG_TOP_K` | `5` | Number of context chunks to retrieve |
+| `RAG_TOP_K` | `5` | Number of context chunks to retrieve, 1 to 100 |
 | `RAG_FUSION_STRATEGY` | `rrf` | Search fusion (rrf, weighted, vector_only, keyword_only) |
 | `RAG_RRF_K` | `60` | RRF k parameter |
 | `RAG_RERANKING_STRATEGY` | `none` | `none`, `cohere` (needs `COHERE_API_KEY`) or `llm`; not applied in permission mode |
@@ -570,6 +570,10 @@ After the same upgrade, check that:
   now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
   fail with a `500`).
 - API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
+- `RAG_TOP_K` (or `rag.search.top-k`) is between 1 and 100; the server no longer starts with another
+  value, even where a `topK` saved in the runtime settings overrides it.
+- no API client reads `rag.limitations` from `GET /api/v1/config` or `GET /api/v1/visibility/config`:
+  it was always empty and is gone.
 - the log has no warning about access tokens with both the admin scope and a collection list. They can
   no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
   keep their list when they act for a user, so requests outside it get `403` (without permission mode,

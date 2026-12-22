@@ -376,7 +376,6 @@ final case class LLMConfigInfo(
  *                       for clients of earlier versions, which reported false in permission mode
  * @param reranking      reranking strategy: none, cohere or llm
  * @param queryTransform pre-retrieval query transform: none or llm-rewrite
- * @param limitations    settings that do not take effect, and why
  */
 final case class RAGConfigInfo(
   chunkingStrategy: String,
@@ -388,8 +387,7 @@ final case class RAGConfigInfo(
   searchMode: String = "hybrid",
   fusionApplies: Boolean = true,
   reranking: String = "none",
-  queryTransform: String = "none",
-  limitations: Seq[String] = Seq.empty
+  queryTransform: String = "none"
 ) derives Codec.AsObject
 
 final case class DatabaseConfigInfo(

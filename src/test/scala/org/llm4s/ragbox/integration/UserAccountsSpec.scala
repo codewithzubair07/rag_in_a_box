@@ -25,6 +25,7 @@ import java.time.Instant
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import scala.concurrent.duration._
 import scala.util.Using
 
 /** Password users on a real database: the first admin, passwords and their tokens, deletion. */
@@ -201,6 +202,34 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         withClue(deleted._2.noSpaces)(deleted._1 shouldBe Status.NoContent)
         after.distinct shouldBe List(Status.Unauthorized)
         kept.distinct shouldBe List(Status.Ok)
+      }
+    }
+  }
+
+  it should "answer 409 to a token they create at that moment" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    withApp(db) { (http, app) =>
+      connect(db).use { conn =>
+        for {
+          second <- app.authService.createUser("second", "second-password", UserRole.Admin).map(_.toOption.get)
+          jwt <- login(http, "second", "second-password")
+          // Deleted, but not committed: the request still signs in, and its token waits for the outcome
+          _ <- IO.blocking {
+            conn.setAutoCommit(false)
+            Using.resource(conn.createStatement())(_.executeUpdate(s"DELETE FROM users WHERE id = ${second.id}"))
+          }
+          request <- json(http, request(Method.POST, "/api/v1/tokens", jwt,
+            Json.obj("name" -> "own".asJson, "scopes" -> Seq("query").asJson))).start
+          _ <- IO.blocking(Using.resource(conn.createStatement()) { st =>
+            val rs = st.executeQuery("SELECT count(*) FROM pg_locks WHERE NOT granted")
+            rs.next() && rs.getInt(1) > 0
+          }).flatTap(_ => IO.sleep(20.millis)).iterateUntil(identity).timeout(30.seconds)
+          _ <- IO.blocking(conn.commit())
+          created <- request.joinWithNever
+        } yield {
+          created._1 shouldBe Status.Conflict
+          created._2.hcursor.get[String]("message") shouldBe Right("The user creating this token has been deleted")
+        }
       }
     }
   }

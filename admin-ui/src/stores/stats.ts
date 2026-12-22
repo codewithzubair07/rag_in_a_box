@@ -1,12 +1,12 @@
 import { defineStore } from 'pinia'
 import { getErrorMessage } from '@/composables/useApiError'
 import { ref } from 'vue'
-import type { Stats, VisibilityStats } from '@/types/api'
+import type { ChunkSizeDistribution, Stats } from '@/types/api'
 import * as visibilityApi from '@/api/visibility'
 
 export const useStatsStore = defineStore('stats', () => {
   const stats = ref<Stats | null>(null)
-  const visibilityStats = ref<VisibilityStats | null>(null)
+  const chunkSizes = ref<ChunkSizeDistribution | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
 
@@ -14,14 +14,7 @@ export const useStatsStore = defineStore('stats', () => {
     loading.value = true
     error.value = null
     try {
-      visibilityStats.value = await visibilityApi.getVisibilityStats()
-      // Use collections from visibility stats directly (it includes them)
-      stats.value = {
-        documentCount: visibilityStats.value.documentCount,
-        chunkCount: visibilityStats.value.chunkCount,
-        collectionCount: visibilityStats.value.collectionCount,
-        collections: visibilityStats.value.collections ?? []
-      }
+      stats.value = await visibilityApi.getStats()
     } catch (e) {
       error.value = getErrorMessage(e)
     } finally {
@@ -29,24 +22,21 @@ export const useStatsStore = defineStore('stats', () => {
     }
   }
 
-  async function fetchCollections() {
-    // Collections are now fetched with stats, but keep this for explicit refresh
+  /** Administrators only: the visibility API covers every document. */
+  async function fetchChunkSizes() {
     try {
-      const collections = await visibilityApi.getCollections()
-      if (stats.value) {
-        stats.value.collections = collections
-      }
+      chunkSizes.value = (await visibilityApi.getVisibilityStats()).chunkSizeDistribution
     } catch (e) {
-      console.error('Failed to fetch collections', e)
+      console.error('Failed to fetch chunk sizes', e)
     }
   }
 
   return {
     stats,
-    visibilityStats,
+    chunkSizes,
     loading,
     error,
     fetchStats,
-    fetchCollections
+    fetchChunkSizes
   }
 })

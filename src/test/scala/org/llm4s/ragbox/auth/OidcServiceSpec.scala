@@ -2,7 +2,7 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
-import org.llm4s.ragbox.testkit.{LogCapture, MockOidcServer, MockPrincipalStore}
+import org.llm4s.ragbox.testkit.{LogCapture, MockOidcServer}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
@@ -42,8 +42,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         for
           sessionRegistry <- InMemorySessionRegistry.create(300)
           tokenValidator <- OidcTokenValidatorImpl.create(providerConfig)
-          principalStore = MockPrincipalStore()
-          claimMapper <- ClaimMapperImpl.create(principalStore)
+          claimMapper <- ClaimMapperImpl.create()
           oidcService <- createOidcService(oauthConfig, tokenValidator, sessionRegistry, claimMapper)
           response <- oidcService.initiateLogin(None)
         yield
@@ -89,8 +88,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         for
           sessionRegistry <- InMemorySessionRegistry.create(300)
           tokenValidator <- OidcTokenValidatorImpl.create(providerConfig)
-          principalStore = MockPrincipalStore()
-          claimMapper <- ClaimMapperImpl.create(principalStore)
+          claimMapper <- ClaimMapperImpl.create()
           oidcService <- createOidcService(oauthConfig, tokenValidator, sessionRegistry, claimMapper)
           response <- oidcService.initiateLogin(Some("/admin/dashboard"))
           // Verify state was stored with redirect
@@ -111,7 +109,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
   "OidcService.handleCallback" should {
 
     "create a session keyed on issuer + subject when state, browser binding and nonce all match" in {
-      withService { (mockServer, service, registry, _) =>
+      withService { (mockServer, service, registry) =>
         for
           login <- service.initiateLogin(None)
           _ = mockServer.nextIdToken.set(Some(mockServer.generateIdToken(
@@ -134,7 +132,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
 
     "reject a callback whose browser binding does not match the state (login CSRF)" in {
-      withService { (mockServer, service, registry, _) =>
+      withService { (mockServer, service, registry) =>
         for
           attackerLogin <- service.initiateLogin(None)
           victimLogin <- service.initiateLogin(None)
@@ -153,7 +151,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
 
     "reject a replayed state" in {
-      withService { (mockServer, service, _, _) =>
+      withService { (mockServer, service, _) =>
         for
           login <- service.initiateLogin(None)
           _ = mockServer.nextIdToken.set(Some(mockServer.generateIdToken(
@@ -169,7 +167,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
 
     "reject an ID token whose nonce does not match the stored nonce" in {
-      withService { (mockServer, service, registry, _) =>
+      withService { (mockServer, service, registry) =>
         for
           login <- service.initiateLogin(None)
           _ = mockServer.nextIdToken.set(Some(mockServer.generateIdToken(
@@ -185,7 +183,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
 
     "reject an ID token with no nonce" in {
-      withService { (mockServer, service, _, _) =>
+      withService { (mockServer, service, _) =>
         for
           login <- service.initiateLogin(None)
           _ = mockServer.nextIdToken.set(Some(mockServer.generateIdToken(subject = "user-1")))
@@ -195,35 +193,10 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
   }
 
-  "OidcService.getAuthorization" should {
-
-    "authorize using the stored session identity" in {
-      withService { (mockServer, service, registry, principals) =>
-        val now = System.currentTimeMillis()
-        for
-          _ <- registry.createSession(OAuthSessionData(
-            sessionId = "sess-1",
-            userId = s"${mockServer.issuer}|user-1",
-            email = Some("user@example.com"),
-            name = None,
-            groups = List("g1"),
-            provider = mockServer.issuer,
-            expiresAt = now + 60000,
-            createdAt = now
-          ))
-          auth <- service.getAuthorization("sess-1")
-        yield
-          auth should not be empty
-          principals.getCreatedUsers shouldBe List(s"${mockServer.issuer}|user-1")
-          principals.getCreatedGroups shouldBe List("g1")
-      }
-    }
-  }
-
   "OidcService.handleCallback" should {
 
     "log a warning for an unknown state, without the full state" in {
-      withService { (_, service, _, _) =>
+      withService { (_, service, _) =>
         LogCapture.of(classOf[OidcServiceImpl]).use { logs =>
           val state = "unknown-state-0123456789"
           for
@@ -393,7 +366,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
   /** Runs a test against a real OidcServiceImpl wired to the mock OIDC server. */
   private def withService[A](
-      test: (MockOidcServer, OidcService[IO], InMemorySessionRegistry, MockPrincipalStore) => IO[A]
+      test: (MockOidcServer, OidcService[IO], InMemorySessionRegistry) => IO[A]
   ): IO[A] =
     import org.http4s.ember.client.EmberClientBuilder
     (for
@@ -411,12 +384,11 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         issuer = mockServer.issuer
       )
       val oauthConfig = OAuthConfig(provider = providerConfig)
-      val principals = MockPrincipalStore()
       for
         registry <- InMemorySessionRegistry.create(300)
         validator <- OidcTokenValidatorImpl.create(providerConfig)
-        mapper <- ClaimMapperImpl.create(principals)
+        mapper <- ClaimMapperImpl.create()
         service <- OidcServiceImpl.create(oauthConfig, client, validator, registry, mapper)
-        result <- test(mockServer, service, registry, principals)
+        result <- test(mockServer, service, registry)
       yield result
     }

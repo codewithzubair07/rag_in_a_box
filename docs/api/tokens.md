@@ -75,6 +75,8 @@ query/search, chat, `/auth/me` and `/ws` endpoints (see [Authorization](/api/#au
 }
 ```
 
+**409 Conflict** if the user creating the token is deleted at that moment.
+
 {: .warning }
 The `token` field is only returned once at creation time. Store it securely!
 

@@ -16,7 +16,7 @@ test.describe('Configuration', () => {
     test('shows the settings and the active pipeline', async ({ page }) => {
       await expect(page.getByText('chunkingStrategy', { exact: true })).toBeVisible()
       await expect(page.getByText('topK', { exact: true })).toBeVisible()
-      await expect(page.getByTestId('pipeline-limitations')).toContainText('Search mode')
+      await expect(page.getByTestId('active-pipeline')).toContainText('Search mode')
     })
 
     test('can enter and cancel edit mode', async ({ page }) => {

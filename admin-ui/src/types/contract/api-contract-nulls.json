@@ -764,9 +764,6 @@
     "chunkingStrategy" : "sentence",
     "fusionApplies" : true,
     "fusionStrategy" : "rrf",
-    "limitations" : [
-      "A configured setting that does not take effect, and why."
-    ],
     "queryTransform" : "none",
     "reranking" : "none",
     "rrfK" : 60,
@@ -871,6 +868,18 @@
     "count" : 10,
     "rangeEnd" : 500,
     "rangeStart" : 0
+  },
+  "StatsResponse" : {
+    "chunkCount" : 9,
+    "collections" : [
+      {
+        "chunkCount" : 9,
+        "documentCount" : 3,
+        "name" : "docs"
+      }
+    ],
+    "documentCount" : 3,
+    "vectorCount" : 9
   },
   "StrategiesResponse" : {
     "currentDefault" : "sentence",

@@ -297,7 +297,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     response.metrics.flatMap(_.promptTokens) shouldBe Some(100 * llm.requests.size)
   }
 
-  "The config info" should "report hybrid search with no limitations, in permission mode too" in withContainers { pg =>
+  "The config info" should "report hybrid search, in permission mode too" in withContainers { pg =>
     val db = freshDatabase(pg)
     val (permission, plain) = run(
       permissionService(db).use(_.getConfigInfo).flatMap(p => plainService(freshDatabase(pg)).use(_.getConfigInfo).map(p -> _))
@@ -305,8 +305,13 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     Seq(permission, plain).foreach { info =>
       info.rag.searchMode shouldBe "hybrid"
       info.rag.fusionApplies shouldBe true
-      info.rag.limitations shouldBe empty
     }
+  }
+
+  "The detailed config" should "list as hot and warm the settings that can change at runtime" in withContainers { pg =>
+    val configurable = run(plainService(freshDatabase(pg)).use(_.getDetailedConfig)).runtimeConfigurable
+    configurable.hotSettings shouldBe Seq("topK", "fusionStrategy", "rrfK", "systemPrompt", "llmTemperature")
+    configurable.warmSettings shouldBe Seq("chunkingStrategy", "chunkSize", "chunkOverlap")
   }
 
   "The provider list" should "come from the llm4s provider registry" in withContainers { pg =>

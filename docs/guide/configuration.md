@@ -221,7 +221,7 @@ embedding provider). See [Chunking](chunking.md).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `RAG_TOP_K` | `5` | Number of chunks to retrieve |
+| `RAG_TOP_K` | `5` | Number of chunks to retrieve, 1 to 100 |
 | `RAG_FUSION_STRATEGY` | `rrf` | Fusion: `rrf`, `weighted`, `vector_only`, `keyword_only` |
 | `RAG_RRF_K` | `60` | RRF k parameter (for rrf strategy) |
 

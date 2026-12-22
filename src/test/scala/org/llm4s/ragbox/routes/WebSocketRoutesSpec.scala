@@ -51,14 +51,14 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
       client <- connect(hub).map(_.toOption.get)
       subscribed <- hub.subscriberCount
       _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(3, 30, 1))
-      _ <- hub.broadcastToAdmins(WebSocketRoutes.documentEvent("document_deleted", "doc-1"))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.ingestionProgress("docs", "running", 0.5))
       frames <- client.send.take(2).compile.toList.timeout(5.seconds)
     } yield {
       subscribed shouldBe 1
       val json = frames.map(f => parse(text(f)).toOption.get)
-      json.map(_.hcursor.get[String]("type")) shouldBe Seq(Right("stats_update"), Right("document_deleted"))
+      json.map(_.hcursor.get[String]("type")) shouldBe Seq(Right("stats_update"), Right("ingestion_progress"))
       json.head.hcursor.downField("payload").get[Int]("chunkCount") shouldBe Right(30)
-      json(1).hcursor.downField("payload").get[String]("documentId") shouldBe Right("doc-1")
+      json(1).hcursor.downField("payload").get[String]("source") shouldBe Right("docs")
       json.head.hcursor.get[String]("timestamp").isRight shouldBe true
     }).unsafeRunSync()
   }
@@ -80,8 +80,7 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
   it should "send ingestion events and statistics to administrators only" in {
     val messages = List(
       WebSocketRoutes.ingestionProgress("docs", "failed", 1.0, Some("/srv/docs: permission denied")),
-      WebSocketRoutes.statsUpdate(3, 30, 1),
-      WebSocketRoutes.documentEvent("document_deleted", "doc-1")
+      WebSocketRoutes.statsUpdate(3, 30, 1)
     )
     (for {
       hub <- BroadcastHub.create
@@ -90,12 +89,12 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
         .foldLeft(IO.pure(List.empty[Client]))((acc, p) => acc.flatMap(cs => connect(hub, principal = p).map(_.toOption.get :: cs)))
       connected <- hub.subscriberCount
       _ <- messages.traverse_(hub.broadcastToAdmins)
-      toAdmin <- admin.send.take(3).compile.toList.timeout(5.seconds)
+      toAdmin <- admin.send.take(2).compile.toList.timeout(5.seconds)
       toOthers <- others.foldLeft(IO.pure(List.empty[WebSocketFrame]))((acc, c) =>
         acc.flatMap(fs => c.send.interruptAfter(300.millis).compile.toList.map(fs ++ _)))
     } yield {
       connected shouldBe 3
-      toAdmin should have size 3
+      toAdmin should have size 2
       toOthers shouldBe empty
     }).unsafeRunSync()
   }

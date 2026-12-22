@@ -173,4 +173,29 @@ describe('Experiments view: editing a draft', () => {
     expect(api.createExperiment).toHaveBeenCalledWith({ name: 'Fresh', variantConfig: {}, trafficSplit: 0.5 })
     expect(api.updateExperiment).not.toHaveBeenCalled()
   })
+
+  it('sends one create request however often the button is clicked meanwhile', async () => {
+    const wrapper = await mountView([])
+    let created = (_: unknown) => {}
+    api.createExperiment.mockReturnValue(new Promise((resolve) => { created = resolve }) as never)
+
+    await wrapper.findAll('button').find((b) => b.text() === 'New Experiment')!.trigger('click')
+    await wrapper.get('[data-testid="experiment-dialog"] input[type="text"]').setValue('Fresh')
+    await wrapper.get('[data-testid="save-experiment"]').trigger('click')
+    expect(wrapper.get('[data-testid="save-experiment"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="save-experiment"]').trigger('click')
+    created({ experiment: experiment({ id: 'exp-9', name: 'Fresh' }), message: 'ok' })
+    await flushPromises()
+
+    expect(api.createExperiment).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="experiment-dialog"]').exists()).toBe(false)
+  })
+
+  it('shows a traffic split of 0 as 0%', async () => {
+    const wrapper = await mountView([experiment({ trafficSplit: 0 })])
+
+    await wrapper.get('[data-testid="edit-experiment"]').trigger('click')
+
+    expect(wrapper.get('[data-testid="experiment-dialog"] .v-slider .v-input__append').text()).toBe('0%')
+  })
 })

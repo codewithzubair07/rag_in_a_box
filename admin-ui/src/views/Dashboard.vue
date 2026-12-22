@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import { useStatsStore } from '@/stores/stats'
 import { StatsCardSkeleton } from '@/components/skeletons'
 import { CollectionBarChart, ChunkDistributionChart } from '@/components/charts'
 
 const router = useRouter()
+const auth = useAuthStore()
 const statsStore = useStatsStore()
 
-const stats = computed(() => statsStore.visibilityStats)
+const stats = computed(() => statsStore.stats)
+const chunkSizes = computed(() => statsStore.chunkSizes)
+const avgChunks = computed(() =>
+  stats.value?.documentCount ? stats.value.chunkCount / stats.value.documentCount : 0
+)
 const collections = computed(() => statsStore.stats?.collections ?? [])
 const loading = computed(() => statsStore.loading)
 const hasData = computed(() => stats.value !== null)
@@ -16,7 +22,7 @@ const hasCollections = computed(() => collections.value.length > 0)
 
 onMounted(() => {
   statsStore.fetchStats()
-  statsStore.fetchCollections()
+  if (auth.isAdmin) statsStore.fetchChunkSizes()
 })
 
 function navigateTo(path: string) {
@@ -62,7 +68,7 @@ function navigateTo(path: string) {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-folder-multiple</v-icon>
             <div>
-              <div class="text-h4">{{ stats?.collectionCount ?? 0 }}</div>
+              <div class="text-h4">{{ collections.length }}</div>
               <div class="text-subtitle-1">Collections</div>
             </div>
           </div>
@@ -74,7 +80,7 @@ function navigateTo(path: string) {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-chart-bar</v-icon>
             <div>
-              <div class="text-h4">{{ stats?.avgChunksPerDocument?.toFixed(1) ?? '0' }}</div>
+              <div class="text-h4">{{ avgChunks.toFixed(1) }}</div>
               <div class="text-subtitle-1">Avg Chunks/Doc</div>
             </div>
           </div>
@@ -159,8 +165,8 @@ function navigateTo(path: string) {
       </v-col>
     </v-row>
 
-    <!-- Chunk Size Distribution -->
-    <div class="mt-8">
+    <!-- Chunk Size Distribution (administrators only) -->
+    <div v-if="auth.isAdmin" class="mt-8">
       <h2 class="text-h5 mb-4">Chunk Size Distribution</h2>
 
       <!-- Skeleton for distribution -->
@@ -176,29 +182,29 @@ function navigateTo(path: string) {
       </v-card>
 
       <!-- Content -->
-      <v-card v-else-if="stats?.chunkSizeDistribution" class="pa-4">
+      <v-card v-else-if="chunkSizes" class="pa-4">
         <v-row>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ stats.chunkSizeDistribution.min }}</div>
+              <div class="text-h6">{{ chunkSizes.min }}</div>
               <div class="text-caption">Min Size</div>
             </div>
           </v-col>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ stats.chunkSizeDistribution.max }}</div>
+              <div class="text-h6">{{ chunkSizes.max }}</div>
               <div class="text-caption">Max Size</div>
             </div>
           </v-col>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ stats.chunkSizeDistribution.avg?.toFixed(0) ?? '0' }}</div>
+              <div class="text-h6">{{ chunkSizes.avg.toFixed(0) }}</div>
               <div class="text-caption">Average Size</div>
             </div>
           </v-col>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ stats.chunkSizeDistribution.median }}</div>
+              <div class="text-h6">{{ chunkSizes.median }}</div>
               <div class="text-caption">Median Size</div>
             </div>
           </v-col>

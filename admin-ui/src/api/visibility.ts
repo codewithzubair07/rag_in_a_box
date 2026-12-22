@@ -1,5 +1,10 @@
 import client from './client'
-import type { VisibilityStats, Chunk, CollectionStats } from '@/types/api'
+import type { Stats, VisibilityStats, Chunk, CollectionStats } from '@/types/api'
+
+export async function getStats(): Promise<Stats> {
+  const response = await client.get<Stats>('/stats')
+  return response.data
+}
 
 export async function getVisibilityStats(): Promise<VisibilityStats> {
   const response = await client.get('/visibility/stats')

@@ -126,7 +126,7 @@ checks ask `Principal.isToken`, not how the request signed in.
 **OIDC** (`auth/Oidc*`, `routes/OAuthRoutes`): authorization-code flow with PKCE, a state bound
 to the browser by a pre-auth cookie, a nonce, ID-token validation against the provider's JWKS
 (cached), and identities keyed by `iss|sub` (or a verified email). `ClaimMapper` turns claims into
-llm4s principals (user and groups) so collection permissions apply; `OAUTH_ADMIN_GROUPS` makes
+the session's user and groups, so collection permissions apply; `OAUTH_ADMIN_GROUPS` makes
 group members administrators. Provider presets: Google, Azure AD, Okta, Keycloak, custom.
 
 ### Authorization

@@ -212,6 +212,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
     entry("DocumentChunksResponse",
       DocumentChunksResponse("doc-1", Some("guide.md"), Some("docs"), 1, Seq(chunkInfo), chunkConfigSnapshot)),
     // Stats
+    entry("StatsResponse", StatsResponse(3, 9, 9L, Seq(CollectionStats("docs", 3, 9)))),
     entry("SizeBucket", sizeBucket),
     entry("ChunkSizeDistribution", sizeDistribution),
     entry("DetailedCollectionStats", detailedCollectionStats),
@@ -223,8 +224,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
     // Pipeline config and query metrics
     entry("RAGConfigInfo", RAGConfigInfo(
       chunkingStrategy = "sentence", chunkSize = 800, chunkOverlap = 150, topK = 5, fusionStrategy = "rrf",
-      rrfK = 60, searchMode = "hybrid", fusionApplies = true, reranking = "none", queryTransform = "none",
-      limitations = Seq("A configured setting that does not take effect, and why.")
+      rrfK = 60, searchMode = "hybrid", fusionApplies = true, reranking = "none", queryTransform = "none"
     )),
     entry("QueryMetrics", queryMetrics),
     // POST /query: the answer with the query-log id POST /feedback takes (#54)

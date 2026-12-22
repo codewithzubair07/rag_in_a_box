@@ -2,15 +2,15 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.syntax.all._
-import org.llm4s.ragbox.config.AppConfig
+import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentRegistry
 
 import scala.concurrent.duration._
 
 /**
- * Health, readiness and what the server is configured with: the configuration views, including
- * what the configured settings do not affect, and the available providers and models.
+ * Health, readiness and what the server is configured with: the configuration views, and the
+ * available providers and models.
  */
 final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, documentRegistry: DocumentRegistry) {
 
@@ -36,8 +36,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         searchMode = "hybrid",
         fusionApplies = true,
         reranking = config.rag.reranking.normalizedStrategy.getOrElse(config.rag.reranking.strategy),
-        queryTransform = config.rag.queryTransform.normalizedStrategy.getOrElse(config.rag.queryTransform.strategy),
-        limitations = pipelineLimitations
+        queryTransform = config.rag.queryTransform.normalizedStrategy.getOrElse(config.rag.queryTransform.strategy)
       ),
       database = DatabaseConfigInfo(
         host = config.database.effectiveHost,
@@ -68,8 +67,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         fusionStrategy = ConfigSetting("fusionStrategy", current.fusionStrategy, ChangeabilityInfo.hot),
         rrfK = ConfigSetting("rrfK", current.rrfK.toString, ChangeabilityInfo.hot),
         systemPrompt = Some(current.systemPrompt),
-        searchMode = "hybrid",
-        limitations = pipelineLimitations
+        searchMode = "hybrid"
       ),
       database = VisibilityDatabaseConfig(
         host = config.database.effectiveHost,
@@ -79,18 +77,12 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         connected = connected
       ),
       runtimeConfigurable = RuntimeConfigurableInfo(
-        hotSettings = Seq("topK", "fusionStrategy", "rrfK", "systemPrompt", "llmModel", "llmTemperature"),
-        warmSettings = Seq("chunkingStrategy", "chunkSize", "chunkOverlap"),
+        hotSettings = RuntimeConfigManager.HotSettings,
+        warmSettings = RuntimeConfigManager.WarmSettings,
         coldSettings = Seq("embeddingProvider", "embeddingModel", "databaseHost", "databasePort")
       )
     )
   }
-
-  /**
-   * Configured settings that do not take effect, and why. There are none: fusion, reranking and
-   * query transforms apply in permission mode too, and the temperature to every answer.
-   */
-  private def pipelineLimitations: Seq[String] = Seq.empty
 
   // Live model lists by provider id, with when they were fetched
   private val modelListCache = new java.util.concurrent.ConcurrentHashMap[String, (Long, Seq[String])]()

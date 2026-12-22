@@ -1,7 +1,9 @@
 package org.llm4s.ragbox.auth
 
 import cats.effect.IO
+import cats.syntax.all._
 import org.llm4s.ragbox.db.ConnectionPool
+import org.llm4s.ragbox.service.ConflictError
 
 import java.security.SecureRandom
 import java.sql.{Connection, ResultSet, Timestamp}
@@ -50,7 +52,8 @@ class AccessTokenRegistry(dataSource: DataSource) {
 
   /**
    * Create a new access token.
-   * Returns the full token (only returned once).
+   * Returns the full token (only returned once). Fails with a `ConflictError` if the user
+   * `createdBy` has just been deleted.
    */
   def create(
     name: String,
@@ -110,6 +113,9 @@ class AccessTokenRegistry(dataSource: DataSource) {
     } finally {
       stmt.close()
     }
+  }.adaptError {
+    // created_by is the table's only foreign key
+    case e if ConnectionPool.isForeignKeyViolation(e) => ConflictError("The user creating this token has been deleted")
   }
 
   /**

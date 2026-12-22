@@ -48,16 +48,16 @@ object QueryRoutes {
             for {
               // The query-log id, returned as `queryId` for POST /feedback
               queryId <- IO.randomUUID.map(_.toString)
-              startTime <- IO.realTimeInstant
+              started <- IO.monotonic
               collectionPattern = body.collection.getOrElse("*")
               userId: Option[String] = Some(PermissionContext.userId(principal))
 
               // The experiment group (if an experiment applies) and the settings the query runs with
               plan <- planQuery(ragService, experimentService, body)
               result <- runQuery(ragService, principal, body.question, collectionPattern, plan).attempt
-              endTime <- IO.realTimeInstant
+              finished <- IO.monotonic
               _ <- logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId,
-                (endTime.toEpochMilli - startTime.toEpochMilli).toInt, plan, result)
+                (finished - started).toMillis.toInt, plan, result)
               // A failure is answered by ErrorHandling (400 invalid / no LLM, else a generic 500)
               resp <- IO.fromEither(result).flatMap(queryResponse => Ok(queryResponse.copy(queryId = Some(queryId)).asJson))
             } yield resp

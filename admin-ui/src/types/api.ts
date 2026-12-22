@@ -82,10 +82,11 @@ export interface DocumentChunksResponse {
 }
 
 // Stats types
+/** Scala `StatsResponse` (GET /stats): what the caller may read. */
 export interface Stats {
   documentCount: number
   chunkCount: number
-  collectionCount: number
+  vectorCount: number
   collections: CollectionStats[]
 }
 
@@ -587,8 +588,6 @@ export interface RAGConfigInfo {
   fusionApplies: boolean
   reranking: string
   queryTransform: string
-  /** Settings that do not take effect, and why */
-  limitations: string[]
 }
 
 /** Scala `ConfigResponse` (GET /config). */
