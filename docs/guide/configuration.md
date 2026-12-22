@@ -581,7 +581,10 @@ Runs can always be started with `POST /api/v1/ingest/run`.
 
 Replicas sharing a database write a document one at a time: each ingest, upsert and delete holds a
 PostgreSQL session-level advisory lock for that document, on a separate pool of up to
-`DB_POOL_SIZE` connections. Session locks do not work through a connection pooler in transaction
+`DB_POOL_SIZE` connections. Deleting all documents (`DELETE /api/v1/documents?all=true`) waits for
+the writes in progress on every replica, and writes that come later wait for it. Replicas of a
+version without this, during a rolling upgrade, do not: delete all documents once every replica is
+upgraded. Session locks do not work through a connection pooler in transaction
 mode (e.g. PgBouncer `pool_mode = transaction`).
 
 They also coordinate their ingestion runs, so `INGEST_SCHEDULE` and

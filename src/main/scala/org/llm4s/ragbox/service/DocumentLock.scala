@@ -38,6 +38,9 @@ object DocumentCheck {
  * so the registry lists different readers from the ones search uses. Upserts, ingests and deletes
  * of a document therefore run under this lock; writes of different documents stay parallel.
  *
+ * Deleting every document changes the same stores, so it runs with no write in progress
+ * ([[withAllLocked]], issue #130). Servers from before that do not take part in it.
+ *
  * If the lock's connection drops during a write, PostgreSQL releases the lock and the write carries
  * on without it.
  *
@@ -49,6 +52,9 @@ trait DocumentLock {
   /** Run `work` while holding the lock of `documentId`, waiting for any other writer of it. */
   def withLock[A](documentId: String)(work: IO[A]): IO[A]
 
+  /** Run `work` while no document is written: after the writes in progress, and before any that come later. */
+  def withAllLocked[A](work: IO[A]): IO[A]
+
   /** Release what the lock holds, such as its connections. */
   def close(): IO[Unit] = IO.unit
 }
@@ -58,6 +64,7 @@ object DocumentLock {
   /** No coordination, for a single writer (and tests of other things). */
   val none: DocumentLock = new DocumentLock {
     def withLock[A](documentId: String)(work: IO[A]): IO[A] = work
+    def withAllLocked[A](work: IO[A]): IO[A] = work
   }
 
   /** How often a waiting writer retries (it polls so that it can be cancelled). */
@@ -72,6 +79,11 @@ object DocumentLock {
    * waits for one of `permits`, and only then takes a connection, so waiting writers hold none.
    * The connections must not come from the application's pool: a write needs pooled connections
    * of its own, so holding one per write there could starve a small pool.
+   *
+   * On the same connection, a writer then takes [[AllDocuments]] shared, and [[withAllLocked]] takes
+   * it exclusively. Nobody can deadlock: whoever holds [[AllDocuments]] waits for no other lock.
+   * [[AllDocumentsGate]] keeps later writers out while [[withAllLocked]] waits for the earlier ones,
+   * so that it gets its turn however busy the servers are.
    */
   def postgres(
     connections: DataSource,
@@ -83,7 +95,18 @@ object DocumentLock {
       new DocumentLock {
         def withLock[A](documentId: String)(work: IO[A]): IO[A] =
           stripes(Math.floorMod(documentId.hashCode, Stripes)).lock.surround(
-            running.permit.surround(AdvisoryLock.waitFor(connections, key(documentId), retryInterval).surround(work))
+            running.permit.surround(
+              AdvisoryLock.waitFor(connections, key(documentId), retryInterval)
+                .flatMap(AdvisoryLock.waitOnShared(connections, _, AllDocuments, AllDocumentsGate, retryInterval))
+                .surround(work)
+            )
+          )
+
+        def withAllLocked[A](work: IO[A]): IO[A] =
+          running.permit.surround(
+            AdvisoryLock.waitFor(connections, AllDocumentsGate, retryInterval)
+              .flatMap(AdvisoryLock.waitOn(connections, _, AllDocuments, retryInterval))
+              .surround(work)
           )
 
         override def close(): IO[Unit] = onClose
@@ -118,4 +141,10 @@ object DocumentLock {
    * only make their writes wait for each other.
    */
   def key(documentId: String): Long = Namespace | (documentId.hashCode.toLong & 0xffffffffL)
+
+  /** Held shared by every write and exclusively by [[DocumentLock.withAllLocked]]: "raga" in ASCII, then 0. */
+  private val AllDocuments: Long = 0x72616761L << 32
+
+  /** Held by [[DocumentLock.withAllLocked]] while it waits for [[AllDocuments]] and has it. */
+  private val AllDocumentsGate: Long = AllDocuments | 1
 }

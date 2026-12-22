@@ -1,7 +1,8 @@
 package org.llm4s.ragbox.integration
 
-import cats.effect.IO
+import cats.effect.{IO, Ref, Resource}
 import cats.effect.unsafe.implicits.global
+import cats.syntax.all._
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.db.AdvisoryLock
@@ -11,6 +12,7 @@ import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.sql.ResultSet
 import scala.concurrent.duration._
 import scala.util.Using
 
@@ -44,6 +46,35 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
       statements.foreach(sql => stmt.execute(sql))
     }))
 
+  private def query[A](db: DatabaseConfig, sql: String)(read: ResultSet => A): IO[Vector[A]] =
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { stmt =>
+      val rs = stmt.executeQuery(sql)
+      Iterator.continually(rs).takeWhile(_.next()).map(read).toVector
+    }))
+
+  /** The ids of the documents that the vectors, the chunk store and the registry hold. */
+  private def storedIds(db: DatabaseConfig): IO[List[Set[String]]] =
+    List(
+      s"SELECT metadata->>'docId' FROM ${db.tableName}",
+      "SELECT document_id FROM chunk_registry",
+      "SELECT document_id FROM document_registry"
+    ).traverse(query(db, _)(_.getString(1)).map(_.toSet))
+
+  /** Wait until some session of `db` is as `condition` on `pg_stat_activity` says. */
+  private def awaitSession(db: DatabaseConfig, condition: String): IO[Unit] =
+    query(db, s"SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $condition")(_ => ())
+      .flatMap(found => IO.sleep(20.millis).whenA(found.isEmpty).as(found.nonEmpty))
+      .iterateUntil(identity).void.timeout(30.seconds)
+
+  /** Delay the final registry entry of a write of `content`, the last thing it writes. */
+  private def delayEntry(db: DatabaseConfig, content: String, seconds: Double): IO[Unit] =
+    execute(
+      db,
+      s"CREATE FUNCTION delay_entry() RETURNS trigger AS 'BEGIN PERFORM pg_sleep($seconds); RETURN NEW; END' LANGUAGE plpgsql",
+      s"CREATE TRIGGER delay_entry BEFORE INSERT ON document_registry FOR EACH ROW " +
+        s"WHEN (NEW.content_hash = '${DocumentIngestion.contentHash(content)}') EXECUTE FUNCTION delay_entry()"
+    )
+
   "Simultaneous upserts of one document" should "leave the vectors, chunks and registry agreeing" in withContainers { pg =>
     val db = freshDatabase(pg)
     permissionService(db, FakeEmbeddings()).use { service =>
@@ -59,12 +90,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
         write("warm-up", "one", "Warm up.", alice).unsafeRunSync()
         // Delay the slow writer's final entry: without the lock the other write happens inside the delay
-        execute(
-          db,
-          "CREATE FUNCTION delay_entry() RETURNS trigger AS 'BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END' LANGUAGE plpgsql",
-          s"CREATE TRIGGER delay_entry BEFORE INSERT ON document_registry FOR EACH ROW " +
-            s"WHEN (NEW.content_hash = '${DocumentIngestion.contentHash(slow)}') EXECUTE FUNCTION delay_entry()"
-        ).unsafeRunSync()
+        delayEntry(db, slow, 0.4).unsafeRunSync()
         (for {
           first <- write("doc", "one", slow, alice).start
           _ <- IO.sleep(200.millis)
@@ -151,6 +177,98 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
           service.upsertWithPermissions(RAGService.DefaultCollection, "other-doc", "Wind turbines harvest breezes.").timeout(10.seconds)
         )
         _ <- IO(other.action shouldBe "created")
+      } yield ()
+    }.unsafeRunSync()
+  }
+
+  List[(String, DatabaseConfig => Resource[IO, RAGService])](
+    "in permission mode" -> (permissionService(_)),
+    "without permissions" -> (plainService(_))
+  ).foreach { case (mode, serviceOver) =>
+    s"Deleting every document $mode" should "wait for a write in progress and leave nothing of it" in withContainers { pg =>
+      val db = freshDatabase(pg)
+      val text = "Solar panels convert sunlight."
+      serviceOver(db).use { service =>
+        for {
+          _ <- service.upsertDocument("old", "Wind turbines harvest breezes.", Map.empty, None)
+          _ <- delayEntry(db, text, 1)
+          write <- service.upsertDocument("new", text, Map.empty, None).start
+          // Everything of the document is written but its final entry
+          _ <- awaitSession(db, "wait_event = 'PgSleep'")
+          _ <- service.clearAll
+          _ <- write.joinWithNever
+          stored <- storedIds(db)
+          _ <- IO(stored shouldBe List(Set.empty, Set.empty, Set.empty))
+          again <- service.upsertDocument("new", text, Map.empty, None)
+          _ <- IO(again.action shouldBe "created")
+          stored <- storedIds(db)
+          _ <- IO(stored shouldBe List(Set("new"), Set("new"), Set("new")))
+        } yield ()
+      }.unsafeRunSync()
+    }
+  }
+
+  /** Document locks of a server of its own over `db`. */
+  private def lockOf(db: DatabaseConfig, poolSize: Int): Resource[IO, DocumentLock] =
+    Resource.make(DocumentLock.forDatabase(db.copy(poolSize = poolSize)))(_.close())
+
+  "Locking all documents" should "get its turn between constant writes on several servers, which then carry on" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    (lockOf(db, 1), lockOf(db, 4)).tupled.use { case (one, two) =>
+      for {
+        writing <- Ref[IO].of(0)
+        clearing <- Ref[IO].of(0)
+        written <- Ref[IO].of(0)
+        // Each write overlaps the next, so there is no moment without one
+        write = (lock: DocumentLock, id: String) => lock.withLock(id)(
+          clearing.get.flatMap(n => IO(n shouldBe 0)) *>
+            writing.update(_ + 1) *> IO.sleep(300.millis) *> writing.update(_ - 1) *> written.update(_ + 1))
+        clear = (lock: DocumentLock) => lock.withAllLocked(
+          clearing.updateAndGet(_ + 1).flatMap(n => IO(n shouldBe 1)) *>
+            IO.sleep(100.millis) *> writing.get.flatMap(n => IO(n shouldBe 0)) *> clearing.update(_ - 1))
+        writers = (one, "a") :: List("b", "c", "d", "e").map(two -> _)
+        _ <- writers.zipWithIndex.parTraverse_ { case ((lock, id), i) => IO.sleep((i * 60).millis) *> write(lock, id).foreverM }
+          .background.use { stopped =>
+            for {
+              _ <- IO.sleep(1.second)
+              _ <- List(one, two, one, two).parTraverse_(clear).timeout(30.seconds)
+              before <- written.get
+              _ <- (IO.sleep(20.millis) *> written.get).iterateUntil(_ >= before + 10).timeout(30.seconds)
+              // A failed check would have ended the writers
+              ended <- stopped.as(true).timeoutTo(1.milli, IO.pure(false))
+              _ <- IO(ended shouldBe false)
+            } yield ()
+          }
+      } yield ()
+    }.unsafeRunSync()
+  }
+
+  it should "leave no lock behind when it is cancelled, fails or loses its connection" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val held = query(db, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")(_.getInt(1)).map(_.head)
+    (lockOf(db, 2), lockOf(db, 1)).tupled.use { case (one, two) =>
+      val write = two.withLock("other")(IO.unit).timeout(10.seconds)
+      for {
+        // Cancelled while it waits for a write: later writes no longer wait for it
+        writer <- one.withLock("doc")(IO.never[Unit]).start
+        _ <- (IO.sleep(20.millis) *> held).iterateUntil(_ == 2).timeout(10.seconds)
+        waiting <- one.withAllLocked(IO.unit).start
+        _ <- (IO.sleep(20.millis) *> held).iterateUntil(_ == 3).timeout(10.seconds)
+        blocked <- two.withLock("other")(IO.unit).as(false).timeoutTo(500.millis, IO.pure(true))
+        _ <- IO(blocked shouldBe true)
+        _ <- waiting.cancel
+        _ <- write
+        _ <- writer.cancel
+        failed <- one.withAllLocked(IO.raiseError[Unit](new RuntimeException("failed"))).attempt
+        _ <- IO(failed.isLeft shouldBe true)
+        _ <- write
+        dropped <- one.withAllLocked(
+          query(db, "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'")(_ => ()) *> write
+        ).attempt
+        _ <- IO(dropped shouldBe Right(()))
+        _ <- one.withAllLocked(IO.unit).timeout(10.seconds)
+        left <- held
+        _ <- IO(left shouldBe 0)
       } yield ()
     }.unsafeRunSync()
   }
