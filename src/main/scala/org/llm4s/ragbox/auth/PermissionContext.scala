@@ -21,7 +21,7 @@ import org.llm4s.rag.permissions.{ExternalPrincipal, PrincipalStore, UserAuthori
 object PermissionContext {
 
   def authorization(principal: Principal, principals: PrincipalStore): IO[UserAuthorization] =
-    if (principal.isAdmin || principal.method == AuthMethod.AccessToken) IO.pure(UserAuthorization.Admin)
+    if (principal.isAdmin || principal.isToken) IO.pure(UserAuthorization.Admin)
     else
       principal.externalId match {
         case None => IO.pure(UserAuthorization.Anonymous)

@@ -63,7 +63,8 @@ curl -H "Authorization: Bearer <API_KEY | rat_... | JWT>" ...
 
 With `AUTH_TRUSTED_PROXY_HEADERS=true`, a request authenticated as an administrator (typically a
 gateway holding the `API_KEY`) may send `X-User-Id` and `X-Group-Ids` to act as that end user;
-queries are then filtered by that user's collection permissions. `X-Admin: true` keeps
+the request then has that user's permissions, not the token's or the administrator's, for every
+endpoint. `X-Admin: true` keeps
 administrator rights only if `ALLOW_ADMIN_HEADER=true`. Non-admin credentials can never assert
 another identity. Without `AUTH_TRUSTED_PROXY_HEADERS=true` these headers are stripped from every
 request.

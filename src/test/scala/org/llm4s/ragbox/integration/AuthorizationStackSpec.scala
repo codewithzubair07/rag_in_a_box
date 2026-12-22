@@ -32,6 +32,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
 
   private def security(trusted: Boolean = false): SecurityConfig = SecurityConfig(
     apiKey = Some(ApiKey),
+    allowAdminHeader = trusted,
     auth = AuthConfig(
       mode = AuthMode.Basic,
       basic = BasicAuthConfig("admin", Some(AdminPassword)),
@@ -690,6 +691,181 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       }
       after.head should not include "only-"
     }).unsafeRunSync()
+  }
+
+  // ------------------------------------------------------------ acting for a user through each credential (#133)
+
+  private val asked = "solar panels sunlight electricity"
+
+  /**
+   * One request to each endpoint a user's permissions decide, deleting ones last: its name, status
+   * and which of the seeded documents and collections the response names, with any document counts.
+   */
+  private def outcomes(f: Fixture, r: Request[IO] => Request[IO]): IO[List[(String, (Int, Set[String]))]] = {
+    val names = List("open", "for-alice", "for-hr", "under-closed", "shared", "closed/child")
+    val question = Json.obj("question" -> asked.asJson)
+    val message = Json.obj("content" -> asked.asJson)
+    def outcome(name: String, request: Request[IO]) =
+      f.app.run(r(request)).flatMap(resp => resp.bodyText.compile.string.map(body =>
+        name -> (resp.status.code, names.filter(n => body.contains("\"" + n + "\"") || body.contains(s"text of $n.")).toSet ++
+          """"documentCount":\d+""".r.findAllIn(body))))
+    for {
+      session <- f.run(r(post("/api/v1/chat/sessions", Json.obj("title" -> "t".asJson))))
+        .map(_._2.hcursor.downField("session").get[String]("id").toOption.get)
+      result <- List(
+        "search" -> post("/api/v1/search", Json.obj("query" -> asked.asJson, "topK" -> 10.asJson)),
+        "query" -> post("/api/v1/query", question),
+        "query stream" -> post("/api/v1/query/stream", question),
+        "chat" -> post(s"/api/v1/chat/sessions/$session/messages", message),
+        "chat stream" -> post(s"/api/v1/chat/sessions/$session/messages/stream", message),
+        "list documents" -> get("/api/v1/documents"),
+        "get document" -> get("/api/v1/documents/for-alice"),
+        "stats" -> get("/api/v1/stats"),
+        "collections" -> get("/api/v1/collections"),
+        "accessible collections" -> get("/api/v1/collections/accessible"),
+        "collection" -> get("/api/v1/collections/shared"),
+        "closed collection" -> get("/api/v1/collections/closed/child"),
+        "collection configs" -> get("/api/v1/collections/configs"),
+        "config" -> get("/api/v1/config"),
+        "users" -> get("/api/v1/users"),
+        "sync status" -> get("/api/v1/sync/status"),
+        "sync documents" -> get("/api/v1/sync/documents"),
+        "sync document" -> get("/api/v1/sync/documents/for-alice"),
+        "sync check" -> post("/api/v1/sync/check", Json.obj("documentIds" -> List("for-alice").asJson)),
+        "prune dry run" -> post("/api/v1/sync", Json.obj("keepDocumentIds" -> List("open").asJson, "dryRun" -> true.asJson)),
+        "put own collection" -> put("/api/v1/documents/open", solar("shared")),
+        "put closed collection" -> put("/api/v1/documents/new", solar("closed/child")),
+        "put document" -> put("/api/v1/documents/for-alice", solar("shared", "user:alice")),
+        "delete document" -> req(Method.DELETE, "/api/v1/documents/for-alice"),
+        "delete all" -> req(Method.DELETE, "/api/v1/documents?all=true"),
+        "prune" -> post("/api/v1/sync", Json.obj("keepDocumentIds" -> List("open").asJson))
+      ).traverse(outcome.tupled)
+    } yield result
+  }
+
+  /** Only the documents of [[seedReaders]], with texts that say which they are. */
+  private def reseed(f: Fixture, permissions: Boolean = true): IO[Unit] =
+    f.status(asAdmin(req(Method.DELETE, "/api/v1/documents?all=true"))).map(_ shouldBe Status.Ok) *>
+      List(("open", "shared", Nil), ("for-alice", "shared", List("user:alice")), ("for-hr", "shared", List("group:hr")),
+        ("under-closed", "closed/child", List("user:bob"))).traverse_ { case (id, collection, readers) =>
+        f.status(asAdmin(put(s"/api/v1/documents/$id", Json.obj(
+          "content" -> s"Photovoltaic solar panels convert sunlight into electricity: text of $id.".asJson,
+          "collection" -> collection.asJson, "readableBy" -> Option.when(permissions)(readers).asJson))))
+          .map(_ shouldBe Status.Created)
+      }
+
+  /** Every gateway's [[outcomes]] are the first one's. */
+  private def sameForAll(results: List[(String, List[(String, (Int, Set[String]))])]) =
+    results.tail.foreach { case (name, through) => withClue(s"$name: ")(through.diff(results.head._2) shouldBe empty) }
+
+  /** The administrator credentials a gateway may use in basic mode. */
+  private def gateways(f: Fixture): IO[List[(String, Request[IO] => Request[IO])]] =
+    (
+      tokenFor(f, "scopes" -> List("admin").asJson),
+      f.run(post("/api/v1/auth/login", Json.obj("username" -> "admin".asJson, "password" -> AdminPassword.asJson)))
+        .map(_._2.hcursor.get[String]("token").toOption.get)
+    ).mapN((token, jwt) => List("API key" -> asAdmin, "admin password" -> as(jwt), "admin token" -> as(token)))
+
+  "A user a gateway acts for" should "get the same through an admin token as through the API key" in
+    withFixture(trusted = true, llm = Some(FakeLLM())) { f =>
+      for {
+        _ <- seedReaders(f)
+        gateways <- gateways(f)
+        results <- List("bob" -> "", "carol" -> "hr").traverse { case (user, groups) =>
+          gateways.traverse { case (name, gateway) =>
+            reseed(f) *> outcomes(f, r => withUserHeaders(user, groups)(gateway(r))).map(s"$user, $name" -> _)
+          }
+        }
+        left <- listed(f, asAdmin)
+      } yield {
+        val bob = results.head.head._2.toMap
+        def refusedWith(status: Int) = bob.collect { case (endpoint, (`status`, _)) => endpoint }.toSet
+        List("search", "query", "query stream", "chat", "chat stream", "list documents").foreach(e =>
+          withClue(s"$e: ")(bob(e)._2.intersect(seededIds.toSet) shouldBe Set("open")))
+        refusedWith(404) shouldBe Set("get document", "closed collection")
+        refusedWith(403) shouldBe Set("users", "sync status", "sync documents", "sync document", "sync check", "prune dry run",
+          "put closed collection", "put document", "delete document", "delete all", "prune")
+        results.last.head._2.toMap.apply("search")._2.intersect(seededIds.toSet) shouldBe Set("open", "for-hr")
+        results.foreach(sameForAll)
+        left shouldBe (seededIds.toSet, seededIds.size)
+      }
+    }
+
+  it should "get the same without permission mode" in
+    withFixture(trusted = true, permissions = false, llm = Some(FakeLLM())) { f =>
+      gateways(f).flatMap(_.traverse { case (name, gateway) =>
+        reseed(f, permissions = false) *> outcomes(f, r => withUserHeaders("bob")(gateway(r))).map(name -> _)
+      }).map { results =>
+        results.head._2.toMap.apply("prune")._1 shouldBe 403
+        sameForAll(results)
+      }
+    }
+
+  it should "stay an administrator with X-Admin, through either" in withFixture(trusted = true, llm = Some(FakeLLM())) { f =>
+    for {
+      _ <- seedReaders(f)
+      gateways <- gateways(f)
+      results <- gateways.traverse { case (name, gateway) =>
+        reseed(f) *> outcomes(f, r => withUserHeaders("bob")(gateway(r)).putHeaders(Header.Raw(ci"X-Admin", "true"))).map(name -> _)
+      }
+    } yield {
+      results.head._2.toMap.apply("search")._2.intersect(seededIds.toSet) shouldBe seededIds.toSet
+      results.head._2.toMap.apply("prune")._1 shouldBe 200
+      sameForAll(results)
+    }
+  }
+
+  it should "be limited by both their permissions and the collection list of an old admin token" in
+    withFixture(trusted = true) { f =>
+      def bobThrough(list: String): IO[Request[IO] => Request[IO]] =
+        storeToken(f.db, list, Set("admin"), Some(Set(list))).map { case (_, raw) => r => withUserHeaders("bob")(as(raw)(r)) }
+      def search(collection: String) = post("/api/v1/search", Json.obj("query" -> asked.asJson, "collection" -> collection.asJson))
+      for {
+        _ <- seedReaders(f)
+        _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "other".asJson)))).map(_ shouldBe Status.Created)
+        _ <- f.status(asAdmin(put("/api/v1/documents/elsewhere", solar("other")))).map(_ shouldBe Status.Created)
+        viaShared <- bobThrough("shared")
+        viaClosed <- bobThrough("closed")
+        shared <- listed(f, viaShared)
+        closed <- listed(f, viaClosed)
+        found <- f.run(viaShared(search("shared")))
+        refused <- List(
+          viaShared(search("other")), viaShared(put("/api/v1/documents/elsewhere", solar("other"))),
+          viaShared(req(Method.DELETE, "/api/v1/documents/for-alice")),
+          viaClosed(put("/api/v1/documents/new", solar("closed/child"))),
+          viaShared(get("/api/v1/sync/documents")), viaShared(post("/api/v1/sync", Json.obj("keepDocumentIds" -> List.empty[String].asJson)))
+        ).traverse(f.status)
+        hidden <- List("documents/elsewhere", "documents/for-alice", "collections/other", "collections/other/stats", "collections/other/config")
+          .traverse(p => f.status(viaShared(get(s"/api/v1/$p"))))
+        closedFinds <- f.run(viaClosed(search("closed/**")))
+        counts <- stats(f, viaShared)
+      } yield {
+        shared shouldBe (Set("open"), 1)
+        closed shouldBe (Set.empty, 0)
+        found._2.hcursor.downField("results").values.toList.flatten.flatMap(_.hcursor.get[String]("documentId").toOption) shouldBe List("open")
+        refused.toSet shouldBe Set(Status.Forbidden)
+        hidden.toSet shouldBe Set(Status.NotFound)
+        seededIds.foreach(id => closedFinds._2.noSpaces should not include s"\"$id\"")
+        counts shouldBe (1, 1, 1, Map("shared" -> (1, 1)))
+      }
+    }
+
+  it should "keep to that list without permission mode" in withFixture(trusted = true, permissions = false) { f =>
+    for {
+      _ <- reseed(f, permissions = false)
+      token <- storeToken(f.db, "old", Set("admin"), Some(Set("shared"))).map(_._2)
+      viaShared = (r: Request[IO]) => withUserHeaders("bob")(as(token)(r))
+      documents <- listed(f, viaShared)
+      refused <- List(
+        post("/api/v1/search", Json.obj("query" -> asked.asJson, "collection" -> "shared".asJson)),
+        req(Method.DELETE, "/api/v1/documents/under-closed"), get("/api/v1/sync/status")
+      ).traverse(r => f.status(viaShared(r)))
+      config <- f.status(viaShared(get("/api/v1/collections/closed/child/config")))
+    } yield {
+      documents shouldBe (Set("open", "for-alice", "for-hr"), 3)
+      refused.toSet shouldBe Set(Status.Forbidden)
+      config shouldBe Status.NotFound
+    }
   }
 
   // ------------------------------------------------------------ identity headers
