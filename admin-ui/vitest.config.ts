@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'happy-dom',
+    // Node 25+ has its own localStorage global, which would hide happy-dom's
+    execArgv: ['--no-experimental-webstorage'],
     globals: true,
     setupFiles: ['./src/__tests__/setup.ts'],
     include: ['src/**/*.{test,spec}.{js,ts}'],
