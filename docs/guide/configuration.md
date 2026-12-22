@@ -711,7 +711,9 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   until the last row is ingested. If the source database sets
   `idle_in_transaction_session_timeout`, allow for the time it takes to embed a batch. A query
   that also writes (`UPDATE ... RETURNING`) is committed when the run completes, and rolled back
-  if the run fails or is cancelled.
+  if the run fails or is cancelled. Until then it keeps its locks on the rows it wrote, so other
+  writes to them wait for the whole run. A query that PostgreSQL does not allow in a transaction
+  fails.
 - **Unchanged documents are not re-embedded,** including after a restart. Content hashes are
   kept in PostgreSQL. Documents deleted at a source while the server was down are removed on
   that source's next run.
