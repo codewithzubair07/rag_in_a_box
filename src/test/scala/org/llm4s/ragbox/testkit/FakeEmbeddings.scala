@@ -34,11 +34,14 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   /** While true every embedding call fails, as when the provider is down or rate limiting. */
   @volatile var failing: Boolean = false
 
+  /** While set, an embedding call with a text it matches fails, and others succeed. */
+  @volatile var failingOn: String => Boolean = _ => false
+
   /** Number of texts this instance has embedded. */
   def embeddedCount: Int = embedded.get()
 
   private final class Provider extends EmbeddingProvider {
-    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing) {
+    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing || request.input.exists(failingOn)) {
       Left(EmbeddingError(None, "fake embedding provider down", Descriptor.id))
     } else {
       embedded.addAndGet(request.input.size)

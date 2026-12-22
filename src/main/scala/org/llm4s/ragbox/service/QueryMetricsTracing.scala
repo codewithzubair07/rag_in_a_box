@@ -75,6 +75,16 @@ object QueryMetricsTracing {
     def stageDurations: Map[String, FiniteDuration] =
       events.collect { case r: TraceEvent.RAGOperationCompleted => r.stageDurations }.lastOption.getOrElse(Map.empty)
 
+    /**
+     * Whether an embedding call failed. When the search still succeeded, llm4s answered it from
+     * keyword results alone (its `LegFailurePolicy.Degrade`).
+     */
+    def embeddingFailed: Boolean =
+      events.exists {
+        case e: TraceEvent.ErrorOccurred => e.operation.contains("embeddings")
+        case _ => false
+      }
+
     /** LLM completions, in the order they were made. */
     def completions: Vector[CompletionCall] =
       events.collect { case c: TraceEvent.CompletionReceived => CompletionCall(c.model, c.duration, c.usage) }

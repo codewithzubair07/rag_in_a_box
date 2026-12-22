@@ -70,6 +70,10 @@ function viewDocument(documentId: string) {
         {{ message.content }}
       </div>
 
+      <v-alert v-if="message.keywordOnly" type="warning" variant="tonal" density="compact" class="mt-3" data-test="keyword-only">
+        The embedding service was unavailable, so this answer uses keyword matches only and may miss relevant documents.
+      </v-alert>
+
       <!-- Sources Toggle (for assistant messages with contexts) -->
       <div v-if="hasContexts && !isUser" class="mt-3">
         <v-btn
