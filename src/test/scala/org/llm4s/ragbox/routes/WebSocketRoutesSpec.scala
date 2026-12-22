@@ -187,7 +187,7 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
       _ <- List(15, 45, 75, 105, 135, 155, 163, 170, 200).foldLeft(IO.pure(0)) { (before, at) =>
         before.flatMap(t => IO.sleep((at - t).seconds)) *> hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(at, 0, 0)).as(at)
       }
-      sent <- frames.joinWithNever
+      sent <- frames.joinWithNever.timeout(10.minutes) // virtual: a connection left open would tick for ever
       left <- hub.subscriberCount
     } yield {
       // Not at 45 (not an administrator), 105 (unchecked) or 163 (the check takes over 10 s)
@@ -209,7 +209,7 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
       _ <- IO.sleep(1.minute)
       _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(3, 0, 0))
       _ <- reading.complete(())
-      sent <- frames.joinWithNever
+      sent <- frames.joinWithNever.timeout(10.minutes) // virtual: a connection left open would tick for ever
     } yield sent.flatMap(number) shouldBe List(1, WebSocketRoutes.UnauthorizedCode)).unsafeRunSync()
   }
 
