@@ -563,3 +563,8 @@ After the same upgrade, check that:
 - clients that name a `collection` only in a document's `metadata`, in permission mode, expect the
   document in that collection (it used to go to `default`); see
   [Which collection](/api/documents#target-collection).
+- the log has no warning about access tokens with both the admin scope and a collection list. They can
+  no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
+  keep their list when they act for a user, so requests outside it get `403` (without permission mode,
+  every search, query and chat does): a gateway that must reach every collection needs the `API_KEY`
+  or an admin token without a list.

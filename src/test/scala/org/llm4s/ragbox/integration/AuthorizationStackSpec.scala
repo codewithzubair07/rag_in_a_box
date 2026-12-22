@@ -11,8 +11,9 @@ import org.http4s.headers.Authorization
 import org.http4s.multipart.{Multiparts, Part}
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.RagboxApp
+import org.llm4s.ragbox.auth.AccessTokenRegistry
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
-import org.llm4s.ragbox.testkit.{FakeLLM, PgVectorFixture}
+import org.llm4s.ragbox.testkit.{FakeLLM, LogCapture, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
@@ -635,6 +636,60 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       byUser.map(_._2).toSet shouldBe Set(Status.Forbidden)
       byToken.map(_._2).toSet shouldBe Set(Status.Forbidden)
     }
+  }
+
+  // ------------------------------------------------------------ admin tokens with a collection list (#128)
+
+  /** A token the API no longer creates, stored as an earlier version did: its id and its value. */
+  private def storeToken(db: DatabaseConfig, name: String, scopes: Set[String], collections: Option[Set[String]]): IO[(String, String)] =
+    new AccessTokenRegistry(dataSource(db)).create(name, scopes, collections, None, None).map { case (token, raw) => (token.id, raw) }
+
+  "An existing admin token with a collection list" should "keep working, and keep its limit when it acts for a user" in
+    withFixture(trusted = true) { f =>
+      for {
+        _ <- List("a", "b").traverse_(c =>
+          f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))) *>
+            f.status(asAdmin(put(s"/api/v1/documents/doc-$c", solar(c)))).map(_ shouldBe Status.Created))
+        token <- storeToken(f.db, "mixed", Set("admin"), Some(Set("a"))).map(_._2)
+        asBob = (r: Request[IO]) => withUserHeaders("bob")(as(token)(r))
+        search = (c: String) => post("/api/v1/search", Json.obj("query" -> "solar panels".asJson, "collection" -> c.asJson))
+        users <- f.status(as(token)(get("/api/v1/users")))
+        inside <- f.run(asBob(search("a")))
+        outside <- List(search("b"), search("*"), put("/api/v1/documents/doc-b", solar("b"))).traverse(r => f.status(asBob(r)))
+        documents <- listed(f, asBob)
+      } yield {
+        users shouldBe Status.Ok
+        inside._1 shouldBe Status.Ok
+        inside._2.hcursor.downField("results").values.toList.flatten.flatMap(_.hcursor.get[String]("documentId").toOption) shouldBe List("doc-a")
+        outside.toSet shouldBe Set(Status.Forbidden)
+        documents shouldBe (Set("doc-a"), 1)
+      }
+    }
+
+  it should "be named in one warning at startup" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    def warnings: IO[List[String]] = LogCapture.of(classOf[RagboxApp]).use { logs =>
+      (for {
+        ds <- pool(db)
+        rag <- plainService(db)
+        _ <- RagboxApp.resource(testConfig(db).copy(security = security()), ds, rag)
+      } yield ()).use_ *> logs.messages.map(_.filter(_.contains("admin scope")))
+    }
+    (for {
+      _ <- storeToken(db, "only-admin", Set("admin"), None)
+      _ <- storeToken(db, "only-limited", Set("query"), Some(Set("a")))
+      before <- warnings
+      mixed <- List("mixed-1", "mixed-2").traverse(storeToken(db, _, Set("admin", "query"), Some(Set("a"))))
+      after <- warnings
+    } yield {
+      before shouldBe empty
+      after should have size 1
+      mixed.zip(List("mixed-1", "mixed-2")).foreach { case ((id, raw), name) =>
+        after.head should include(s"'$name' ($id)")
+        after.head should not include raw.take(12)
+      }
+      after.head should not include "only-"
+    }).unsafeRunSync()
   }
 
   // ------------------------------------------------------------ identity headers
