@@ -588,8 +588,6 @@ export interface RAGConfigInfo {
   fusionApplies: boolean
   reranking: string
   queryTransform: string
-  /** Settings that do not take effect, and why */
-  limitations: string[]
 }
 
 /** Scala `ConfigResponse` (GET /config). */

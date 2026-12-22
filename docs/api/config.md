@@ -44,8 +44,7 @@ GET /api/v1/config
     "searchMode": "hybrid",
     "fusionApplies": true,
     "reranking": "none",
-    "queryTransform": "none",
-    "limitations": []
+    "queryTransform": "none"
   },
   "database": {
     "host": "localhost",
@@ -59,8 +58,7 @@ GET /api/v1/config
 
 `rag.searchMode` is always `hybrid` (vector + keyword search, combined as `fusionStrategy` says)
 and `fusionApplies` always `true`, in permission mode too; earlier versions reported `vector` and
-`false` there, and both fields are kept for their clients. `limitations` lists configured settings
-that do not take effect, and why; it is empty.
+`false` there, and both fields are kept for their clients.
 
 These settings are static: they change only with a restart with new environment variables. Use
 the [runtime settings](#runtime) for live changes.

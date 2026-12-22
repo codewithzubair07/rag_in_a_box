@@ -141,16 +141,13 @@ function getTypeColor(type: string): string {
       :type="pipeline.rag.fusionApplies ? 'info' : 'warning'"
       variant="tonal"
       class="mb-4"
-      data-testid="pipeline-limitations"
+      data-testid="active-pipeline"
     >
-      <div class="font-weight-medium mb-1">
+      <div class="font-weight-medium">
         Search mode: {{ pipeline.rag.searchMode }}
         <span v-if="!pipeline.rag.fusionApplies">(fusionStrategy and rrfK have no effect)</span>
         &middot; reranking: {{ pipeline.rag.reranking }} &middot; query transform: {{ pipeline.rag.queryTransform }}
       </div>
-      <ul class="ml-4">
-        <li v-for="note in pipeline.rag.limitations" :key="note">{{ note }}</li>
-      </ul>
     </v-alert>
 
     <ErrorAlert

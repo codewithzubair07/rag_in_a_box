@@ -88,8 +88,7 @@ final case class DetailedRAGConfigInfo(
   fusionStrategy: ConfigSetting,
   rrfK: ConfigSetting,
   systemPrompt: Option[String],
-  searchMode: String = "hybrid",
-  limitations: Seq[String] = Seq.empty
+  searchMode: String = "hybrid"
 ) derives Codec.AsObject
 
 /**

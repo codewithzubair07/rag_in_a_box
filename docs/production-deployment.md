@@ -571,6 +571,8 @@ After the same upgrade, check that:
 - API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
 - `RAG_TOP_K` (or `rag.search.top-k`) is between 1 and 100; the server no longer starts with another
   value, even where a `topK` saved in the runtime settings overrides it.
+- no API client reads `rag.limitations` from `GET /api/v1/config` or `GET /api/v1/visibility/config`:
+  it was always empty and is gone.
 - the log has no warning about access tokens with both the admin scope and a collection list. They can
   no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
   keep their list when they act for a user, so requests outside it get `403` (without permission mode,

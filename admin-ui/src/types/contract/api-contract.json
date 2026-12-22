@@ -830,9 +830,6 @@
     "chunkingStrategy" : "sentence",
     "fusionApplies" : true,
     "fusionStrategy" : "rrf",
-    "limitations" : [
-      "A configured setting that does not take effect, and why."
-    ],
     "queryTransform" : "none",
     "reranking" : "none",
     "rrfK" : 60,
