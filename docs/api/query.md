@@ -55,12 +55,12 @@ POST /api/v1/query
 |-------|------|----------|-------------|
 | `question` | string | Yes | The question (at most 10,000 characters) |
 | `collection` | string | No | Collection pattern (default `*`) |
-| `topK` | integer | No | Chunks to retrieve, at least 1 (default: the runtime `topK`, initially `RAG_TOP_K` = 5) |
+| `topK` | integer | No | Chunks to retrieve, 1 to 100 (default: the runtime `topK`, initially `RAG_TOP_K` = 5) |
 | `includeMetadata` | boolean | No | `false` returns contexts with an empty `metadata` (`documentId` and `chunkIndex` remain). Default `true` |
 | `experimentId` | string | No | Route the query through this running [experiment](/api/experiments); otherwise the single running experiment (if any) applies |
 | `overrides` | object | No | Per-request settings, see below |
 
-`overrides` fields: `topK`, `fusionStrategy` (`rrf`, `weighted`, `vector_only`,
+`overrides` fields: `topK` (1 to 100), `fusionStrategy` (`rrf`, `weighted`, `vector_only`,
 `keyword_only`), `systemPrompt`, `llmTemperature`, `similarityThreshold`. Precedence is experiment group config,
 then `overrides`, then `topK`, then the runtime settings.
 
@@ -217,7 +217,7 @@ POST /api/v1/search
 |-------|------|----------|-------------|
 | `query` | string | Yes | The search query (at most 10,000 characters) |
 | `collection` | string | No | Collection pattern (default `*`) |
-| `topK` | integer | No | Chunks to return (default: runtime `topK`) |
+| `topK` | integer | No | Chunks to return, 1 to 100 (default: runtime `topK`) |
 
 ### Example
 

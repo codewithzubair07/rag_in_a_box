@@ -417,6 +417,12 @@ object RuntimeConfigManager {
       chunkOverlap = request.chunkOverlap.filterNot(_ => fields("chunkOverlap"))
     )
 
+  /** What is wrong with a `topK`, a setting's or a request's, if anything. */
+  def topKError(topK: Int): Option[String] =
+    if (topK < 1) Some("topK must be at least 1")
+    else if (topK > 100) Some("topK must be at most 100")
+    else None
+
   /**
    * Validate proposed changes against `current`. Pure.
    */
@@ -425,10 +431,8 @@ object RuntimeConfigManager {
     val warnings = scala.collection.mutable.ArrayBuffer.empty[String]
 
     request.topK.foreach { v =>
-      val (valid, error) = if (v < 1) (false, Some("topK must be at least 1"))
-        else if (v > 100) (false, Some("topK must be at most 100"))
-        else (true, None)
-      validations += SettingValidation("topK", valid, current.topK.toString, v.toString, error)
+      val error = topKError(v)
+      validations += SettingValidation("topK", error.isEmpty, current.topK.toString, v.toString, error)
     }
 
     request.fusionStrategy.foreach { v =>
