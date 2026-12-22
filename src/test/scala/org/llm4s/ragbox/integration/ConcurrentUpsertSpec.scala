@@ -2,12 +2,11 @@ package org.llm4s.ragbox.integration
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
-import cats.syntax.all._
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.db.AdvisoryLock
 import org.llm4s.ragbox.ingestion.IngestionLock
-import org.llm4s.ragbox.service.{DocumentIngestion, DocumentLock, RAGService}
+import org.llm4s.ragbox.service.{DocumentCheck, DocumentIngestion, DocumentLock, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -40,37 +39,82 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
       }.toVector
     })).unsafeRunSync()
 
-  "Simultaneous upserts of one document" should "leave the vectors, chunks and registry agreeing, whoever wins" in withContainers { pg =>
+  private def execute(db: DatabaseConfig, statements: String*): IO[Unit] =
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { stmt =>
+      statements.foreach(sql => stmt.execute(sql))
+    }))
+
+  "Simultaneous upserts of one document" should "leave the vectors, chunks and registry agreeing" in withContainers { pg =>
     val db = freshDatabase(pg)
     permissionService(db, FakeEmbeddings()).use { service =>
       IO {
         Collections.foreach(createCollection(service, _))
         def user(name: String): PrincipalId =
           service.principals.get.getOrCreate(ExternalPrincipal.User(name)).fold(e => fail(e.message), identity)
-        val readers = Seq(Set(user("alice")), Set(user("bob")), Set(user("alice"), user("bob")), Set.empty[PrincipalId])
-        val requests = for {
-          (collection, i) <- Collections.zipWithIndex
-          (readableBy, j) <- readers.zipWithIndex
-        } yield (collection, readableBy, s"Version ${i * readers.size + j} describes topic${i * readers.size + j} only.")
+        def write(id: String, collection: String, text: String, reader: PrincipalId) =
+          service.upsertWithPermissions(collection, id, text, Map("title" -> text), Set(reader))
+        val (alice, bob) = (user("alice"), user("bob"))
+        val slow = "The slow writer describes apples only."
+        val fast = "The fast writer describes pears only."
 
-        // The race is a matter of timing, so repeat it on a new document each round
-        for (round <- 1 to 5) {
-          val id = s"doc-$round"
-          val results = requests.toList.parTraverse { case (collection, readableBy, text) =>
-            service.upsertWithPermissions(collection, id, text, Map("title" -> text), readableBy).attempt
-          }.unsafeRunSync()
-          results.collect { case Left(e) => e } shouldBe empty
+        write("warm-up", "one", "Warm up.", alice).unsafeRunSync()
+        // Delay the slow writer's final entry: without the lock the other write happens inside the delay
+        execute(
+          db,
+          "CREATE FUNCTION delay_entry() RETURNS trigger AS 'BEGIN PERFORM pg_sleep(0.4); RETURN NEW; END' LANGUAGE plpgsql",
+          s"CREATE TRIGGER delay_entry BEFORE INSERT ON document_registry FOR EACH ROW " +
+            s"WHEN (NEW.content_hash = '${DocumentIngestion.contentHash(slow)}') EXECUTE FUNCTION delay_entry()"
+        ).unsafeRunSync()
+        (for {
+          first <- write("doc", "one", slow, alice).start
+          _ <- IO.sleep(200.millis)
+          _ <- write("doc", "two", fast, bob)
+          _ <- first.joinWithNever
+        } yield ()).unsafeRunSync()
 
-          val entry = service.getDocumentEntries(Seq(id)).unsafeRunSync().headOption.getOrElse(fail(s"$id is not registered"))
-          val rows = vectorRows(db, id)
-          rows.size shouldBe 1
-          val (path, readable, content) = rows.head
-          entry.collection.getOrElse(RAGService.DefaultCollection) shouldBe path
-          entry.readableBy shouldBe readable
-          entry.contentHash shouldBe DocumentIngestion.contentHash(content)
-          service.getDocumentChunks(id).unsafeRunSync().toSeq.flatMap(_.chunks.map(_.content)) shouldBe Seq(content)
-        }
+        val entry = service.getDocumentEntries(Seq("doc")).unsafeRunSync().headOption.getOrElse(fail("doc is not registered"))
+        val rows = vectorRows(db, "doc")
+        rows.size shouldBe 1
+        val (path, readable, content) = rows.head
+        entry.collection.getOrElse(RAGService.DefaultCollection) shouldBe path
+        entry.readableBy shouldBe readable
+        entry.contentHash shouldBe DocumentIngestion.contentHash(content)
+        service.getDocumentChunks("doc").unsafeRunSync().toSeq.flatMap(_.chunks.map(_.content)) shouldBe Seq(content)
       }
+    }.unsafeRunSync()
+  }
+
+  "A write that waited for the lock" should "check the document as it is by then" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    permissionService(db, FakeEmbeddings()).use { service =>
+      val otherServer = IngestionLock.dedicatedConnections(db)
+      val text = "Solar panels convert sunlight."
+
+      /** Start `write` while another server holds the document, which then changes its owner. */
+      def afterOwnerChanges[A](write: IO[A]): IO[Either[Throwable, A]] =
+        AdvisoryLock.waitFor(otherServer, DocumentLock.key("doc"), 10.millis).use { _ =>
+          write.attempt.start.flatTap(_ =>
+            IO.sleep(1.second) *> execute(db, "UPDATE document_registry SET source_id = 'second' WHERE document_id = 'doc'"))
+        }.flatMap(_.joinWithNever)
+
+      def upsert(check: DocumentCheck = DocumentCheck.none) =
+        service.upsertWithPermissions(
+          RAGService.DefaultCollection, "doc", text, sourceId = Some("first"), check = check
+        )
+
+      for {
+        _ <- upsert()
+        pruned <- afterOwnerChanges(service.pruneDocuments(Set.empty[String]))
+        _ <- IO(pruned shouldBe Right(0))
+        _ <- execute(db, "UPDATE document_registry SET source_id = 'first' WHERE document_id = 'doc'")
+        deleted <- afterOwnerChanges(service.deleteDocument("doc", DocumentCheck.ownedBy("first")))
+        _ <- IO(deleted.isLeft shouldBe true)
+        _ <- execute(db, "UPDATE document_registry SET source_id = 'first' WHERE document_id = 'doc'")
+        written <- afterOwnerChanges(upsert(DocumentCheck.ownedBy("first")))
+        _ <- IO(written.isLeft shouldBe true)
+        entries <- service.getDocumentEntries(Seq("doc"))
+        _ <- IO(entries.map(_.sourceId) shouldBe Seq(Some("second")))
+      } yield ()
     }.unsafeRunSync()
   }
 

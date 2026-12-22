@@ -1,12 +1,34 @@
 package org.llm4s.ragbox.service
 
 import cats.effect.IO
+import cats.effect.std.{Mutex, Semaphore}
+import cats.syntax.all._
+import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.db.AdvisoryLock
-import org.llm4s.ragbox.ingestion.IngestionLock
+import org.llm4s.ragbox.registry.DocumentEntry
 
 import javax.sql.DataSource
 import scala.concurrent.duration._
+
+/**
+ * A condition on a document's registry entry (`None`: not registered), run once its lock is held
+ * and before anything is written. It raises to stop the write: what was true before the write
+ * waited for the lock may no longer be.
+ */
+type DocumentCheck = Option[DocumentEntry] => IO[Unit]
+
+object DocumentCheck {
+  val none: DocumentCheck = _ => IO.unit
+
+  /** Stop if the entry is no longer the one that was `picked`. */
+  def unchanged(picked: DocumentEntry): DocumentCheck = current =>
+    IO.raiseWhen(current.exists(_ != picked))(ConflictError(s"Document '${picked.documentId}' changed meanwhile"))
+
+  /** Stop if the document now belongs to another source, or to none. */
+  def ownedBy(sourceId: String): DocumentCheck = current =>
+    IO.raiseWhen(current.exists(!_.sourceId.contains(sourceId)))(ConflictError(s"The document no longer belongs to '$sourceId'"))
+}
 
 /**
  * One writer per document at a time, across every server sharing the database (issue #119).
@@ -16,13 +38,19 @@ import scala.concurrent.duration._
  * so the registry lists different readers from the ones search uses. Upserts, ingests and deletes
  * of a document therefore run under this lock; writes of different documents stay parallel.
  *
- * The lock is not reentrant across connections: take it once, at the outermost write, and call the
+ * If the lock's connection drops during a write, PostgreSQL releases the lock and the write carries
+ * on without it.
+ *
+ * The lock is not reentrant: take it once, at the outermost write, and call the
  * unlocked steps inside (see `DocumentIngestion`).
  */
 trait DocumentLock {
 
   /** Run `work` while holding the lock of `documentId`, waiting for any other writer of it. */
   def withLock[A](documentId: String)(work: IO[A]): IO[A]
+
+  /** Release what the lock holds, such as its connections. */
+  def close(): IO[Unit] = IO.unit
 }
 
 object DocumentLock {
@@ -35,19 +63,51 @@ object DocumentLock {
   /** How often a waiting writer retries (it polls so that it can be cancelled). */
   val RetryInterval: FiniteDuration = 50.millis
 
+  /** How many in-process queues document ids are spread over. */
+  private val Stripes = 256
+
   /**
-   * PostgreSQL session-level advisory locks on a connection from `connections`, held for the whole
-   * write. Pass a source outside the application's pool ([[forDatabase]]): a write needs pooled
-   * connections of its own, so holding one per write there could starve a small pool.
+   * PostgreSQL session-level advisory locks, each held on a connection from `connections` for the
+   * whole write. A writer first queues in this process behind other writers of the document, then
+   * waits for one of `permits`, and only then takes a connection, so waiting writers hold none.
+   * The connections must not come from the application's pool: a write needs pooled connections
+   * of its own, so holding one per write there could starve a small pool.
    */
-  def postgres(connections: DataSource, retryInterval: FiniteDuration = RetryInterval): DocumentLock =
-    new DocumentLock {
-      def withLock[A](documentId: String)(work: IO[A]): IO[A] =
-        AdvisoryLock.waitFor(connections, key(documentId), retryInterval).use(_ => work)
+  def postgres(
+    connections: DataSource,
+    permits: Int,
+    onClose: IO[Unit] = IO.unit,
+    retryInterval: FiniteDuration = RetryInterval
+  ): IO[DocumentLock] =
+    (Mutex[IO].replicateA(Stripes).map(_.toVector), Semaphore[IO](permits.toLong)).mapN { (stripes, running) =>
+      new DocumentLock {
+        def withLock[A](documentId: String)(work: IO[A]): IO[A] =
+          stripes(Math.floorMod(documentId.hashCode, Stripes)).lock.surround(
+            running.permit.surround(AdvisoryLock.waitFor(connections, key(documentId), retryInterval).surround(work))
+          )
+
+        override def close(): IO[Unit] = onClose
+      }
     }
 
-  /** [[postgres]] locks, each write on its own connection to `db`, opened outside the pool. */
-  def forDatabase(db: DatabaseConfig): DocumentLock = postgres(IngestionLock.dedicatedConnections(db))
+  /** [[postgres]] locks over a pool of their own to `db`, of `db.poolSize` connections. */
+  def forDatabase(db: DatabaseConfig): IO[DocumentLock] =
+    IO.blocking(connectionPool(db)).flatMap(pool => postgres(pool, db.poolSize, IO.blocking(pool.close())))
+
+  private def connectionPool(db: DatabaseConfig): HikariDataSource = {
+    val config = new HikariConfig()
+    config.setJdbcUrl(db.connectionString)
+    config.setUsername(db.effectiveUser)
+    config.setPassword(db.effectivePassword.reveal)
+    config.setDriverClassName("org.postgresql.Driver")
+    config.setMaximumPoolSize(db.poolSize)
+    config.setMinimumIdle(0)
+    config.setIdleTimeout(60000)
+    config.setPoolName("ragbox-document-lock")
+    config.addDataSourceProperty("ApplicationName", "ragbox-document-lock")
+    config.addDataSourceProperty("tcpKeepAlive", "true")
+    new HikariDataSource(config)
+  }
 
   /** The upper 32 bits of every document lock key: "ragd" in ASCII (ingestion uses "ragi", migrations "ragm"). */
   private val Namespace: Long = 0x72616764L << 32

@@ -488,7 +488,8 @@ database work rather than request concurrency.
 
 An ingestion run also holds one dedicated connection, outside the pool, for its cluster-wide
 lock (one for a run of the configured sources, one per concurrent one-shot directory ingest).
-Size PostgreSQL's `max_connections` for `replicas x (DB_POOL_SIZE + 2)` or more.
+Document writes hold their locks on a second pool of up to `DB_POOL_SIZE` connections.
+Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 2)` or more.
 
 ## Backup and Recovery
 

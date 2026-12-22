@@ -177,14 +177,15 @@ class RAGService(
     collection: Option[String],
     readableBy: Option[Seq[String]],
     providedHash: Option[String],
-    sourceId: Option[String] = None
+    sourceId: Option[String] = None,
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
     principals.filter(_ => hasPermissions) match {
       case Some(ps) =>
         RAGService.resolvePrincipals(readableBy.getOrElse(Nil), ps).flatMap { readers =>
-          upsertWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, providedHash, sourceId)
+          upsertWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, providedHash, sourceId, check)
         }
-      case None => upsertDocument(documentId, content, metadata, providedHash, sourceId)
+      case None => upsertDocument(documentId, content, metadata, providedHash, sourceId, check)
     }
 
   // ============================================================
@@ -200,7 +201,8 @@ class RAGService(
   def extractText(content: Array[Byte], filename: String): IO[(String, Map[String, String])] =
     documents.extractText(content, filename)
 
-  def deleteDocument(documentId: String): IO[Unit] = documents.deleteDocument(documentId)
+  def deleteDocument(documentId: String, check: DocumentCheck = DocumentCheck.none): IO[Unit] =
+    documents.deleteDocument(documentId, check)
 
   def clearAll: IO[Unit] = documents.clearAll
 
@@ -213,9 +215,10 @@ class RAGService(
     content: String,
     metadata: Map[String, String],
     providedHash: Option[String],
-    sourceId: Option[String]
+    sourceId: Option[String],
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    documents.upsertDocument(documentId, content, metadata, providedHash, sourceId)
+    documents.upsertDocument(documentId, content, metadata, providedHash, sourceId, check)
 
   def upsertSourceDocument(sourceId: String, documentId: String, content: String, metadata: Map[String, String]): IO[DocumentUpsertResponse] =
     documents.upsertSourceDocument(sourceId, documentId, content, metadata)
@@ -237,8 +240,13 @@ class RAGService(
 
   /** Delete the documents [[findOrphanedDocuments]] finds; returns how many were deleted. */
   def pruneDocuments(keepIds: Set[String], inScope: DocumentEntry => Boolean): IO[Int] =
-    findOrphanedDocuments(keepIds, inScope).flatMap { ids =>
-      ids.toList.traverse(id => deleteDocument(id).attempt.map(_.isRight)).map(_.count(identity))
+    findOrphanedDocuments(keepIds).flatMap { orphans =>
+      // Every entry is read before the first delete, which may wait
+      (if (orphans.isEmpty) IO.pure(Seq.empty[DocumentEntry]) else getDocumentEntries(orphans))
+        .flatMap(_.filter(inScope).toList.traverse { picked =>
+          deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)
+        })
+        .map(_.count(identity))
     }
 
   def ingestWithPermissions(
@@ -257,9 +265,10 @@ class RAGService(
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty,
     providedHash: Option[String] = None,
-    sourceId: Option[String] = None
+    sourceId: Option[String] = None,
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    documents.upsertWithPermissions(collectionPath, documentId, content, metadata, readableBy, providedHash, sourceId)
+    documents.upsertWithPermissions(collectionPath, documentId, content, metadata, readableBy, providedHash, sourceId, check)
 
   def ensureDefaultCollection: IO[Long] = documents.ensureDefaultCollection
 
@@ -392,7 +401,7 @@ class RAGService(
    * failure is re-raised with the others attached as suppressed exceptions.
    */
   def close(): IO[Unit] =
-    List(pipelines.close, documentRegistry.close(), chunkStore.close())
+    List(pipelines.close, documentRegistry.close(), chunkStore.close(), documentLock.close())
       .traverse(_.attempt)
       .flatMap { results =>
         results.collect { case Left(e) => e } match {
@@ -507,7 +516,7 @@ object RAGService {
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
-      lock = documentLock.getOrElse(DocumentLock.forDatabase(config.database))
+      lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
       service = new RAGService(config, registry, chunks, None, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
       _ <- warmUp(service)
     } yield service
@@ -536,7 +545,7 @@ object RAGService {
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
-      lock = documentLock.getOrElse(DocumentLock.forDatabase(config.database))
+      lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
       service = new RAGService(config, registry, chunks, Some(searchIndex), providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
       // Every ingest in permission mode needs the default collection, and vectors left without
       // a collection by earlier versions are unsearchable until migrated into it.

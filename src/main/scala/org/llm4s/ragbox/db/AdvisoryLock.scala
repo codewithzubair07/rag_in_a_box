@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.db
 
-import cats.effect.{IO, Resource}
+import cats.effect.{IO, Poll, Resource}
 import com.zaxxer.hikari.HikariDataSource
 
 import java.sql.Connection
@@ -29,11 +29,12 @@ object AdvisoryLock {
    */
   def waitFor(dataSource: DataSource, key: Long, retryInterval: FiniteDuration): Resource[IO, Connection] =
     connection(dataSource).flatMap { conn =>
-      def acquire: IO[Unit] =
+      // Only the sleep can be cancelled, so a lock that was taken is always released
+      def acquire(poll: Poll[IO]): IO[Unit] =
         IO.blocking(call(conn, "pg_try_advisory_lock", key)).flatMap { locked =>
-          if (locked) IO.unit else IO.sleep(retryInterval) *> acquire
+          if (locked) IO.unit else poll(IO.sleep(retryInterval)) *> acquire(poll)
         }
-      Resource.makeFull[IO, Unit](poll => poll(acquire))(_ => release(dataSource, conn, Seq(key))).map(_ => conn)
+      Resource.makeFull[IO, Unit](acquire)(_ => release(dataSource, conn, Seq(key))).map(_ => conn)
     }
 
   /**
