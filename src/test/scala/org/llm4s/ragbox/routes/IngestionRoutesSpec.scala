@@ -46,7 +46,13 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
         urls = Seq("https://example.com/doc1.html"),
         enabled = true
       )
-    )
+    ) ++ Seq(
+      "jdbc:postgresql://db:5432/kb?user=me&password=p@s:s;1%26&sslmode=require&sslpassword=key-secret",
+      "jdbc:postgresql://db:5432/kb?PASSWORD=first-secret",
+      "jdbc:mysql://me:s3cret@db/kb"
+    ).zipWithIndex.map { case (url, i) =>
+      DatabaseSourceConfig(name = s"db-$i", url = url, user = "", password = "", query = "SELECT 1")
+    }
 
     override def ingestDirectory(
       path: String,
@@ -168,7 +174,7 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
 
     val json = response.as[Json].unsafeRunSync()
     json.isArray shouldBe true
-    json.asArray.get.size shouldBe 2
+    json.asArray.get.size shouldBe 5
   }
 
   it should "include source details" in {
@@ -181,5 +187,14 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
     val dirSource = sources.find(s => (s \\ "name").head.asString.contains("local-docs")).get
     (dirSource \\ "sourceType").head.asString shouldBe Some("directory")
     (dirSource \\ "enabled").head.asBoolean shouldBe Some(true)
+  }
+
+  it should "mask the passwords in a database source's URL" in {
+    val json = runRequest(Request[IO](Method.GET, uri"/api/v1/ingest/sources")).as[Json].unsafeRunSync()
+    json.asArray.get.flatMap(_.hcursor.downField("config").get[String]("url").toOption) shouldBe Vector(
+      "jdbc:postgresql://db:5432/kb?user=me&password=****&sslmode=require&sslpassword=****",
+      "jdbc:postgresql://db:5432/kb?PASSWORD=****",
+      "jdbc:mysql://me:****@db/kb"
+    )
   }
 }

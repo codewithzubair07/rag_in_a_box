@@ -104,6 +104,10 @@ object IngestionRoutes {
       error = result.error
     )
 
+  /** `url` without its passwords: parameters first (`password`, `sslpassword`), as their values may contain an `@`. */
+  private def maskPasswords(url: String): String =
+    url.replaceAll("(?i)([?&;][^=&;]*password=)[^&]*", "$1****").replaceAll(":[^:@]+@", ":****@")
+
   private def toSourceInfo(source: org.llm4s.ragbox.ingestion.SourceConfig): SourceInfo = source match {
     case dir: DirectorySourceConfig =>
       SourceInfo(
@@ -131,7 +135,7 @@ object IngestionRoutes {
         sourceType = "database",
         enabled = db.enabled,
         config = Map(
-          "url" -> db.url.replaceAll(":[^:@]+@", ":****@"), // Mask password in URL
+          "url" -> maskPasswords(db.url),
           "query" -> (db.query.take(50) + (if (db.query.length > 50) "..." else ""))
         )
       )
