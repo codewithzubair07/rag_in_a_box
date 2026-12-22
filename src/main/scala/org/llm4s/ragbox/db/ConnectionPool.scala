@@ -45,10 +45,18 @@ object ConnectionPool {
   /** SQLSTATE PostgreSQL reports for a unique constraint violation. */
   val UniqueViolation: String = "23505"
 
+  /** SQLSTATE PostgreSQL reports for a foreign key violation. */
+  val ForeignKeyViolation: String = "23503"
+
   /** Whether `e` is (or wraps) a unique constraint violation. */
-  def isUniqueViolation(e: Throwable): Boolean = e match {
-    case sql: SQLException if sql.getSQLState == UniqueViolation => true
-    case _ if e.getCause != null && (e.getCause ne e) => isUniqueViolation(e.getCause)
+  def isUniqueViolation(e: Throwable): Boolean = hasSqlState(e, UniqueViolation)
+
+  /** Whether `e` is (or wraps) a foreign key violation. */
+  def isForeignKeyViolation(e: Throwable): Boolean = hasSqlState(e, ForeignKeyViolation)
+
+  private def hasSqlState(e: Throwable, state: String): Boolean = e match {
+    case sql: SQLException if sql.getSQLState == state => true
+    case _ if e.getCause != null && (e.getCause ne e) => hasSqlState(e.getCause, state)
     case _ => false
   }
 
