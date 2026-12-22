@@ -53,7 +53,7 @@ import scala.util.Using
  * writes of one document never interleave their steps. The lock is taken once, by the public entry
  * point, and the private steps it calls take none (the lock is not reentrant). What a caller decided
  * before the lock was taken, such as that the document may be written, is checked again under it
- * (see [[DocumentCheck]]).
+ * (see [[DocumentCheck]]). [[clearAll]] runs while no document is written at all.
  */
 final class DocumentIngestion(
   config: AppConfig,
@@ -139,7 +139,7 @@ final class DocumentIngestion(
   /**
    * Delete every document. In permission mode llm4s refuses `RAG.clear()` (it would bypass the
    * permission API), so each collection is cleared through the `SearchIndex`; the collections and
-   * their permissions stay.
+   * their permissions stay. It waits for the writes in progress, and later ones wait for it.
    */
   def clearAll: IO[Unit] = {
     val clearVectors: IO[Unit] = pipelines.searchIndex match {
@@ -147,7 +147,7 @@ final class DocumentIngestion(
         blockingResult(index.collections.list()).flatMap(_.toList.traverse_(c => blockingResult(index.clearCollection(c.path))))
       case None => pipelines.withCurrent(r => blockingResult(r.clear()))
     }
-    clearVectors *> chunkStore.clear() *> documentRegistry.clear()
+    documentLock.withAllLocked(clearVectors *> chunkStore.clear() *> documentRegistry.clear())
   }
 
   /**

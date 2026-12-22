@@ -336,6 +336,9 @@ A missing or malformed body **never** clears the index.
 Delete all documents from the system. This requires the explicit `all=true`
 query parameter and no request body.
 
+The request waits for document writes in progress. Writes that arrive meanwhile run after it, so
+their documents exist afterwards; stop ingestion first if nothing should be left.
+
 ```
 DELETE /api/v1/documents?all=true
 ```

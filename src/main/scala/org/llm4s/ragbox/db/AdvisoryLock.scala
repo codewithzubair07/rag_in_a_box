@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.db
 
 import cats.effect.{IO, Poll, Resource}
+import cats.syntax.all._
 import com.zaxxer.hikari.HikariDataSource
 
 import java.sql.Connection
@@ -28,14 +29,31 @@ object AdvisoryLock {
    * `retryInterval` rather than blocking in `pg_advisory_lock`, so a waiter can be cancelled.
    */
   def waitFor(dataSource: DataSource, key: Long, retryInterval: FiniteDuration): Resource[IO, Connection] =
-    connection(dataSource).flatMap { conn =>
-      // Only the sleep can be cancelled, so a lock that was taken is always released
-      def acquire(poll: Poll[IO]): IO[Unit] =
-        IO.blocking(call(conn, "pg_try_advisory_lock", key)).flatMap { locked =>
-          if (locked) IO.unit else poll(IO.sleep(retryInterval)) *> acquire(poll)
-        }
-      Resource.makeFull[IO, Unit](acquire)(_ => release(dataSource, conn, Seq(key))).map(_ => conn)
-    }
+    connection(dataSource).flatTap(waitOn(dataSource, _, key, retryInterval))
+
+  /** [[waitFor]] one more `key` on `conn`, a connection from `dataSource` in use for another lock. */
+  def waitOn(dataSource: DataSource, conn: Connection, key: Long, retryInterval: FiniteDuration): Resource[IO, Unit] =
+    waiting(retryInterval)(call(conn, "pg_try_advisory_lock(?)", key))(release(dataSource, conn, Seq(key)))
+
+  /**
+   * [[waitOn]] for `key` shared: held together with other shared holders, but not with an exclusive
+   * one. It is not taken while another session holds `gate`, so whoever wants `key` exclusively
+   * holds `gate` first and then waits only for those who have `key` already, however many more come.
+   */
+  def waitOnShared(dataSource: DataSource, conn: Connection, key: Long, gate: Long, retryInterval: FiniteDuration): Resource[IO, Unit] =
+    waiting(retryInterval)(
+      // The gate is a transaction-level lock: free again when the statement ends
+      call(conn, "CASE WHEN pg_try_advisory_xact_lock_shared(?) THEN pg_try_advisory_lock_shared(?) ELSE false END", gate, key)
+    )(release(dataSource, conn, Seq(key), "pg_advisory_unlock_shared(?)"))
+
+  private def waiting(retryInterval: FiniteDuration)(tryLock: => Boolean)(release: IO[Unit]): Resource[IO, Unit] = {
+    // Only the sleep can be cancelled, so a lock that was taken is always released
+    def acquire(poll: Poll[IO]): IO[Unit] =
+      IO.blocking(tryLock).flatMap { locked =>
+        if (locked) IO.unit else poll(IO.sleep(retryInterval)) *> acquire(poll)
+      }
+    Resource.makeFull[IO, Unit](acquire)(_ => release)
+  }
 
   /**
    * Try, without waiting, to take every one of `keys` on one connection from `dataSource`.
@@ -50,7 +68,7 @@ object AdvisoryLock {
       val attempt = IO.blocking {
         keys.distinct.foldLeft((Vector.empty[Long], Option.empty[Long])) {
           case ((taken, None), key) =>
-            if (call(conn, "pg_try_advisory_lock", key)) (taken :+ key, None) else (taken, Some(key))
+            if (call(conn, "pg_try_advisory_lock(?)", key)) (taken :+ key, None) else (taken, Some(key))
           case (done, _) => done
         }
       }
@@ -68,10 +86,10 @@ object AdvisoryLock {
    * Unlock `keys` on `conn`; if that fails (or a key was not held), evict the connection from a
    * Hikari pool so its session ends.
    */
-  private def release(dataSource: DataSource, conn: Connection, keys: Seq[Long]): IO[Unit] =
+  private def release(dataSource: DataSource, conn: Connection, keys: Seq[Long], unlock: String = "pg_advisory_unlock(?)"): IO[Unit] =
     if (keys.isEmpty) IO.unit
     else
-      IO.blocking(keys.forall(call(conn, "pg_advisory_unlock", _))).attempt.flatMap {
+      IO.blocking(keys.forall(call(conn, unlock, _))).attempt.flatMap {
         case Right(true) => IO.unit
         case _ => IO.blocking(dataSource match {
           case pool: HikariDataSource => pool.evictConnection(conn)
@@ -79,10 +97,10 @@ object AdvisoryLock {
         })
       }
 
-  /** Call the advisory lock function `fn` with `key` on `conn`; its boolean result. */
-  private def call(conn: Connection, fn: String, key: Long): Boolean =
-    Using.resource(conn.prepareStatement(s"SELECT $fn(?)")) { stmt =>
-      stmt.setLong(1, key)
+  /** Evaluate `expression`, over advisory lock functions of `keys`, on `conn`; its boolean result. */
+  private def call(conn: Connection, expression: String, keys: Long*): Boolean =
+    Using.resource(conn.prepareStatement(s"SELECT $expression")) { stmt =>
+      keys.zipWithIndex.foreach { case (key, i) => stmt.setLong(i + 1, key) }
       Using.resource(stmt.executeQuery()) { rs =>
         rs.next()
         rs.getBoolean(1)

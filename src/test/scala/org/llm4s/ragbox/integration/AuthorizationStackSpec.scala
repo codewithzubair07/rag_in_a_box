@@ -13,11 +13,16 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.auth.AccessTokenRegistry
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
+import org.llm4s.ragbox.db.AdvisoryLock
+import org.llm4s.ragbox.ingestion.IngestionLock
+import org.llm4s.ragbox.service.DocumentLock
 import org.llm4s.ragbox.testkit.{FakeLLM, LogCapture, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
 
+import java.sql.Statement
+import scala.concurrent.duration._
 import scala.util.Using
 
 /**
@@ -110,6 +115,52 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
         s shouldBe Status.Ok
         body.hcursor.downField("results").values.toList.flatten.flatMap(_.hcursor.get[String]("documentId").toOption).toSet
       }
+
+  // ------------------------------------------------------------ access lost while waiting
+
+  "A write that waits for a document's lock" should "be refused if the caller loses access meanwhile" in withFixture() { f =>
+    def onDatabase[A](run: Statement => A): IO[A] =
+      connect(f.db).use(conn => IO.blocking(Using.resource(conn.createStatement())(run)))
+    def moveTo(collection: String) =
+      onDatabase(_.executeUpdate(s"UPDATE document_registry SET collection = '$collection' WHERE document_id = 'doc-public'"))
+    /** The document's registry entry and vectors. */
+    val stored: IO[List[List[String]]] = onDatabase { stmt =>
+      List("SELECT r::text FROM document_registry r ORDER BY 1", s"SELECT e::text FROM ${f.db.tableName} e ORDER BY 1").map { query =>
+        val rs = stmt.executeQuery(query)
+        Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toList
+      }
+    }
+    /** A session of the server's lock pool is trying to take a document's lock. */
+    val waiting: IO[Boolean] = onDatabase(_.executeQuery(
+      """SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+        |AND application_name = 'ragbox-document-lock' AND query LIKE '%pg_try_advisory_lock(%'""".stripMargin).next())
+
+    /** Bob's `request`, sent while another server holds the document, which then becomes secret. */
+    def afterLosingAccess(request: Request[IO]): IO[(Status, Json)] =
+      for {
+        _ <- moveTo("public")
+        sent <- AdvisoryLock.waitFor(IngestionLock.dedicatedConnections(f.db), DocumentLock.key("doc-public"), 10.millis).use(_ =>
+          f.run(as(f.bob)(request)).start <*
+            (IO.sleep(20.millis) *> waiting).iterateUntil(identity).timeout(30.seconds) <*
+            moveTo("secret"))
+        before <- stored
+        response <- sent.joinWithNever
+        after <- stored
+        _ <- IO(after shouldBe before)
+      } yield response
+
+    for {
+      _ <- seed(f)
+      update <- afterLosingAccess(put("/api/v1/documents/doc-public", Json.obj("content" -> "Overwritten.".asJson, "collection" -> "public".asJson)))
+      _ <- IO(update._1 shouldBe Status.Forbidden)
+      delete <- afterLosingAccess(req(Method.DELETE, "/api/v1/documents/doc-public"))
+      _ <- IO(delete._1 shouldBe Status.Forbidden)
+      batch <- afterLosingAccess(req(Method.DELETE, "/api/v1/documents").withEntity(Json.obj("documentIds" -> List("doc-public").asJson)))
+      _ <- IO(batch._1 shouldBe Status.Ok)
+      _ <- IO(batch._2.hcursor.get[List[String]]("failedIds") shouldBe Right(List("doc-public")))
+      _ <- IO(batch._2.hcursor.get[Int]("deletedCount") shouldBe Right(0))
+    } yield ()
+  }
 
   // ------------------------------------------------------------ admin-only endpoints
 
