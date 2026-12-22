@@ -13,7 +13,10 @@ import org.http4s.websocket.WebSocketFrame
 import org.llm4s.ragbox.auth.Principal
 import org.llm4s.ragbox.config.CorsConfig
 import org.llm4s.ragbox.ingestion.IngestionEvent
+import org.llm4s.ragbox.middleware.Authenticator.AuthFailure
 import org.typelevel.ci.CIStringSyntax
+import org.typelevel.log4cats.Logger
+import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 import scala.concurrent.duration._
 
@@ -33,11 +36,25 @@ import scala.concurrent.duration._
  * Messages are server-to-client JSON `{"type", "payload", "timestamp"}`; client messages are
  * ignored. Every message goes to administrators only, like the endpoints that serve the same data;
  * other clients stay connected and get the heartbeat.
+ *
+ * With each heartbeat the handshake is authenticated again: an open connection has no more rights
+ * than a new one would get.
  */
 object WebSocketRoutes {
 
+  private val logger: Logger[IO] = Slf4jLogger.getLoggerFromName[IO]("org.llm4s.ragbox.routes.WebSocketRoutes")
+
   /** Frames buffered per client; when a slow client's buffer is full, new messages are dropped. */
   val ClientBufferSize: Int = 256
+
+  /** How often a client is pinged and its credentials are checked again. */
+  val Heartbeat: FiniteDuration = 30.seconds
+
+  /** Close code for a client whose credentials are no longer valid (IANA registry: "Unauthorized"). */
+  val UnauthorizedCode: Int = 3000
+
+  /** How long a check may take before the client gets no more messages until it is answered. */
+  private val CheckPatience: FiniteDuration = 10.seconds
 
   // Message types for WebSocket communication
   case class WSMessage(
@@ -69,13 +86,18 @@ object WebSocketRoutes {
     def subscribe(queue: Queue[IO, WebSocketFrame], isAdmin: Boolean): IO[Unique.Token] =
       IO.unique.flatTap(token => subscribers.update(_ + (token -> Subscriber(queue, isAdmin))))
 
+    /** Whether the client gets messages from now on; a client that does not also loses those still in its queue. */
+    def setAdmin(token: Unique.Token, isAdmin: Boolean): IO[Unit] =
+      subscribers.updateAndGet(_.updatedWith(token)(_.map(_.copy(isAdmin = isAdmin))))
+        .flatMap(_.get(token).filterNot(_.isAdmin).traverse_(_.queue.tryTakeN(None)))
+
     def unsubscribe(token: Unique.Token): IO[Unit] =
       subscribers.update(_ - token)
 
     def subscriberCount: IO[Int] = subscribers.get.map(_.size)
   }
 
-  /** A connected client; `isAdmin` is as of its handshake. */
+  /** A connected client; `isAdmin` is as of its last check. */
   private final case class Subscriber(queue: Queue[IO, WebSocketFrame], isAdmin: Boolean)
 
   object BroadcastHub {
@@ -115,20 +137,36 @@ object WebSocketRoutes {
     a.stripSuffix(if (secure) ":443" else ":80")
   }
 
-  def routes(wsb: WebSocketBuilder2[IO], hub: BroadcastHub, cors: CorsConfig): AuthedRoutes[Principal, IO] = AuthedRoutes.of[Principal, IO] {
+  /** @param authenticate checks a handshake's credentials ([[org.llm4s.ragbox.middleware.Authenticator.authenticate]]) */
+  def routes(
+    wsb: WebSocketBuilder2[IO],
+    hub: BroadcastHub,
+    cors: CorsConfig,
+    authenticate: Request[IO] => IO[Either[AuthFailure, Principal]]
+  ): AuthedRoutes[Principal, IO] = AuthedRoutes.of[Principal, IO] {
     case authed @ GET -> Root / "ws" as _ if !originAllowed(authed.req, cors) =>
       Authz.forbidden("WebSocket origin not allowed")
 
-    case GET -> Root / "ws" as principal =>
+    case authed @ GET -> Root / "ws" as principal =>
       for {
         clientQueue <- Queue.bounded[IO, WebSocketFrame](ClientBufferSize)
         token <- hub.subscribe(clientQueue, principal.isAdmin)
 
-        // Heartbeat + broadcast messages; leaving the hub however the stream ends
-        sendStream = Stream
-          .awakeEvery[IO](30.seconds)
-          .map(_ => WebSocketFrame.Ping())
-          .mergeHaltBoth(Stream.fromQueueUnterminated(clientQueue))
+        pause = hub.setAdmin(token, isAdmin = false)
+        check = (IO.sleep(CheckPatience) *> pause).background.surround(authenticate(authed.req).attempt).flatMap {
+          case Right(Right(current)) => hub.setAdmin(token, current.isAdmin) *> clientQueue.tryOffer(WebSocketFrame.Ping()).void
+          case Right(Left(_)) => pause *> hub.unsubscribe(token) *> clientQueue.offer(UnauthorizedClose)
+          // Most likely the database is down. Closing would only make every client reconnect to that
+          case Left(e) =>
+            pause *> clientQueue.tryOffer(WebSocketFrame.Ping()) *>
+              logger.warn(s"Could not check a WebSocket client's credentials; it gets no messages until that works: ${e.getMessage}")
+        }
+
+        // The checks run beside the messages, so a client that stops reading cannot hold them up.
+        // Leaving the hub however the stream ends
+        sendStream = Stream.fromQueueUnterminated(clientQueue)
+          .takeThrough(_ != UnauthorizedClose)
+          .concurrently(Stream.repeatEval(IO.sleep(Heartbeat) *> check))
           .onFinalize(hub.unsubscribe(token))
 
         // Client messages are not used
@@ -139,6 +177,9 @@ object WebSocketRoutes {
           .build(sendStream, receiveStream)
       } yield response
   }
+
+  private val UnauthorizedClose: WebSocketFrame =
+    WebSocketFrame.Close(UnauthorizedCode, "Unauthorized").fold(throw _, identity)
 
   // Helper to create stats update message
   def statsUpdate(documentCount: Int, chunkCount: Int, collectionCount: Int): WSMessage =
