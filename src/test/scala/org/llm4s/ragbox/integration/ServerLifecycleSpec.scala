@@ -17,6 +17,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
 
+import java.net.ServerSocket
 import java.sql.{Connection => SqlConnection}
 import scala.concurrent.duration._
 import scala.util.Using
@@ -85,9 +86,13 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private def status(server: Server): IO[IngestionStatusResponse] =
     call[IngestionStatusResponse](server, Method.GET, "/api/v1/ingest/status")
 
-  /** Until connections are refused. One made just as the port closes can get no answer: try again then. */
+  /**
+   * Until the server no longer listens, so its port can be bound. Does not connect to find out: a
+   * connection that arrives just as the server stops can keep the port open, unanswered, until the
+   * open requests end (Ember stops accepting only while it waits for a connection).
+   */
   private def awaitClosed(server: Server): IO[Unit] =
-    eventually(call[String](server, Method.GET, "/health/live").attempt.timeoutTo(2.seconds, IO.pure(Right("no answer"))))(_.isLeft).void
+    eventually(IO.blocking(Using.resource(new ServerSocket())(_.bind(server.address))).attempt)(_.isRight).void
 
   "Startup ingestion" should "not hold up the server or the schedule, whose runs are skipped meanwhile" in withContainers { pg =>
     val (during, later, done) = withGate(pg) { (db, gate) =>
