@@ -7,7 +7,6 @@ import org.http4s.*
 import org.http4s.circe.*
 import org.http4s.implicits.*
 import org.llm4s.ragbox.auth.*
-import org.llm4s.rag.permissions.UserAuthorization
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
@@ -299,7 +298,6 @@ class MockOidcService extends OidcService[IO]:
     createdAt = System.currentTimeMillis()
   ), None))
   private var validSession: Option[OAuthSessionData] = None
-  private var authorization: Option[UserAuthorization] = None
 
   def setLoginResponse(response: OAuthLoginResponse): Unit =
     loginResponse = response
@@ -309,9 +307,6 @@ class MockOidcService extends OidcService[IO]:
 
   def setValidSession(session: Option[OAuthSessionData]): Unit =
     validSession = session
-
-  def setAuthorization(auth: Option[UserAuthorization]): Unit =
-    authorization = auth
 
   override def initiateLogin(redirectAfterLogin: Option[String]): IO[OAuthLoginResponse] =
     IO.pure(loginResponse)
@@ -325,9 +320,6 @@ class MockOidcService extends OidcService[IO]:
 
   override def validateSession(sessionId: String): IO[Option[OAuthSessionData]] =
     IO.pure(validSession)
-
-  override def getAuthorization(sessionId: String): IO[Option[UserAuthorization]] =
-    IO.pure(authorization)
 
   override def logout(sessionId: String): IO[Unit] =
     IO { loggedOut = loggedOut :+ sessionId }

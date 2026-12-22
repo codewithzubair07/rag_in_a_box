@@ -151,13 +151,6 @@ object WebSocketRoutes {
       )
     )
 
-  // Helper to create document event message
-  def documentEvent(eventType: String, documentId: String): WSMessage =
-    WSMessage(
-      eventType,
-      Json.obj("documentId" -> Json.fromString(documentId))
-    )
-
   // Helper to create ingestion progress message
   def ingestionProgress(source: String, status: String, progress: Double, message: Option[String] = None): WSMessage =
     WSMessage(

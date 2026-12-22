@@ -7,7 +7,6 @@ import io.circe.parser.decode
 import org.http4s.client.Client
 import org.http4s.{Method, Request, Uri, UrlForm}
 import org.http4s.circe.*
-import org.llm4s.rag.permissions.UserAuthorization
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
@@ -44,9 +43,6 @@ trait OidcService[F[_]]:
 
   /** Validate an existing session */
   def validateSession(sessionId: String): F[Option[OAuthSessionData]]
-
-  /** Get UserAuthorization for a session */
-  def getAuthorization(sessionId: String): F[Option[UserAuthorization]]
 
   /** End a session (logout) */
   def logout(sessionId: String): F[Unit]
@@ -194,15 +190,6 @@ class OidcServiceImpl private (
       case Some(_) =>
         // Session expired, clean it up
         sessionRegistry.deleteSession(sessionId).as(None)
-      case None =>
-        IO.pure(None)
-    }
-
-  override def getAuthorization(sessionId: String): IO[Option[UserAuthorization]] =
-    validateSession(sessionId).flatMap {
-      case Some(session) =>
-        // The session already holds the resolved identity; don't re-derive it from claims
-        claimMapper.authorizationFor(session.userId, session.groups).map(Some(_))
       case None =>
         IO.pure(None)
     }

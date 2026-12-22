@@ -12,7 +12,7 @@ import org.http4s.headers.Location
 import org.http4s.implicits.*
 import org.llm4s.ragbox.routes.OAuthRoutes
 import org.llm4s.ragbox.auth.*
-import org.llm4s.ragbox.testkit.{KeycloakAdminClient, MockPrincipalStore}
+import org.llm4s.ragbox.testkit.KeycloakAdminClient
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 import org.testcontainers.containers.wait.strategy.Wait
@@ -155,8 +155,7 @@ class OAuthIntegrationSpec
               issuer = issuer
             )
             validator <- OidcTokenValidatorImpl.create(providerConfig)
-            principalStore = MockPrincipalStore()
-            claimMapper <- ClaimMapperImpl.create(principalStore)
+            claimMapper <- ClaimMapperImpl.create()
             sessionRegistry <- InMemorySessionRegistry.create(300)
 
             // Validate token and create session
@@ -219,19 +218,17 @@ class OAuthIntegrationSpec
               issuer = issuer
             )
             validator <- OidcTokenValidatorImpl.create(providerConfig)
-            principalStore = MockPrincipalStore()
-            claimMapper <- ClaimMapperImpl.create(principalStore)
+            claimMapper <- ClaimMapperImpl.create()
 
             // Validate and map claims
             idToken = tokenResponse.idToken.getOrElse(fail("No ID token in response"))
             validationResult <- validator.validate(idToken)
             validatedToken = validationResult.toOption.get
 
-            authorization <- claimMapper.mapToAuthorization(validatedToken)
+            session <- claimMapper.mapToSessionData(validatedToken, "session", issuer, sessionMaxAge = 60)
           yield
-            authorization should not be null
-            // User principal is keyed on issuer + subject, not on email
-            principalStore.getCreatedUsers should contain(s"$issuer|${validatedToken.subject}")
+            // The user is keyed on issuer + subject, not on email
+            session.userId shouldBe s"$issuer|${validatedToken.subject}"
         }
       }
     }
@@ -272,8 +269,7 @@ class OAuthIntegrationSpec
               issuer = issuer
             )
             validator <- OidcTokenValidatorImpl.create(providerConfig)
-            principalStore = MockPrincipalStore()
-            claimMapper <- ClaimMapperImpl.create(principalStore)
+            claimMapper <- ClaimMapperImpl.create()
             sessionRegistry <- InMemorySessionRegistry.create(300)
 
             // Create session
@@ -372,7 +368,7 @@ class OAuthIntegrationSpec
             _ <- adminClient.createUser(testRealmName, testUsername, testEmail, testPassword)
 
             validator <- OidcTokenValidatorImpl.create(providerConfig)
-            claimMapper <- ClaimMapperImpl.create(MockPrincipalStore())
+            claimMapper <- ClaimMapperImpl.create()
             sessionRegistry <- InMemorySessionRegistry.create(300)
             oidcService <- OidcServiceImpl.create(oauthConfig, httpClient, validator, sessionRegistry, claimMapper)
             routes = OAuthRoutes(oidcService, sessionConfig).routes.orNotFound

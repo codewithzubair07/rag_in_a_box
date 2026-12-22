@@ -2,7 +2,6 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
-import org.llm4s.ragbox.testkit.MockPrincipalStore
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
@@ -30,62 +29,37 @@ class ClaimMapperSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
       emailVerified = emailVerified
     )
 
+  /** The session user `mapper` gives `token`; fails if it rejects the login. */
+  private def userId(mapper: ClaimMapperImpl, token: ValidatedIdToken): IO[String] =
+    mapper.mapToSessionData(token, sessionId = "s", provider = "p", sessionMaxAge = 60).map(_.userId)
+
   "ClaimMapper with default (sub) user-id mapping" should {
 
-    "key the user principal on issuer + subject, not email" in {
-      val principalStore = MockPrincipalStore()
+    "key the user on issuer + subject, not email" in {
       for
-        mapper <- ClaimMapperImpl.create(principalStore)
-        auth <- mapper.mapToAuthorization(token())
-      yield
-        auth should not be null
-        principalStore.getCreatedUsers shouldBe List(s"$issuer|sub-123")
-        principalStore.getCreatedGroups shouldBe empty
+        mapper <- ClaimMapperImpl.create()
+        user <- userId(mapper, token())
+      yield user shouldBe s"$issuer|sub-123"
     }
 
     "use issuer + subject when email is not available" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore)
-        _ <- mapper.mapToAuthorization(token(subject = "sub-456", email = None, emailVerified = false))
-      yield principalStore.getCreatedUsers shouldBe List(s"$issuer|sub-456")
+        mapper <- ClaimMapperImpl.create()
+        user <- userId(mapper, token(subject = "sub-456", email = None, emailVerified = false))
+      yield user shouldBe s"$issuer|sub-456"
     }
 
     "not let two users with the same (unverified) email collide" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore)
-        a <- mapper.mapToAuthorization(token(subject = "victim"))
-        b <- mapper.mapToAuthorization(token(subject = "attacker", emailVerified = false))
-      yield
-        a should not equal b
-        principalStore.getCreatedUsers should contain theSameElementsAs List(
-          s"$issuer|victim",
-          s"$issuer|attacker"
-        )
-    }
-
-    "map groups to group principals" in {
-      val principalStore = MockPrincipalStore()
-      for
-        mapper <- ClaimMapperImpl.create(principalStore)
-        _ <- mapper.mapToAuthorization(token(groups = List("admins", "developers", "users")))
-      yield principalStore.getCreatedGroups should contain theSameElementsAs List("admins", "developers", "users")
-    }
-
-    "reuse existing principal IDs for the same user" in {
-      val principalStore = MockPrincipalStore()
-      for
-        mapper <- ClaimMapperImpl.create(principalStore)
-        _ <- mapper.mapToAuthorization(token())
-        _ <- mapper.mapToAuthorization(token())
-      yield principalStore.getCreatedUsers.size shouldBe 1
+        mapper <- ClaimMapperImpl.create()
+        a <- userId(mapper, token(subject = "victim"))
+        b <- userId(mapper, token(subject = "attacker", emailVerified = false))
+      yield (a, b) shouldBe (s"$issuer|victim", s"$issuer|attacker")
     }
 
     "map token to session data with issuer-qualified userId" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore)
+        mapper <- ClaimMapperImpl.create()
         sessionData <- mapper.mapToSessionData(
           token(groups = List("users", "developers")),
           sessionId = "session-abc123",
@@ -106,30 +80,23 @@ class ClaimMapperSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
   "ClaimMapper with email user-id mapping" should {
 
     "use the email when email_verified is true" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore, ClaimMappingConfig(userId = "email"))
-        _ <- mapper.mapToAuthorization(token(emailVerified = true))
-      yield principalStore.getCreatedUsers shouldBe List("user@example.com")
+        mapper <- ClaimMapperImpl.create(ClaimMappingConfig(userId = "email"))
+        user <- userId(mapper, token(emailVerified = true))
+      yield user shouldBe "user@example.com"
     }
 
     "reject the login when email_verified is false" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore, ClaimMappingConfig(userId = "email"))
-        result <- mapper.mapToAuthorization(token(emailVerified = false)).attempt
-        sessionResult <- mapper.mapToSessionData(token(emailVerified = false), "s", "p", 60).attempt
-      yield
-        result.left.toOption.get shouldBe a[OidcError.IdentityError]
-        sessionResult.left.toOption.get shouldBe a[OidcError.IdentityError]
-        principalStore.getCreatedUsers shouldBe empty
+        mapper <- ClaimMapperImpl.create(ClaimMappingConfig(userId = "email"))
+        result <- userId(mapper, token(emailVerified = false)).attempt
+      yield result.left.toOption.get shouldBe a[OidcError.IdentityError]
     }
 
     "honour a renamed email claim" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore, ClaimMappingConfig(userId = "mail", email = "mail"))
-        result <- mapper.mapToAuthorization(token(emailVerified = false)).attempt
+        mapper <- ClaimMapperImpl.create(ClaimMappingConfig(userId = "mail", email = "mail"))
+        result <- userId(mapper, token(emailVerified = false)).attempt
       yield result.left.toOption.get shouldBe a[OidcError.IdentityError]
     }
   }
@@ -137,31 +104,16 @@ class ClaimMapperSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
   "ClaimMapper with a custom user-id claim" should {
 
     "use the configured claim value" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore, ClaimMappingConfig(userId = "oid"))
-        _ <- mapper.mapToAuthorization(token(rawClaims = Map("oid" -> "object-id-1")))
-      yield principalStore.getCreatedUsers shouldBe List("object-id-1")
+        mapper <- ClaimMapperImpl.create(ClaimMappingConfig(userId = "oid"))
+        user <- userId(mapper, token(rawClaims = Map("oid" -> "object-id-1")))
+      yield user shouldBe "object-id-1"
     }
 
     "reject the login when the configured claim is missing" in {
-      val principalStore = MockPrincipalStore()
       for
-        mapper <- ClaimMapperImpl.create(principalStore, ClaimMappingConfig(userId = "oid"))
-        result <- mapper.mapToAuthorization(token()).attempt
+        mapper <- ClaimMapperImpl.create(ClaimMappingConfig(userId = "oid"))
+        result <- userId(mapper, token()).attempt
       yield result.left.toOption.get shouldBe a[OidcError.IdentityError]
-    }
-  }
-
-  "ClaimMapper.authorizationFor" should {
-
-    "build authorization from a stored session identity without re-deriving it" in {
-      val principalStore = MockPrincipalStore()
-      for
-        mapper <- ClaimMapperImpl.create(principalStore)
-        _ <- mapper.authorizationFor(s"$issuer|sub-123", List("g1"))
-      yield
-        principalStore.getCreatedUsers shouldBe List(s"$issuer|sub-123")
-        principalStore.getCreatedGroups shouldBe List("g1")
     }
   }

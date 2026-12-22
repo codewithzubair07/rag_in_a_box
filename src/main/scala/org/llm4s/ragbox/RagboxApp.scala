@@ -250,13 +250,13 @@ object RagboxApp {
     (config.security.auth.mode, config.security.auth.oauth) match {
       case (AuthMode.OAuth, Some(oauth)) =>
         for {
-          principals <- Resource.eval(IO.fromOption(ragService.principals)(OidcError.ConfigurationError(
+          _ <- Resource.eval(IO.fromOption(ragService.principals)(OidcError.ConfigurationError(
             "AUTH_MODE=oauth needs permission-based RAG (the PostgreSQL SearchIndex), which is unavailable"
           )))
           client <- httpClient
           sessions <- Resource.eval(SessionRegistry.create(oauth.sessionStorage, Some(pool), oauth.stateTtl))
           validator <- Resource.eval(OidcTokenValidatorImpl.create(oauth.provider, oauth.claimMapping))
-          claimMapper <- Resource.eval(ClaimMapperImpl.create(principals, oauth.claimMapping))
+          claimMapper <- Resource.eval(ClaimMapperImpl.create(oauth.claimMapping))
           service <- Resource.eval(OidcServiceImpl.create(oauth, client, validator, sessions, claimMapper))
         } yield Some(Oidc(oauth, service, sessions))
       case _ => Resource.pure(None)

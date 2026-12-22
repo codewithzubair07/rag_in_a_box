@@ -1,19 +1,11 @@
 package org.llm4s.ragbox.auth
 
 import cats.effect.IO
-import cats.syntax.all.*
-import org.llm4s.rag.permissions.{ExternalPrincipal, PrincipalStore, UserAuthorization}
-import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 /**
- * Maps OIDC claims from validated ID tokens to internal authorization.
- *
- * This component:
- * - Derives a stable user identity from the configured `claimMapping.userId` claim
- * - Extracts group memberships from configured claim
- * - Creates/retrieves principals in the PrincipalStore
- * - Returns UserAuthorization for use in permission checks
+ * Maps OIDC claims from validated ID tokens to the session's user and groups. The user is a stable
+ * identity derived from the configured `claimMapping.userId` claim.
  *
  * Identity rules (see docs/oauth-security.md):
  * - `sub` (default): the principal is `"<iss>|<sub>"`; `sub` is only unique per issuer.
@@ -22,17 +14,6 @@ import org.typelevel.log4cats.slf4j.Slf4jLogger
  * - any other claim: its string value is used as-is; a missing claim rejects the login.
  */
 trait ClaimMapper[F[_]]:
-  /**
-   * Map a validated ID token to internal UserAuthorization.
-   * Creates user/group principals if they don't exist.
-   */
-  def mapToAuthorization(token: ValidatedIdToken): F[UserAuthorization]
-
-  /**
-   * Build UserAuthorization for an already-established identity (e.g. a stored session).
-   */
-  def authorizationFor(userId: String, groups: List[String]): F[UserAuthorization]
-
   /**
    * Map a validated ID token to OAuthSessionData for storage.
    */
@@ -46,11 +27,7 @@ trait ClaimMapper[F[_]]:
 /**
  * Default implementation of ClaimMapper.
  */
-class ClaimMapperImpl private (
-    principals: PrincipalStore,
-    claimMapping: ClaimMappingConfig,
-    logger: Logger[IO]
-) extends ClaimMapper[IO]:
+class ClaimMapperImpl private (claimMapping: ClaimMappingConfig) extends ClaimMapper[IO]:
 
   /** Derive the principal identifier for a token according to `claimMapping.userId`. */
   private[auth] def resolveUserId(token: ValidatedIdToken): Either[OidcError, String] =
@@ -66,32 +43,6 @@ class ClaimMapperImpl private (
       token.rawClaims.get(claim) match
         case Some(value) if value != null && value.toString.nonEmpty => Right(value.toString)
         case _ => Left(OidcError.IdentityError(s"ID token is missing the '$claim' claim"))
-
-  override def mapToAuthorization(token: ValidatedIdToken): IO[UserAuthorization] =
-    for
-      _ <- logger.debug(s"Mapping OIDC claims for subject: ${token.subject}")
-      userId <- IO.fromEither(resolveUserId(token))
-      auth <- authorizationFor(userId, token.groups)
-    yield auth
-
-  override def authorizationFor(userId: String, groups: List[String]): IO[UserAuthorization] =
-    for
-      userPrincipal <- IO.fromEither(
-        principals
-          .getOrCreate(ExternalPrincipal.User(userId))
-          .left.map(e => new RuntimeException(s"Failed to create user principal: ${e.message}"))
-      )
-      groupPrincipals <- groups.traverse { groupName =>
-        IO.fromEither(
-          principals
-            .getOrCreate(ExternalPrincipal.Group(groupName))
-            .left.map(e => new RuntimeException(s"Failed to create group principal: ${e.message}"))
-        )
-      }
-      _ <- logger.info(
-        s"Mapped OIDC user '$userId' with ${groupPrincipals.size} groups to principal ${userPrincipal.value}"
-      )
-    yield UserAuthorization.forUser(userPrincipal, groupPrincipals.toSet)
 
   override def mapToSessionData(
       token: ValidatedIdToken,
@@ -116,11 +67,8 @@ class ClaimMapperImpl private (
     }
 
 object ClaimMapperImpl:
-  def create(
-      principals: PrincipalStore,
-      claimMapping: ClaimMappingConfig = ClaimMappingConfig()
-  ): IO[ClaimMapperImpl] =
+  def create(claimMapping: ClaimMappingConfig = ClaimMappingConfig()): IO[ClaimMapperImpl] =
     for
       logger <- Slf4jLogger.create[IO]
       _ <- logger.info(s"Created ClaimMapper for OIDC claim mapping (user id claim: ${claimMapping.userId})")
-    yield new ClaimMapperImpl(principals, claimMapping, logger)
+    yield new ClaimMapperImpl(claimMapping)
