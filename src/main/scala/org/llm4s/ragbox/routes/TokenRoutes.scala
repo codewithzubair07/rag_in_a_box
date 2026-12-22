@@ -107,6 +107,10 @@ object TokenRoutes {
           (invalidScopes, expiresAt) match {
             case (invalid, _) if invalid.nonEmpty =>
               BadRequest(ErrorResponse.badRequest(s"Invalid scopes: ${invalid.mkString(", ")}").asJson)
+            case _ if body.scopes.contains(TokenScope.Admin) && body.collections.isDefined =>
+              BadRequest(ErrorResponse.badRequest(
+                s"A token with the '${TokenScope.Admin}' scope cannot be restricted to collections: leave out one or the other"
+              ).asJson)
             case (_, Left(_)) =>
               BadRequest(ErrorResponse.badRequest("expiresAt must be an ISO-8601 timestamp, like 2025-01-01T00:00:00Z").asJson)
             case (_, Right(expires)) =>

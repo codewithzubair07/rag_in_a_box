@@ -295,11 +295,12 @@ curl -X PUT http://localhost:8080/api/v1/documents/deploy-guide \
 ```
 
 A collection path may use only letters, digits, `_` and `-` in each `/`-separated segment; an
-invalid one is rejected with `400 Bad Request`.
+invalid one is rejected with `400 Bad Request`. A `collection` key in the document's `metadata` counts
+too when the field is missing; see [Which collection](/api/documents#target-collection).
 
 ### The default collection
 
-A document uploaded without a `collection` - and every document from a configured ingestion
+A document uploaded without a `collection`, as a field or in its `metadata` - and every document from a configured ingestion
 source, unless its `metadata` sets `collection` - goes into the `default` collection. It is
 public (queryable by everyone) and is created at startup if it does not exist. At the same
 startup, vectors stored without a collection (for example by a server that previously ran

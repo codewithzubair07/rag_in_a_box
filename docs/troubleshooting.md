@@ -390,6 +390,9 @@ creates duplicates.
 - An access token without the `admin` scope may only use documents, sync, query/search, chat,
   `/api/v1/auth/me` and `/ws`, and only with the matching scope. See
   [Access Tokens](guide/access-tokens.md).
+- A warning at startup about access tokens with "both the admin scope and a collection list" names
+  tokens whose list does not really limit them. See
+  [Collection restrictions](guide/access-tokens.md#collection-restrictions).
 
 ### Login throttled (429)
 

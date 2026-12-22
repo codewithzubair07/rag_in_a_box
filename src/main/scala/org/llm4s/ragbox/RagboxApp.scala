@@ -130,6 +130,19 @@ object RagboxApp {
       .handleErrorWith(e => logger.error(e)("Deleting old query log entries failed; trying again in a day")) *>
       IO.sleep(1.day)).foreverM
 
+  /**
+   * Name the access tokens that have both the admin scope and a collection list. They can no longer
+   * be created, but those from earlier versions keep working, and their list hardly limits them.
+   */
+  private def warnOfRestrictedAdmins(tokenRegistry: AccessTokenRegistry, logger: Logger[IO]): IO[Unit] =
+    tokenRegistry.list().map(_.filter(t => t.scopes.contains(TokenScope.Admin) && t.collections.isDefined)).flatMap { tokens =>
+      IO.whenA(tokens.nonEmpty)(logger.warn(
+        "Access tokens with both the admin scope and a collection list are administrators, whom the list does not " +
+          "limit outside search, query and chat. Replace them with tokens that have one or the other, and revoke them: " +
+          tokens.map(t => s"'${t.name}' (${t.id})").mkString(", ")
+      ))
+    }
+
   /** OAuth/OIDC components, present in oauth mode. */
   final case class Oidc(config: OAuthConfig, service: OidcService[IO], sessions: SessionRegistry[IO])
 
@@ -165,6 +178,7 @@ object RagboxApp {
       queryLogRegistry <- Resource.make(QueryLogRegistry(pool))(_.close())
       userRegistry <- Resource.make(UserRegistry(pool))(_.close())
       tokenRegistry <- Resource.make(AccessTokenRegistry(pool))(_.close())
+      _ <- Resource.eval(warnOfRestrictedAdmins(tokenRegistry, logger))
       authService <- Resource.eval(AuthService(userRegistry, config.security.auth))
       hub <- Resource.eval(BroadcastHub.create)
       // Runs are coordinated with other replicas through advisory locks on dedicated connections

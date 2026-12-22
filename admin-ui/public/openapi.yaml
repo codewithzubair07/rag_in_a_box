@@ -446,7 +446,7 @@ paths:
     post:
       tags: [Tokens]
       summary: Create an access token
-      description: "Auth: admin. The token value is only returned once, in this response."
+      description: "Auth: admin. The token value is only returned once, in this response. 400 if both the `admin` scope and `collections` are given."
       requestBody:
         required: true
         content:
@@ -629,6 +629,7 @@ paths:
                   format: binary
                 collection:
                   type: string
+                  description: Defaults to the `collection` key of `metadata`, else `default`
                 metadata:
                   type: string
                   description: A JSON object of string values
@@ -3070,7 +3071,7 @@ components:
             enum: ["documents:read", "documents:write", "sync:read", "sync:write", query, admin]
         collections:
           type: array
-          description: Restrict the token to these collections (default all)
+          description: Restrict the token to these collections (default all). Not allowed with the `admin` scope
           items:
             type: string
         expiresAt:
@@ -3150,7 +3151,7 @@ components:
           $ref: '#/components/schemas/Metadata'
         collection:
           type: string
-          description: Defaults to `default`
+          description: Defaults to the `collection` key of `metadata`, else `default`
         readableBy:
           type: array
           description: Principals allowed to read it (permission mode), e.g. `user:alice`, `group:eng`
@@ -3212,6 +3213,7 @@ components:
           description: Your hash of the content; defaults to the server's SHA-256
         collection:
           type: string
+          description: Defaults to the `collection` key of `metadata`, else `default`
         readableBy:
           type: array
           items:
