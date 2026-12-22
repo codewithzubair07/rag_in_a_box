@@ -191,7 +191,7 @@ The permission identity always comes from the **authenticated principal** (see
 | Administrator (admin user, `API_KEY`, admin-scoped token, open mode) | sees every collection |
 | Password user (basic mode) | user principal `user:<username>` |
 | SSO user (oauth mode) | user principal from the configured user-id claim, plus the groups claim |
-| Access token | sees every collection within the token's collection restriction (its scopes and `collections` limit it, not `queryableBy`) |
+| Access token | sees every collection within the token's collection restriction (its scopes and `collections` limit it, not `queryableBy`). A user it [acts for](#trusted-proxy-headers) has their own identity |
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/query \
@@ -210,11 +210,14 @@ from every request and ignored.
 export AUTH_TRUSTED_PROXY_HEADERS=true   # security.auth.trusted-proxy-headers
 ```
 
-With it on, a request authenticated as an **administrator** (normally the gateway's `API_KEY`)
-that carries `X-User-Id` is treated as that (non-admin) user: queries are filtered by the user's
-and groups' permissions, and chat sessions belong to that user. Non-admin credentials can never
-assert another identity. `X-Admin: true` additionally keeps administrator rights, and only if
-`ALLOW_ADMIN_HEADER=true`.
+With it on, a request authenticated as an **administrator** (the gateway's `API_KEY`, or an access
+token with the `admin` scope) that carries `X-User-Id` is treated as that (non-admin) user: queries
+are filtered by the user's and groups' permissions, and chat sessions belong to that user. The user
+can see and do [the same](#what-non-admin-users-can-see-and-do) whichever administrator credential
+the gateway uses; the collection list of an
+[older admin token](access-tokens.md#collection-restrictions) limits them further. Non-admin
+credentials can never assert another identity. `X-Admin: true` additionally keeps administrator
+rights, and only if `ALLOW_ADMIN_HEADER=true`.
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/query \

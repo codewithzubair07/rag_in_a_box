@@ -53,9 +53,9 @@ import java.security.MessageDigest
  * sending `X-User-Id` and `X-Group-Ids`: the principal becomes that (non-admin) user, so queries
  * are filtered by their collection permissions and chat sessions are theirs. `X-Admin: true`
  * keeps administrator rights as well, if `ALLOW_ADMIN_HEADER=true`. Non-admin credentials can
- * never assert another identity. An access token's collection restriction still applies when it
- * acts for a user. Without the setting these headers are ignored
- * ([[stripIdentityHeaders]] removes them from every request).
+ * never assert another identity. The user gets the same whichever credential acts for them, except
+ * that an access token's collection restriction still applies as well. Without the setting these
+ * headers are ignored ([[stripIdentityHeaders]] removes them from every request).
  *
  * @param validateAccessToken validates a `rat_` token (and records its last use)
  * @param validateJwt         checks a JWT's signature and expiry
@@ -121,6 +121,7 @@ final class Authenticator(
             isAdmin = keepAdmin,
             externalId = Some(userId),
             groups = groups,
+            // No scopes: this is the user, not a token (Principal.isToken)
             // Of an admin token from before ragbox refused to create one with a collection list
             collections = principal.collections
           )

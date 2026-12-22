@@ -113,10 +113,10 @@ GET /api/v1/auth/me
 
 | Field | Description |
 |-------|-------------|
-| `authMethod` | `open`, `api-key`, `password`, `access-token` or `oidc` |
+| `authMethod` | `open`, `api-key`, `password`, `access-token` or `oidc`. For a user a [trusted proxy](/api/#acting-for-an-end-user-trusted-proxy) acts for, how the proxy signed in |
 | `role` | `admin` or `user` |
 | `groups` | Group memberships (OIDC groups, or `X-Group-Ids` from a trusted proxy) |
-| `scopes` | Access-token scopes; `null` for other credentials |
+| `scopes` | Access-token scopes; `null` for other credentials, and for a user an `admin` token acts for |
 | `collections` | Access-token collection restriction; `null` when unrestricted |
 | `userId` | Numeric user id for password users; `null` otherwise |
 

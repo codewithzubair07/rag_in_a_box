@@ -31,13 +31,14 @@ enum AuthMethod(val name: String):
  *
  * @param id          stable identifier, unique across methods (`user:alice`, `token:<uuid>`, ...)
  * @param name        display name (username, token name, e-mail, ...)
- * @param method      how the request authenticated
+ * @param method      how the request authenticated; for access decisions see [[Principal.isToken]]
  * @param isAdmin     may use administrative endpoints and sees every collection
  * @param externalId  the identity used for collection permissions (the external user id a
  *                    [[org.llm4s.rag.permissions.PrincipalStore]] resolves), when this
  *                    principal is a person rather than a key/token
  * @param groups      external group names (OIDC groups)
- * @param scopes      access-token scopes; `None` for every other method (not scope-limited)
+ * @param scopes      access-token scopes; `None` (not scope-limited) for every other method, and for
+ *                    a user an admin token acts for
  * @param collections access-token collection restriction; `None` = all collections
  * @param userId      the ragbox user id, for password (JWT) logins
  */
@@ -53,6 +54,12 @@ final case class Principal(
   userId: Option[Int] = None
 ) {
 
+  /**
+   * Whether this is an access token, limited by its scopes and collections, rather than a person,
+   * limited by their permissions. A user an admin token acts for (trusted-proxy mode) is a person.
+   */
+  def isToken: Boolean = scopes.isDefined
+
   /** Role name reported to clients. */
   def role: String = if (isAdmin) UserRole.Admin.name else UserRole.User.name
 
@@ -67,8 +74,8 @@ final case class Principal(
   /**
    * Whether this principal may touch documents in `collection`.
    *
-   * Only access tokens can be restricted to collections. A restriction entry also covers its
-   * descendants: a token limited to `confluence/ENG` may use `confluence/ENG/api`.
+   * Only access tokens, and the users they act for, can be restricted to collections. A restriction
+   * entry also covers its descendants: a token limited to `confluence/ENG` may use `confluence/ENG/api`.
    */
   def canAccessCollection(collection: String): Boolean = collectionScope(collection)
 
@@ -93,7 +100,7 @@ final case class Principal(
       }
     }
 
-  /** True for access tokens that are limited to some collections. */
+  /** True for access tokens, and users they act for, that are limited to some collections. */
   def isCollectionRestricted: Boolean = collections.isDefined
 }
 

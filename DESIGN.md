@@ -120,7 +120,8 @@ One `Authenticator` turns a request's credentials into a `Principal` (`auth/Prin
 The first credential found is used, and an invalid one is a 401 even if another would have been
 valid. With `AUTH_TRUSTED_PROXY_HEADERS=true`, an *admin* principal (a gateway holding the API
 key) may act for an end user with `X-User-Id` / `X-Group-Ids`; `X-Admin: true` additionally
-needs `ALLOW_ADMIN_HEADER=true`.
+needs `ALLOW_ADMIN_HEADER=true`. That user has their own permissions whichever credential was used:
+checks ask `Principal.isToken`, not how the request signed in.
 
 **OIDC** (`auth/Oidc*`, `routes/OAuthRoutes`): authorization-code flow with PKCE, a state bound
 to the browser by a pre-auth cookie, a nonce, ID-token validation against the provider's JWKS

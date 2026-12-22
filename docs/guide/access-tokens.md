@@ -95,13 +95,15 @@ A token cannot have both the `admin` scope and `collections` (`400`): an adminis
 collection. Tokens created with both by an earlier version keep working, but the list does not limit
 them: only search, query and chat observe it. The server names them (name and id) in a warning at
 each start; replace them with a token that has one or the other, then revoke them. When such a token
-[acts for a user](permissions.md#trusted-proxy-headers), the request keeps the collection list.
+[acts for a user](permissions.md#trusted-proxy-headers), the request is limited by the
+collection list as well as by the user's permissions.
 
 ### Data visibility
 
 Collection permissions (`queryableBy`) and document readers (`readableBy`) apply to people. An access token is limited by its scopes
 and its `collections` restriction instead: within them it sees every document. Give query tokens
-a collection restriction if they must not see everything.
+a collection restriction if they must not see everything. When a gateway uses an `admin` token to
+[act for a user](permissions.md#trusted-proxy-headers), that user's permissions apply.
 
 ### Common Scope Combinations
 

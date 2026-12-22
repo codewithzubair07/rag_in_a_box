@@ -568,3 +568,9 @@ After the same upgrade, check that:
   keep their list when they act for a user, so requests outside it get `403` (without permission mode,
   every search, query and chat does): a gateway that must reach every collection needs the `API_KEY`
   or an admin token without a list.
+- with `AUTH_TRUSTED_PROXY_HEADERS=true`, a gateway that signs in with an access token with the
+  `admin` scope expects each user's own permissions (`queryableBy` and `readableBy`) to apply. They
+  used to be ignored, so users will now see fewer collections and documents, and get `403` from the
+  sync API, exactly as through the `API_KEY` (they can now also read the collection and
+  configuration endpoints open to any user). Gateways that use the `API_KEY` see no change. A
+  gateway that syncs documents must do so without `X-User-Id`.

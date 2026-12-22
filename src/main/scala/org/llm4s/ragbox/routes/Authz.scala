@@ -6,7 +6,7 @@ import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.dsl.io._
-import org.llm4s.ragbox.auth.{AuthMethod, Principal, TokenScope}
+import org.llm4s.ragbox.auth.{Principal, TokenScope}
 import org.llm4s.ragbox.model.ErrorResponse
 import org.llm4s.ragbox.service.RAGService
 
@@ -57,7 +57,7 @@ object Authz {
    * Ingester APIs (sync): access tokens need `scope`; anyone else must be an administrator.
    */
   def requireIngester(principal: Principal, scope: String)(operation: => IO[Response[IO]]): IO[Response[IO]] =
-    if (principal.method == AuthMethod.AccessToken) requireScope(principal, scope)(operation)
+    if (principal.isToken) requireScope(principal, scope)(operation)
     else requireAdmin(principal)(operation)
 
   /**
@@ -72,7 +72,7 @@ object Authz {
       val path = ar.req.pathInfo.renderString
       val allowed = TokenPaths.exists(prefix => path == prefix || path.startsWith(prefix + "/")) ||
         (ar.req.method == Method.GET && path == "/api/v1/collections")
-      if (p.method != AuthMethod.AccessToken || p.isAdmin || allowed) routes(ar)
+      if (!p.isToken || p.isAdmin || allowed) routes(ar)
       else OptionT.liftF(forbidden("Access token needs the 'admin' scope for this endpoint"))
     }
 
