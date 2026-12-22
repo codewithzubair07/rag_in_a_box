@@ -273,6 +273,7 @@ curl -X DELETE "http://localhost:8080/api/v1/users/2" -H "Authorization: Bearer 
 ```
 
 Non-administrators get `403 Forbidden`. The last administrator cannot be deleted (`409 Conflict`).
+Deleting a user also deletes the [access tokens](access-tokens.md#deleted-users) they created.
 
 ### JWT Details
 

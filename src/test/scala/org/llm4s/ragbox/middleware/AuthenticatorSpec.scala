@@ -15,7 +15,7 @@ import java.time.Instant
 class AuthenticatorSpec extends AnyFlatSpec with Matchers {
 
   private val root = User(7, "root", "hash", UserRole.Admin, Instant.EPOCH)
-  private val token = AccessToken("id", "gateway", "rat_x", Set(TokenScope.Admin), None, None, None, None, Instant.EPOCH)
+  private val token = AccessToken("id", "gateway", "rat_x", Set(TokenScope.Admin), None, Some(root.id), None, None, Instant.EPOCH)
   private val session = OAuthSessionData("s", "iss|root", None, None, List("admins"), "p", 0L, 0L)
 
   private def bearer(value: String) = Request[IO]().putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, value)))
@@ -47,7 +47,9 @@ class AuthenticatorSpec extends AnyFlatSpec with Matchers {
     credentials.foreach { case (method, mode, apiKey, request) =>
       def as(headers: (String, String)*) =
         principal(mode, apiKey, request.putHeaders(headers.map(h => Header.Raw(CIString(h._1), h._2))*))
-      val bob = Principal("user:bob", "bob", method, isAdmin = false, externalId = Some("bob"), groups = Set("hr"))
+      val bob = Principal("user:bob", "bob", method, isAdmin = false, externalId = Some("bob"), groups = Set("hr"),
+        // Access tokens created this way go with the user whose credential it is
+        ownerId = Option.when(method == AuthMethod.AccessToken || method == AuthMethod.Password)(root.id))
       withClue(s"$method: ") {
         as().isAdmin shouldBe true
         as().isToken shouldBe method == AuthMethod.AccessToken

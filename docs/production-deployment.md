@@ -565,6 +565,9 @@ After the same upgrade, check that:
   [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
   `403` when their metadata uses the key `collection` for anything but a collection they can query:
   rename the key, or name the right one in the `collection` field.
+- no ingester or script depends on an access token of a user you are about to delete: deleting a user
+  now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
+  fail with a `500`).
 - API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
 - the log has no warning about access tokens with both the admin scope and a collection list. They can
   no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now

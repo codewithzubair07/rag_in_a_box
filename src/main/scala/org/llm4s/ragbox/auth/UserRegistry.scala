@@ -154,7 +154,8 @@ class UserRegistry(dataSource: DataSource) {
     }
 
   /**
-   * Delete user. Fails with a [[ConflictError]] for the last administrator.
+   * Delete user, and with them the access tokens they created (`ON DELETE CASCADE`). Fails with a
+   * [[ConflictError]] for the last administrator.
    */
   def delete(id: Int): IO[Boolean] = ConnectionPool.withTransaction(dataSource) { connection =>
     // Locks every administrator, in one order, so that of two deletes at once the second one

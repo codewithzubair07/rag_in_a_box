@@ -204,7 +204,8 @@ DELETE /api/v1/users/{id}
 ```
 
 **Auth:** Admin. **204 No Content**, or **404** when the user does not exist. The user's
-JWTs stop working immediately.
+JWTs stop working immediately, and the [access tokens](/guide/access-tokens#deleted-users) they
+created are deleted with them.
 
 **409 Conflict** for the last administrator: create another one first.
 
