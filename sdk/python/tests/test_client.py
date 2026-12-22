@@ -3,7 +3,7 @@
 The mocked bodies follow the server's JSON (src/main/scala/org/llm4s/ragbox/model/ApiModels.scala).
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
@@ -11,6 +11,7 @@ import responses
 from responses import matchers
 
 from ragbox import Document, RagBoxClient, RagBoxError
+from ragbox.client import _parse_time
 
 BASE = "http://ragbox.test"
 
@@ -482,6 +483,51 @@ def test_send_message(client):
     assert reply.error is None
 
 
+# The server's timestamps are Java Instants, with up to nine fractional digits; datetime.fromisoformat rejects
+# anything but three or six of them before Python 3.11.
+_UTC = timezone.utc
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-22T03:00:27.123456789Z", datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.123456Z", datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.123Z", datetime(2026, 12, 22, 3, 0, 27, 123000, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.5Z", datetime(2026, 12, 22, 3, 0, 27, 500000, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27Z", datetime(2026, 12, 22, 3, 0, 27, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.123456789+05:30",
+     datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=timezone(timedelta(hours=5, minutes=30)))),
+])
+def test_parse_time_reads_the_servers_instants(value, expected):
+    assert _parse_time(value) == expected
+
+
+def test_parse_time_of_nothing_is_none():
+    assert _parse_time(None) is None
+    assert _parse_time("") is None
+
+
+@responses.activate
+def test_chat_methods_accept_nanosecond_timestamps(client):
+    nanos = "2026-12-22T03:00:27.123456789Z"
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions",
+        status=201,
+        json={"session": {**SESSION, "createdAt": nanos, "updatedAt": nanos}, "message": "Session created"},
+    )
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages",
+        json={"userMessage": _message("m1", "user", "hi", createdAt=nanos),
+              "assistantMessage": _message("m2", "assistant", "hello", createdAt=nanos)},
+    )
+    expected = datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=_UTC)
+    session = client.create_chat_session(title="Hello", collection="docs")
+    assert session.created_at == expected
+    assert session.updated_at == expected
+    reply = client.send_message("s1", "hi")
+    assert reply.user_message.created_at == expected
+    assert reply.assistant_message.created_at == expected
+
+
 @responses.activate
 def test_send_message_reports_a_server_side_answer_failure(client):
     responses.post(
@@ -491,6 +537,27 @@ def test_send_message_reports_a_server_side_answer_failure(client):
               "error": "boom"},
     )
     assert client.send_message("s1", "hi").error == "boom"
+
+
+@responses.activate
+def test_chat_messages_carry_the_servers_token_usage(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages",
+        json={"userMessage": _message("m1", "user", "hi", usage=None),
+              "assistantMessage": _message("m2", "assistant", "hello",
+                                           usage={"promptTokens": 10, "completionTokens": 5, "totalTokens": 15})},
+    )
+    reply = client.send_message("s1", "hi")
+    assert (reply.assistant_message.prompt_tokens, reply.assistant_message.completion_tokens,
+            reply.assistant_message.total_tokens) == (10, 5, 15)
+    # a user message has no usage: the server sends null, or leaves the key out
+    assert reply.user_message.total_tokens is None
+    assert _chat_message_without_usage().prompt_tokens is None
+
+
+def _chat_message_without_usage():
+    from ragbox.client import _chat_message
+    return _chat_message(_message("m3", "assistant", "hello"))
 
 
 @responses.activate
@@ -599,3 +666,62 @@ def test_send_message_stream_unknown_session_raises(client):
     )
     with pytest.raises(RagBoxError):
         client.send_message_stream("nope", "hi")
+
+
+# ---------------------------------------------------------------- closing a stream
+
+@pytest.fixture
+def closed_responses(monkeypatch):
+    """The responses ``requests`` was asked to close, in order."""
+    closed = []
+    original = requests.Response.close
+
+    def record(self):
+        closed.append(self)
+        original(self)
+
+    monkeypatch.setattr(requests.Response, "close", record)
+    return closed
+
+
+def _mock_stream():
+    responses.post(f"{BASE}/api/v1/query/stream", body=SSE.encode("utf-8"), content_type="text/event-stream")
+
+
+@responses.activate
+def test_closing_a_stream_that_was_never_iterated_closes_its_response(client, closed_responses):
+    _mock_stream()
+    stream = client.query_stream("q")
+    assert closed_responses == []
+    stream.close()
+    assert len(closed_responses) == 1
+    assert list(stream) == []
+
+
+@responses.activate
+def test_a_stream_in_a_with_block_is_closed_when_the_block_ends_early(client, closed_responses):
+    _mock_stream()
+    with client.query_stream("q") as stream:
+        assert next(stream).event == "start"
+    assert closed_responses
+    assert len({id(r) for r in closed_responses}) == 1
+    assert list(stream) == []
+
+
+@responses.activate
+def test_closing_a_stream_twice_or_after_it_ended_is_harmless(client, closed_responses):
+    _mock_stream()
+    stream = client.query_stream("q")
+    assert len(list(stream)) == 6
+    assert closed_responses
+    stream.close()
+    stream.close()
+
+
+@responses.activate
+def test_send_message_stream_can_be_closed_before_it_is_read(client, closed_responses):
+    responses.post(f"{BASE}/api/v1/chat/sessions/s1/messages/stream", body=SSE.encode("utf-8"),
+                   content_type="text/event-stream")
+    stream = client.send_message_stream("s1", "hi")
+    stream.close()
+    assert len(closed_responses) == 1

@@ -92,8 +92,29 @@ client.delete_chat_session(session.id)
 `query_stream` and `send_message_stream` return an iterator of `StreamEvent` objects (`event`
 name, parsed `data`, and `text` for `chunk`/`answer` events). Events arrive in order: `start`,
 a `context` per chunk, a `chunk` per piece of the answer, then `answer`, `usage` (if reported)
-and `complete`. A failure after the stream has started is an `error` event; errors before it
-(bad request, auth, unknown session) raise `RagBoxError` as usual.
+and `complete`. A failure the server reports after the stream has started is an `error` event;
+errors before it (bad request, auth, unknown session) raise `RagBoxError` as usual.
+
+A dropped connection, or no data for `timeout` seconds (30 by default, counted for each wait for
+data, not for the whole stream), raises a `requests` exception while you iterate
+(`requests.ConnectionError`, `requests.Timeout`), not a `RagBoxError`. The server sends no
+keep-alives, so a slow first token can reach the timeout: give a client you stream with a larger
+one, for example `RagBoxClient("http://localhost:8080", timeout=120)`, and catch
+`requests.RequestException` around the loop.
+
+Both methods return an `EventStream`. To stop reading early, call `close()` on it, which also
+works before the first event has been read, or use it in a `with` block; the connection is
+released when the stream ends or fails on its own.
+
+```python
+with client.query_stream("What is PostgreSQL?") as stream:
+    for event in stream:
+        if event.event == "chunk":
+            print(event.text, end="", flush=True)
+```
+
+An assistant `ChatMessage` carries the server's token usage as `prompt_tokens`,
+`completion_tokens` and `total_tokens`, like `QueryResult`; they are `None` on a user message.
 
 ```python
 for event in client.query_stream("What is PostgreSQL?"):

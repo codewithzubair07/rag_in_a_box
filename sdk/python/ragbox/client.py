@@ -8,6 +8,7 @@ Supports incremental sync with content hash tracking.
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -145,6 +146,10 @@ class ChatMessage:
     """The query-log id of an assistant message: pass it to :meth:`RagBoxClient.feedback`."""
     created_at: Optional[datetime] = None
     message_index: Optional[int] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    """Token usage of an assistant message, as on :class:`QueryResult`; ``None`` for a user message."""
 
 
 @dataclass
@@ -192,10 +197,18 @@ class StreamEvent:
         return None
 
 
+_FRACTION = re.compile(r"\.(\d+)")
+
+
 def _parse_time(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    text = value.replace("Z", "+00:00")
+    # The server's timestamps are Java Instants, with up to nine fractional digits. Before Python 3.11,
+    # datetime.fromisoformat takes exactly three or six, so cut the fraction to microseconds (what a
+    # datetime holds) and pad a short one.
+    text = _FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), text, count=1)
+    return datetime.fromisoformat(text)
 
 
 def _format_instant(value: Union[datetime, str]) -> str:
@@ -230,6 +243,7 @@ def _chat_session(s: Dict[str, Any]) -> ChatSession:
 
 
 def _chat_message(m: Dict[str, Any]) -> ChatMessage:
+    usage = m.get("usage")
     return ChatMessage(
         id=m["id"],
         session_id=m["sessionId"],
@@ -240,7 +254,48 @@ def _chat_message(m: Dict[str, Any]) -> ChatMessage:
         query_id=m.get("queryLogId"),
         created_at=_parse_time(m.get("createdAt")),
         message_index=m.get("messageIndex"),
+        prompt_tokens=usage.get("promptTokens") if usage else None,
+        completion_tokens=usage.get("completionTokens") if usage else None,
+        total_tokens=usage.get("totalTokens") if usage else None,
     )
+
+
+class EventStream(Iterator[StreamEvent]):
+    """
+    The events of a streamed answer, as returned by :meth:`RagBoxClient.query_stream` and
+    :meth:`RagBoxClient.send_message_stream`.
+
+    Iterate it for :class:`StreamEvent` objects. The connection is released when the stream ends or
+    fails. To stop earlier, call :meth:`close` (it works before the first event is read, too) or use
+    the stream in a ``with`` block::
+
+        with client.query_stream("What is PostgreSQL?") as stream:
+            for event in stream:
+                ...
+    """
+
+    def __init__(self, response: requests.Response):
+        self._response = response
+        self._events = _iter_sse(response)
+
+    def __iter__(self) -> "EventStream":
+        return self
+
+    def __next__(self) -> StreamEvent:
+        return next(self._events)
+
+    def close(self) -> None:
+        """Release the connection. Safe to call at any time, and more than once."""
+        # A generator that has started closes the response in its ``finally``; one that never started
+        # has not entered its ``try``, so the response is closed here as well.
+        self._events.close()
+        self._response.close()
+
+    def __enter__(self) -> "EventStream":
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close()
 
 
 def _iter_sse(response: requests.Response) -> Iterator[StreamEvent]:
@@ -678,15 +733,19 @@ class RagBoxClient:
         include_metadata: bool = True,
         similarity_threshold: Optional[float] = None,
         temperature: Optional[float] = None,
-    ) -> Iterator[StreamEvent]:
+    ) -> EventStream:
         """
         Query with the answer streamed as Server-Sent Events (``POST /api/v1/query/stream``).
 
-        Takes the same arguments as :meth:`query` and yields :class:`StreamEvent` objects in the
-        order the server sends them: ``start``, a ``context`` per chunk, a ``chunk`` per piece of
-        the answer, then ``answer``, ``usage`` (if reported) and ``complete``. A failure after the
-        stream has started arrives as an ``error`` event. Errors before it starts (bad request,
-        auth) raise :class:`RagBoxError`.
+        Takes the same arguments as :meth:`query` and returns an :class:`EventStream` that yields
+        :class:`StreamEvent` objects in the order the server sends them: ``start``, a ``context`` per chunk, a ``chunk`` per piece of
+        the answer, then ``answer``, ``usage`` (if reported) and ``complete``. A failure the server
+        reports after the stream has started arrives as an ``error`` event. Errors before it starts
+        (bad request, auth) raise :class:`RagBoxError`. A dropped connection, or no data for
+        ``timeout`` seconds (the client's, 30 by default; the server sends no keep-alives, so a
+        slow first token can hit it), raises a ``requests`` exception while you iterate, not a
+        :class:`RagBoxError`: give a streaming client a larger ``timeout``. To stop reading early, call
+        ``close()`` on the stream or use it in a ``with`` block.
 
         Example:
             for event in client.query_stream("What is PostgreSQL?"):
@@ -696,12 +755,12 @@ class RagBoxClient:
         data = self._query_body(question, top_k, collection, include_metadata, similarity_threshold, temperature)
         return self._stream("POST", "/api/v1/query/stream", json=data)
 
-    def _stream(self, method: str, path: str, **kwargs) -> Iterator[StreamEvent]:
-        """Open a streaming request now (so errors raise here) and return its event iterator."""
+    def _stream(self, method: str, path: str, **kwargs) -> EventStream:
+        """Open a streaming request now (so errors raise here) and return its event stream."""
         kwargs.setdefault("headers", {})["Accept"] = "text/event-stream"
         # The timeout bounds connecting and each wait for data, not the whole stream
         response = self._request(method, path, stream=True, **kwargs)
-        return _iter_sse(response)
+        return EventStream(response)
 
     def feedback(
         self,
@@ -866,14 +925,15 @@ class RagBoxClient:
             error=body.get("error"),
         )
 
-    def send_message_stream(self, session_id: str, content: str) -> Iterator[StreamEvent]:
+    def send_message_stream(self, session_id: str, content: str) -> EventStream:
         """
         Send a message with the answer streamed as Server-Sent Events
         (``POST /api/v1/chat/sessions/{id}/messages/stream``).
 
         Yields the same :class:`StreamEvent` types as :meth:`query_stream`; the ``start`` event
         also carries ``userMessageId``. The question and the finished answer are stored in the
-        session like :meth:`send_message`'s.
+        session like :meth:`send_message`'s. A dropped connection or a stalled stream raises a
+        ``requests`` exception, not a :class:`RagBoxError`: see :meth:`query_stream`.
         """
         return self._stream(
             "POST",
