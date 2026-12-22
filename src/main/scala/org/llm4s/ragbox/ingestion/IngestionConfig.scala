@@ -76,7 +76,25 @@ final case class DatabaseSourceConfig(
   updatedAtColumn: Option[String] = None,
   metadata: Map[String, String] = Map.empty,
   enabled: Boolean = true
-) extends SourceConfig
+) extends SourceConfig {
+
+  /**
+   * `text`, which may quote `url` (or be it), without the URL's passwords. Text around the whole URL
+   * is kept; if only part of the URL is quoted, text after it may be masked too.
+   */
+  def maskPasswords(text: String): String =
+    if (text.contains(url)) text.replace(url, DatabaseSourceConfig.mask(url)) else DatabaseSourceConfig.mask(text)
+}
+
+object DatabaseSourceConfig {
+
+  /** Parameters first (`password`, `sslpassword`), as their values may contain an `@`; then `user:password@`. */
+  private def mask(url: String): String =
+    url
+      .replaceAll("(?i)([?&;][^=&;]*password=)[^&]*", "$1****")
+      .replaceAll("(?s)(//[^:]*:).+@", "$1****@") // to the last `@`: an unencoded password may contain `:` and `@`
+      .replaceAll(":[^:@]+@", ":****@")
+}
 
 /**
  * Web crawler source configuration for crawling websites.
