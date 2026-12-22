@@ -60,6 +60,20 @@ class IngestionConfigSpec extends AnyFlatSpec with Matchers {
     config.contentColumn `shouldBe` "content"
   }
 
+  it should "mask its URL's passwords in the middle of a text, keeping the text around the URL" in {
+    def mask(url: String, text: String): String =
+      DatabaseSourceConfig(name = "db", url = url, user = "", password = "", query = "SELECT 1").maskPasswords(text)
+
+    mask("jdbc:x://db/kb?password=s3 cret", "Bad URL 'jdbc:x://db/kb?password=s3 cret': no driver & no port") shouldBe
+      "Bad URL 'jdbc:x://db/kb?password=****': no driver & no port"
+    mask("jdbc:x://me:s3:c@ret@db/kb", "Bad URL (jdbc:x://me:s3:c@ret@db/kb), ask a@b.c") shouldBe
+      "Bad URL (jdbc:x://me:****@db/kb), ask a@b.c"
+    // Only part of the URL
+    mask("jdbc:x://me:s3cret@db/kb", "Unknown host me:s3cret@db") shouldBe "Unknown host me:****@db"
+    mask("jdbc:x://db/kb?password=s3cret", "Bad query ?password=s3cret") shouldBe "Bad query ?password=****"
+    mask("jdbc:x://db/kb", "Connection to db:5432 refused") shouldBe "Connection to db:5432 refused"
+  }
+
   "IngestionConfig" should "load from typesafe config" in {
     val configString =
       """

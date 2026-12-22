@@ -4,6 +4,9 @@ import org.llm4s.ragbox.testkit.TestAuth.*
 
 import cats.effect.{Deferred, IO}
 import cats.effect.unsafe.implicits.global
+import ch.qos.logback.classic.{Logger => LogbackLogger}
+import ch.qos.logback.classic.spi.{ILoggingEvent, ThrowableProxyUtil}
+import ch.qos.logback.core.read.ListAppender
 import org.http4s._
 import org.http4s.implicits._
 import org.llm4s.rag.loader.{DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
@@ -14,6 +17,7 @@ import org.llm4s.ragbox.testkit.MockRAGService
 import org.llm4s.security.Secret
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.slf4j.{Logger, LoggerFactory}
 
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -126,6 +130,67 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     )
     val service = IngestionService(new MockRAGService(), failing, _ => IO.raiseError(new RuntimeException("boom")))
     service.runAll().unsafeRunSync().map(_.sourceName) shouldBe Seq("db")
+  }
+
+  it should "keep the passwords in a malformed database URL out of the result, status, events and log" in {
+    import scala.jdk.CollectionConverters._
+    // Each URL, with the error it should give; every password contains "s3" and ends in "cret"
+    val failures = Seq(
+      "jdbc:postgresql://db:notaport/kb?user=me&password=s3cret&sslmode=require" ->
+        "Unable to parse URL jdbc:postgresql://db:notaport/kb?user=me&password=****&sslmode=require",
+      "jdbc:postgresql://db:/kb?sslpassword=s3@x:y;%zz cret" ->
+        "Unable to parse URL jdbc:postgresql://db:/kb?sslpassword=****",
+      "jdbc:postgresql:/db/kb?password=s3cret" -> "Unable to parse URL jdbc:postgresql:/db/kb?password=****",
+      "jdbc:postgresql://me:s3cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "jdbc:postgresql://me:s3/cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "jdbc:postgresql://me:s3@x:cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "postgres://me:s3cret@db/kb" -> "No suitable driver found for postgres://me:****@db/kb",
+      "jdbc:postgres://db/kb?password=s3cret" -> "No suitable driver found for jdbc:postgres://db/kb?password=****",
+      "jdbc:postgresql://127.0.0.1:1/kb?password=s3cret&sslmode=bogus" -> "Invalid sslmode value: bogus"
+    )
+    val config = IngestionConfig(enabled = true, sources = failures.zipWithIndex.map { case ((url, _), i) =>
+      DatabaseSourceConfig(name = s"db-$i", url = url, user = "u", password = "p", query = "SELECT 1")
+    })
+    val expected = failures.map(_._2)
+
+    val events = new java.util.concurrent.ConcurrentLinkedQueue[IngestionEvent]()
+    val service = IngestionService(new MockRAGService(), config, e => IO(events.add(e)).void)
+    val routes = IngestionRoutes.routes(service).asAdmin.orNotFound
+    def body(method: Method, path: String): String =
+      routes.run(Request[IO](method, Uri.unsafeFromString(s"/api/v1/ingest/$path"))).flatMap(_.as[String]).unsafeRunSync()
+
+    // The application logs through logback; the PostgreSQL driver through java.util.logging
+    val appLog = new ListAppender[ILoggingEvent]()
+    val rootLogger = LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME).asInstanceOf[LogbackLogger]
+    val driverLog = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val driverLogger = java.util.logging.Logger.getLogger("org.postgresql")
+    val driverHandler = new java.util.logging.Handler {
+      def publish(record: java.util.logging.LogRecord): Unit =
+        driverLog.add(new java.util.logging.SimpleFormatter().format(record))
+      def flush(): Unit = ()
+      def close(): Unit = ()
+    }
+    appLog.start()
+    rootLogger.addAppender(appLog)
+    driverLogger.addHandler(driverHandler)
+    val responses =
+      try {
+        IngestionScheduler.runLogged("startup", service.runAll()).unsafeRunSync()
+        Seq(body(Method.POST, "run"), body(Method.GET, "status")) ++
+          config.sources.map(s => body(Method.POST, s"run/${s.name}"))
+      } finally {
+        driverLogger.removeHandler(driverHandler)
+        rootLogger.detachAppender(appLog)
+      }
+
+    service.getStatus.unsafeRunSync().lastResults.flatMap(_.error) shouldBe expected
+    events.asScala.toSeq.filter(_.status == "failed").flatMap(_.message).take(expected.size) shouldBe expected
+    val logged = appLog.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
+    expected.foreach(error => logged.mkString should include(error))
+    (responses ++ logged ++ driverLog.asScala ++ events.asScala.map(_.toString)).foreach { text =>
+      text should not include "s3"
+      text should not include "cret"
+    }
   }
 
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {

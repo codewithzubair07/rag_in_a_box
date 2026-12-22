@@ -9,7 +9,7 @@ import org.llm4s.ragbox.service.RAGService
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 
-import java.sql.{Connection, DriverManager, ResultSet}
+import java.sql.{Connection, DriverManager, ResultSet, SQLException}
 import java.time.Instant
 import java.util.Properties
 import scala.concurrent.duration._
@@ -348,11 +348,18 @@ class IngestionService(
       for {
         conn <- Resource.fromAutoCloseable(IO.blocking {
           // Load JDBC driver (PostgreSQL is bundled, others need to be on classpath)
-          Class.forName("org.postgresql.Driver")
+          // and stop it logging the URLs it cannot parse, with their passwords: the error quotes them too
+          Seq("org.postgresql.Driver", "org.postgresql.util.PGPropertyUtil").foreach { name =>
+            Class.forName(name)
+            java.util.logging.Logger.getLogger(name).setLevel(java.util.logging.Level.OFF)
+          }
           val props = new Properties()
           if (config.user.nonEmpty) props.setProperty("user", config.user)
           if (config.password.nonEmpty) props.setProperty("password", config.password)
           DriverManager.getConnection(config.url, props)
+        }.adaptError { case e =>
+          // Without `e` as the cause, which would take the password to any log of the stack trace
+          new SQLException(config.maskPasswords(String.valueOf(e.getMessage)))
         })
         // Does nothing after a commit
         _ <- Resource.make(IO.blocking(conn.setAutoCommit(false)))(_ => IO.blocking(conn.rollback()).attempt.void)
