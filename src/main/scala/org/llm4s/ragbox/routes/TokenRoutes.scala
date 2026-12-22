@@ -118,7 +118,7 @@ object TokenRoutes {
                 name = body.name,
                 scopes = body.scopes.toSet,
                 collections = body.collections.map(_.toSet),
-                createdBy = principal.userId,
+                createdBy = principal.ownerId,
                 expiresAt = expires
               ).flatMap { case (token, fullToken) =>
                 Created(CreateTokenResponse(

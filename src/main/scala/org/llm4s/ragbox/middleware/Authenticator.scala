@@ -123,7 +123,8 @@ final class Authenticator(
             groups = groups,
             // No scopes: this is the user, not a token (Principal.isToken)
             // Of an admin token from before ragbox refused to create one with a collection list
-            collections = principal.collections
+            collections = principal.collections,
+            ownerId = principal.ownerId
           )
       }
 

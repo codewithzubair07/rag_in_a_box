@@ -283,6 +283,7 @@ onMounted(() => {
         <v-card-title>Delete User</v-card-title>
         <v-card-text>
           Are you sure you want to delete user <strong>{{ userToDelete?.username }}</strong>?
+          The access tokens they created are deleted too and stop working.
           This action cannot be undone.
         </v-card-text>
         <v-card-actions>

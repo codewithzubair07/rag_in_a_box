@@ -41,6 +41,8 @@ enum AuthMethod(val name: String):
  *                    a user an admin token acts for
  * @param collections access-token collection restriction; `None` = all collections
  * @param userId      the ragbox user id, for password (JWT) logins
+ * @param ownerId     the ragbox user this credential ends with: the one logged in, or the one who
+ *                    created the access token. Access tokens it creates are theirs too
  */
 final case class Principal(
   id: String,
@@ -51,7 +53,8 @@ final case class Principal(
   groups: Set[String] = Set.empty,
   scopes: Option[Set[String]] = None,
   collections: Option[Set[String]] = None,
-  userId: Option[Int] = None
+  userId: Option[Int] = None,
+  ownerId: Option[Int] = None
 ) {
 
   /**
@@ -134,7 +137,8 @@ object Principal {
     method = AuthMethod.Password,
     isAdmin = user.role == UserRole.Admin,
     externalId = Some(user.username),
-    userId = Some(user.id)
+    userId = Some(user.id),
+    ownerId = Some(user.id)
   )
 
   /** A `rat_` access token. It is an administrator only if it holds the `admin` scope. */
@@ -144,7 +148,8 @@ object Principal {
     method = AuthMethod.AccessToken,
     isAdmin = token.scopes.contains(TokenScope.Admin),
     scopes = Some(token.scopes),
-    collections = token.collections
+    collections = token.collections,
+    ownerId = token.createdBy
   )
 
   /**

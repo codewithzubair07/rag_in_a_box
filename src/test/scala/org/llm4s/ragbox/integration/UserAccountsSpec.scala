@@ -173,6 +173,38 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
+  // ---------------------------------------------------------------- a deleted user's access tokens (#97)
+
+  "Deleting a user" should "delete the access tokens they created, and no others" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (http, app) =>
+      def createToken(credential: String, name: String): IO[String] =
+        json(http, request(Method.POST, "/api/v1/tokens", credential,
+          Json.obj("name" -> name.asJson, "scopes" -> Seq("admin").asJson)))
+          .map { case (s, body) =>
+            withClue(body.noSpaces)(s shouldBe Status.Created)
+            body.hcursor.get[String]("token").toOption.get
+          }
+      for {
+        admin <- login(http, "admin", AdminPassword)
+        second <- app.authService.createUser("second", "second-password", UserRole.Admin).map(_.toOption.get)
+        jwt <- login(http, "second", "second-password")
+        own <- createToken(jwt, "own")
+        viaToken <- createToken(own, "created with a token")
+        others <- createToken(admin, "another user's")
+        ownerless <- app.tokenRegistry.create("created with the API_KEY", Set("query"), None, None, None).map(_._2)
+        before <- List(jwt, own, viaToken, others, ownerless).traverse(me(http, _))
+        deleted <- json(http, request(Method.DELETE, s"/api/v1/users/${second.id}", admin))
+        after <- List(jwt, own, viaToken).traverse(me(http, _))
+        kept <- List(others, ownerless).traverse(me(http, _))
+      } yield {
+        before.distinct shouldBe List(Status.Ok)
+        withClue(deleted._2.noSpaces)(deleted._1 shouldBe Status.NoContent)
+        after.distinct shouldBe List(Status.Unauthorized)
+        kept.distinct shouldBe List(Status.Ok)
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- tokens and passwords (#83)
 
   "A JWT" should "stop working when its user changes their password" in withContainers { pg =>

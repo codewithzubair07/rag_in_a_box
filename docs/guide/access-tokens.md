@@ -224,6 +224,15 @@ curl -X DELETE "http://localhost:8080/api/v1/tokens/550e8400-e29b-41d4-a716-4466
 
 Response: `204 No Content`
 
+### When a User Is Deleted {#deleted-users}
+
+An access token belongs to the user who created it. [Deleting that user](/api/auth#delete-user)
+deletes the token too, and requests with it get `401`, so replace the tokens your ingesters use
+before you delete the user who created them. A token created with another access token belongs to
+the same user as that one.
+
+Tokens with no recorded user, such as those created with the `API_KEY`, are kept.
+
 ## Using Tokens
 
 ### In API Requests

@@ -170,7 +170,8 @@ GET /api/v1/tokens/{id}
 
 ## Revoke Token
 
-Delete an access token immediately. Requires admin role.
+Delete an access token immediately. Requires admin role. Deleting a user also deletes the access
+tokens they created, see [Delete User](/api/auth#delete-user).
 
 ```
 DELETE /api/v1/tokens/{id}

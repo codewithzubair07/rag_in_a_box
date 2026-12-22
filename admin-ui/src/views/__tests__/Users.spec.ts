@@ -60,6 +60,7 @@ describe('Users view', () => {
     api.deleteUser.mockRejectedValue(conflict)
 
     await rowButton(wrapper, 0, 'mdi-delete').trigger('click')
+    expect(wrapper.get('.dialog').text()).toContain('The access tokens they created are deleted too')
     await dialogButton(wrapper, 'Delete').trigger('click')
     await flushPromises()
 
