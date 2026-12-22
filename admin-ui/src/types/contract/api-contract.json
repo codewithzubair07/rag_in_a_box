@@ -938,6 +938,18 @@
     "rangeEnd" : 500,
     "rangeStart" : 0
   },
+  "StatsResponse" : {
+    "chunkCount" : 9,
+    "collections" : [
+      {
+        "chunkCount" : 9,
+        "documentCount" : 3,
+        "name" : "docs"
+      }
+    ],
+    "documentCount" : 3,
+    "vectorCount" : 9
+  },
   "StrategiesResponse" : {
     "currentDefault" : "sentence",
     "strategies" : [

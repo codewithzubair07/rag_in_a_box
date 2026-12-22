@@ -101,6 +101,7 @@ conforms<Api.Chunk>()(contract.ChunkInfo, nulls.ChunkInfo, true)
 conforms<Api.DocumentChunksResponse>()(contract.DocumentChunksResponse, nulls.DocumentChunksResponse, true)
 
 // Stats
+conforms<Api.Stats>()(contract.StatsResponse, nulls.StatsResponse, true)
 conforms<Api.SizeBucket>()(contract.SizeBucket, nulls.SizeBucket, true)
 conforms<Api.ChunkSizeDistribution>()(contract.ChunkSizeDistribution, nulls.ChunkSizeDistribution, true)
 conforms<Api.DetailedCollectionStats>()(contract.DetailedCollectionStats, nulls.DetailedCollectionStats, true)

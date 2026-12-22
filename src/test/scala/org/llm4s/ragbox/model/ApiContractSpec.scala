@@ -212,6 +212,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
     entry("DocumentChunksResponse",
       DocumentChunksResponse("doc-1", Some("guide.md"), Some("docs"), 1, Seq(chunkInfo), chunkConfigSnapshot)),
     // Stats
+    entry("StatsResponse", StatsResponse(3, 9, 9L, Seq(CollectionStats("docs", 3, 9)))),
     entry("SizeBucket", sizeBucket),
     entry("ChunkSizeDistribution", sizeDistribution),
     entry("DetailedCollectionStats", detailedCollectionStats),

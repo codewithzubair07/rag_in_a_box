@@ -82,10 +82,11 @@ export interface DocumentChunksResponse {
 }
 
 // Stats types
+/** Scala `StatsResponse` (GET /stats): what the caller may read. */
 export interface Stats {
   documentCount: number
   chunkCount: number
-  collectionCount: number
+  vectorCount: number
   collections: CollectionStats[]
 }
 
