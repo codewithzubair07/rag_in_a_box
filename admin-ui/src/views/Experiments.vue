@@ -460,7 +460,7 @@ onMounted(() => {
             class="mb-4"
           >
             <template v-slot:append>
-              <span class="text-body-2">{{ Math.round((form.trafficSplit || 0.5) * 100) }}%</span>
+              <span class="text-body-2">{{ Math.round(form.trafficSplit * 100) }}%</span>
             </template>
           </v-slider>
 
@@ -533,7 +533,7 @@ onMounted(() => {
             color="primary"
             variant="elevated"
             @click="saveExperiment"
-            :disabled="!canSave"
+            :disabled="!canSave || loading"
             data-testid="save-experiment"
           >
             {{ isEditing ? 'Save Changes' : 'Create Experiment' }}
