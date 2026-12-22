@@ -300,7 +300,7 @@ paths:
     delete:
       tags: [Auth]
       summary: Delete a user
-      description: "Auth: admin. The user's JWTs stop working immediately, and the access tokens (`rat_...`) they created are deleted. 409 for the last administrator, who cannot be deleted."
+      description: "Auth: admin. The user's JWTs stop working immediately, and the access tokens (`rat_...`) they created are deleted. Their chats, query log entries and permissions are kept under a name no one can have, so a new user with the same name gets none of them. 409 for the last administrator, who cannot be deleted."
       parameters:
         - $ref: '#/components/parameters/UserId'
       responses:
@@ -1061,6 +1061,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/chat/sessions/{id}:
     parameters:

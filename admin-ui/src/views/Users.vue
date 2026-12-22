@@ -284,6 +284,7 @@ onMounted(() => {
         <v-card-text>
           Are you sure you want to delete user <strong>{{ userToDelete?.username }}</strong>?
           The access tokens they created are deleted too and stop working.
+          Their chats and permissions are kept, but a new user with this name does not get them.
           This action cannot be undone.
         </v-card-text>
         <v-card-actions>

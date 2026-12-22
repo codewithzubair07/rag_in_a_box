@@ -205,7 +205,9 @@ DELETE /api/v1/users/{id}
 
 **Auth:** Admin. **204 No Content**, or **404** when the user does not exist. The user's
 JWTs stop working immediately, and the [access tokens](/guide/access-tokens#deleted-users) they
-created are deleted with them.
+created are deleted with them. Their chats, query log entries and permissions are kept for
+administrators, but no longer under the username, so a new user with the same name gets none of them:
+see [Deleted users](/guide/permissions#deleted-users).
 
 **409 Conflict** for the last administrator: create another one first.
 
