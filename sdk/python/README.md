@@ -341,7 +341,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The tests mock the HTTP API with the `responses` library; CI runs them in the "Python SDK" job.
+The tests mock the HTTP API with the `responses` library; CI runs them on Python 3.8 and 3.12 (the "Python SDK" jobs).
 
 ## License
 

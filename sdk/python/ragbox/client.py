@@ -682,7 +682,7 @@ class RagBoxClient:
 
         Args:
             question: The question to answer
-            top_k: Number of context chunks to retrieve
+            top_k: Number of context chunks to retrieve, 1 to 100
             collection: Optional collection or pattern (e.g. ``docs/*``) to search
             include_metadata: If False, contexts come back without their metadata
             similarity_threshold: Minimum vector (cosine) similarity (0 to 1) of a chunk to be
@@ -812,7 +812,7 @@ class RagBoxClient:
 
         Args:
             query: Search query
-            top_k: Number of results to return
+            top_k: Number of results to return, 1 to 100
             collection: Optional collection or pattern to search
 
         Returns:

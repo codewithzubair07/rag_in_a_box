@@ -344,8 +344,11 @@ jobs:
 
   # Install the Python SDK and run its tests (HTTP mocked with `responses`)
   python-sdk:
-    name: Python SDK
-    runs-on: ubuntu-latest
+    name: Python SDK (${{ matrix.python-version }})
+    runs-on: ubuntu-24.04 # the newest image setup-python has Python 3.8 for
+    strategy:
+      matrix:
+        python-version: ['3.8', '3.12'] # the oldest version pyproject.toml declares, and the newest
     defaults:
       run:
         working-directory: sdk/python
@@ -356,7 +359,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
 
       - name: Install SDK
         run: pip install ".[dev]"
