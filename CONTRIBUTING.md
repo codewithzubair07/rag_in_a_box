@@ -8,7 +8,7 @@ Thank you for your interest in contributing to RAG in a Box! This document provi
 
 - Java 21 (Temurin/Eclipse recommended)
 - sbt 1.9+
-- Node.js 20+
+- Node.js 26, as in CI and the Docker image (22.22.2+ and 24.15+ also work)
 - Docker and Docker Compose
 - PostgreSQL with pgvector (or use Docker)
 

@@ -123,4 +123,22 @@ class QueryRequestFieldsSpec extends AnyFlatSpec with Matchers {
       response.as[String].unsafeRunSync() should include("topK must be at least 1")
     }
   }
+
+  it should "be rejected above 100, on every query endpoint" in {
+    val (service, routes) = setup()
+    Seq(
+      "/api/v1/query" -> """{"question": "q", "topK": 101}""",
+      "/api/v1/query" -> """{"question": "q", "overrides": {"topK": 101}}""",
+      "/api/v1/query/stream" -> """{"question": "q", "topK": 101}""",
+      "/api/v1/query/stream" -> """{"question": "q", "overrides": {"topK": 101}}""",
+      "/api/v1/search" -> """{"query": "q", "topK": 101}"""
+    ).foreach { case (path, body) =>
+      val response = post(routes, path, body)
+      response.status shouldBe Status.BadRequest
+      response.as[String].unsafeRunSync() should include("topK must be at most 100 (got 101)")
+    }
+    service.getQueryOverrides shouldBe empty
+    post(routes, "/api/v1/query", """{"question": "q", "topK": 100}""").status shouldBe Status.Ok
+    post(routes, "/api/v1/search", """{"query": "q", "topK": 100}""").status shouldBe Status.Ok
+  }
 }

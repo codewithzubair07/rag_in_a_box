@@ -135,10 +135,10 @@ object ChatRoutes {
     case (req @ POST -> Root / "api" / "v1" / "chat" / "sessions" / sessionId / "messages") as principal =>
       receiveMessage(chatRegistry, queryLogRegistry, config, principal, sessionId, req) { exchange =>
         for {
-          startTime <- IO.realTimeInstant
+          started <- IO.monotonic
           queryResult <- ragService.chatAs(principal, exchange.question, exchange.history, exchange.session.collectionPattern).attempt
-          endTime <- IO.realTimeInstant
-          totalLatencyMs = (endTime.toEpochMilli - startTime.toEpochMilli).toInt
+          finished <- IO.monotonic
+          totalLatencyMs = (finished - started).toMillis.toInt
 
           resp <- queryResult match {
             case Right(queryResponse) =>

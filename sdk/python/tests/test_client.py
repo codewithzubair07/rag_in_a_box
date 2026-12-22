@@ -3,7 +3,7 @@
 The mocked bodies follow the server's JSON (src/main/scala/org/llm4s/ragbox/model/ApiModels.scala).
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
@@ -11,6 +11,7 @@ import responses
 from responses import matchers
 
 from ragbox import Document, RagBoxClient, RagBoxError
+from ragbox.client import _parse_time
 
 BASE = "http://ragbox.test"
 
@@ -384,3 +385,345 @@ def test_sync_scope_all_sends_no_source(monkeypatch):
         match=[matchers.json_params_matcher({"keepDocumentIds": [], "dryRun": True, "scope": "all"})],
     )
     assert client.sync(keep_ids=[], dry_run=True, scope="all")["scope"] == "all"
+
+
+# ---------------------------------------------------------------- chat sessions
+
+SESSION = {
+    "id": "s1", "title": "Hello", "collectionPattern": "docs", "messageCount": 2,
+    "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:01:00Z", "isArchived": False,
+}
+
+
+def _message(id, role, content, **extra):
+    return {"id": id, "sessionId": "s1", "role": role, "content": content,
+            "createdAt": "2026-01-01T00:00:00Z", "messageIndex": 0, **extra}
+
+
+@responses.activate
+def test_create_chat_session(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions",
+        status=201,
+        json={"session": SESSION, "message": "Session created"},
+        match=[matchers.json_params_matcher({"title": "Hello", "collectionPattern": "docs"})],
+    )
+    session = client.create_chat_session(title="Hello", collection="docs")
+    assert session.id == "s1"
+    assert session.collection_pattern == "docs"
+    assert session.message_count == 2
+    assert session.created_at == datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+@responses.activate
+def test_list_chat_sessions(client):
+    responses.get(
+        f"{BASE}/api/v1/chat/sessions",
+        json={"sessions": [SESSION], "total": 7},
+        match=[matchers.query_param_matcher({"limit": 1, "offset": 2, "includeArchived": "true"})],
+    )
+    page = client.list_chat_sessions(limit=1, offset=2, include_archived=True)
+    assert page.total == 7
+    assert [s.id for s in page.sessions] == ["s1"]
+
+
+@responses.activate
+def test_get_chat_session_with_messages(client):
+    responses.get(
+        f"{BASE}/api/v1/chat/sessions/s1",
+        json={"session": SESSION, "messages": [
+            _message("m1", "user", "hi"),
+            _message("m2", "assistant", "hello", queryLogId="q1", rating=5,
+                     contexts=[{"content": "c", "score": 0.9, "metadata": {}}]),
+        ]},
+    )
+    detail = client.get_chat_session("s1")
+    assert detail.session.title == "Hello"
+    assert [m.role for m in detail.messages] == ["user", "assistant"]
+    assert detail.messages[1].query_id == "q1"
+    assert detail.messages[1].rating == 5
+    assert detail.messages[1].contexts[0].content == "c"
+
+
+@responses.activate
+def test_update_and_delete_chat_session(client):
+    responses.put(
+        f"{BASE}/api/v1/chat/sessions/s%2F1",
+        json={**SESSION, "id": "s/1", "isArchived": True},
+        match=[matchers.json_params_matcher({"title": "New", "isArchived": True})],
+    )
+    responses.delete(f"{BASE}/api/v1/chat/sessions/s%2F1", json={"success": True, "message": "Session deleted"})
+    session = client.update_chat_session("s/1", title="New", is_archived=True)
+    assert session.is_archived is True
+    client.delete_chat_session("s/1")
+
+
+@responses.activate
+def test_missing_chat_session_raises(client):
+    responses.get(
+        f"{BASE}/api/v1/chat/sessions/nope",
+        status=404,
+        json={"error": "not_found", "message": "Session 'nope' not found"},
+    )
+    with pytest.raises(RagBoxError) as info:
+        client.get_chat_session("nope")
+    assert info.value.status_code == 404
+
+
+@responses.activate
+def test_send_message(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages",
+        json={"userMessage": _message("m1", "user", "hi"),
+              "assistantMessage": _message("m2", "assistant", "hello", queryLogId="q1")},
+        match=[matchers.json_params_matcher({"content": "hi"})],
+    )
+    reply = client.send_message("s1", "hi")
+    assert reply.user_message.content == "hi"
+    assert reply.assistant_message.content == "hello"
+    assert reply.assistant_message.query_id == "q1"
+    assert reply.error is None
+
+
+# The server's timestamps are Java Instants, with up to nine fractional digits; datetime.fromisoformat rejects
+# anything but three or six of them before Python 3.11.
+_UTC = timezone.utc
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-22T03:00:27.123456789Z", datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.123456Z", datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.123Z", datetime(2026, 12, 22, 3, 0, 27, 123000, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.5Z", datetime(2026, 12, 22, 3, 0, 27, 500000, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27Z", datetime(2026, 12, 22, 3, 0, 27, tzinfo=_UTC)),
+    ("2026-12-22T03:00:27.123456789+05:30",
+     datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=timezone(timedelta(hours=5, minutes=30)))),
+])
+def test_parse_time_reads_the_servers_instants(value, expected):
+    assert _parse_time(value) == expected
+
+
+def test_parse_time_of_nothing_is_none():
+    assert _parse_time(None) is None
+    assert _parse_time("") is None
+
+
+@responses.activate
+def test_chat_methods_accept_nanosecond_timestamps(client):
+    nanos = "2026-12-22T03:00:27.123456789Z"
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions",
+        status=201,
+        json={"session": {**SESSION, "createdAt": nanos, "updatedAt": nanos}, "message": "Session created"},
+    )
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages",
+        json={"userMessage": _message("m1", "user", "hi", createdAt=nanos),
+              "assistantMessage": _message("m2", "assistant", "hello", createdAt=nanos)},
+    )
+    expected = datetime(2026, 12, 22, 3, 0, 27, 123456, tzinfo=_UTC)
+    session = client.create_chat_session(title="Hello", collection="docs")
+    assert session.created_at == expected
+    assert session.updated_at == expected
+    reply = client.send_message("s1", "hi")
+    assert reply.user_message.created_at == expected
+    assert reply.assistant_message.created_at == expected
+
+
+@responses.activate
+def test_send_message_reports_a_server_side_answer_failure(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages",
+        json={"userMessage": _message("m1", "user", "hi"),
+              "assistantMessage": _message("m2", "assistant", "Sorry, I encountered an error: boom"),
+              "error": "boom"},
+    )
+    assert client.send_message("s1", "hi").error == "boom"
+
+
+@responses.activate
+def test_chat_messages_carry_the_servers_token_usage(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages",
+        json={"userMessage": _message("m1", "user", "hi", usage=None),
+              "assistantMessage": _message("m2", "assistant", "hello",
+                                           usage={"promptTokens": 10, "completionTokens": 5, "totalTokens": 15})},
+    )
+    reply = client.send_message("s1", "hi")
+    assert (reply.assistant_message.prompt_tokens, reply.assistant_message.completion_tokens,
+            reply.assistant_message.total_tokens) == (10, 5, 15)
+    # a user message has no usage: the server sends null, or leaves the key out
+    assert reply.user_message.total_tokens is None
+    assert _chat_message_without_usage().prompt_tokens is None
+
+
+def _chat_message_without_usage():
+    from ragbox.client import _chat_message
+    return _chat_message(_message("m3", "assistant", "hello"))
+
+
+@responses.activate
+def test_rate_message(client):
+    responses.put(
+        f"{BASE}/api/v1/chat/messages/m2/rate",
+        json={"success": True, "message": "Rating saved"},
+        match=[matchers.json_params_matcher({"rating": 4})],
+    )
+    assert client.rate_message("m2", 4)["success"] is True
+
+
+# ---------------------------------------------------------------- streaming
+
+SSE = (
+    'event: start\ndata: {"queryId":"q1","timestamp":"2026-01-01T00:00:00Z"}\n\n'
+    'event: context\ndata: {"context":{"content":"c","score":0.9,"metadata":{}},"index":0}\n\n'
+    'event: chunk\ndata: {"chunk":"Hel"}\n\n'
+    ': keep-alive\n\n'
+    'event: chunk\ndata: {"chunk":"lo \\u00e9"}\n\n'
+    'event: answer\ndata: {"answer":"Hello \\u00e9"}\n\n'
+    'event: complete\ndata: {"queryId":"q1","totalContexts":1}\n\n'
+)
+
+
+@responses.activate
+def test_query_stream_yields_typed_events(client):
+    responses.post(
+        f"{BASE}/api/v1/query/stream",
+        body=SSE.encode("utf-8"),
+        content_type="text/event-stream",
+        match=[matchers.json_params_matcher({"question": "q", "topK": 3, "overrides": {"llmTemperature": 0.2}})],
+    )
+    events = list(client.query_stream("q", top_k=3, temperature=0.2))
+    assert [e.event for e in events] == ["start", "context", "chunk", "chunk", "answer", "complete"]
+    assert events[0].data["queryId"] == "q1"
+    assert events[1].data["context"]["content"] == "c"
+    assert "".join(e.text for e in events if e.event == "chunk") == "Hello é"
+    assert events[4].text == "Hello é"
+    assert events[5].text is None
+    assert responses.calls[0].request.headers["Accept"] == "text/event-stream"
+
+
+@responses.activate
+def test_query_stream_raises_before_streaming_on_an_error_status(client):
+    responses.post(
+        f"{BASE}/api/v1/query/stream",
+        status=400,
+        json={"error": "bad_request", "message": "Query too long"},
+    )
+    with pytest.raises(RagBoxError) as info:
+        client.query_stream("q")  # raises on the call itself, not on first iteration
+    assert info.value.status_code == 400
+
+
+@responses.activate
+def test_stream_error_event_is_yielded_last(client):
+    responses.post(
+        f"{BASE}/api/v1/query/stream",
+        body=(
+            'event: start\ndata: {"queryId":"q1"}\n\n'
+            'event: error\ndata: {"error":"query_failed","message":"LLM down"}\n\n'
+        ).encode(),
+        content_type="text/event-stream",
+    )
+    events = list(client.query_stream("q"))
+    assert events[-1].event == "error"
+    assert events[-1].data["message"] == "LLM down"
+
+
+@responses.activate
+def test_stream_handles_crlf_and_a_final_event_without_blank_line(client):
+    responses.post(
+        f"{BASE}/api/v1/query/stream",
+        body=b'event: chunk\r\ndata: {"chunk":"a"}\r\n\r\nevent: answer\r\ndata: {"answer":"a"}',
+        content_type="text/event-stream",
+    )
+    events = list(client.query_stream("q"))
+    assert [e.text for e in events] == ["a", "a"]
+
+
+@responses.activate
+def test_send_message_stream(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/s1/messages/stream",
+        body=(
+            'event: start\ndata: {"queryId":"q1","userMessageId":"m1"}\n\n'
+            'event: chunk\ndata: {"chunk":"Hi"}\n\n'
+            'event: complete\ndata: {"queryId":"q1","totalContexts":0}\n\n'
+        ).encode(),
+        content_type="text/event-stream",
+        match=[matchers.json_params_matcher({"content": "hello"})],
+    )
+    events = list(client.send_message_stream("s1", "hello"))
+    assert events[0].data["userMessageId"] == "m1"
+    assert events[1].text == "Hi"
+    assert events[-1].event == "complete"
+
+
+@responses.activate
+def test_send_message_stream_unknown_session_raises(client):
+    responses.post(
+        f"{BASE}/api/v1/chat/sessions/nope/messages/stream",
+        status=404,
+        json={"error": "not_found", "message": "Session 'nope' not found"},
+    )
+    with pytest.raises(RagBoxError):
+        client.send_message_stream("nope", "hi")
+
+
+# ---------------------------------------------------------------- closing a stream
+
+@pytest.fixture
+def closed_responses(monkeypatch):
+    """The responses ``requests`` was asked to close, in order."""
+    closed = []
+    original = requests.Response.close
+
+    def record(self):
+        closed.append(self)
+        original(self)
+
+    monkeypatch.setattr(requests.Response, "close", record)
+    return closed
+
+
+def _mock_stream():
+    responses.post(f"{BASE}/api/v1/query/stream", body=SSE.encode("utf-8"), content_type="text/event-stream")
+
+
+@responses.activate
+def test_closing_a_stream_that_was_never_iterated_closes_its_response(client, closed_responses):
+    _mock_stream()
+    stream = client.query_stream("q")
+    assert closed_responses == []
+    stream.close()
+    assert len(closed_responses) == 1
+    assert list(stream) == []
+
+
+@responses.activate
+def test_a_stream_in_a_with_block_is_closed_when_the_block_ends_early(client, closed_responses):
+    _mock_stream()
+    with client.query_stream("q") as stream:
+        assert next(stream).event == "start"
+    assert closed_responses
+    assert len({id(r) for r in closed_responses}) == 1
+    assert list(stream) == []
+
+
+@responses.activate
+def test_closing_a_stream_twice_or_after_it_ended_is_harmless(client, closed_responses):
+    _mock_stream()
+    stream = client.query_stream("q")
+    assert len(list(stream)) == 6
+    assert closed_responses
+    stream.close()
+    stream.close()
+
+
+@responses.activate
+def test_send_message_stream_can_be_closed_before_it_is_read(client, closed_responses):
+    responses.post(f"{BASE}/api/v1/chat/sessions/s1/messages/stream", body=SSE.encode("utf-8"),
+                   content_type="text/event-stream")
+    stream = client.send_message_stream("s1", "hi")
+    stream.close()
+    assert len(closed_responses) == 1

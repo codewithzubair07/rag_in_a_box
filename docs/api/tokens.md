@@ -44,7 +44,7 @@ POST /api/v1/tokens
 |-------|------|----------|-------------|
 | `name` | string | Yes | Descriptive name for the token |
 | `scopes` | array | Yes | Permission scopes (see below) |
-| `collections` | array | No | Restrict the token to these collections and their descendants (`confluence` also covers `confluence/ENG`). Omit for all collections |
+| `collections` | array | No | Restrict the token to these collections and their descendants (`confluence` also covers `confluence/ENG`). Omit for all collections. Not allowed with the `admin` scope |
 | `expiresAt` | string | No | ISO-8601 instant, e.g. `2026-12-31T23:59:59Z`. Omit for a token that never expires |
 
 ### Available Scopes
@@ -85,6 +85,9 @@ The `token` field is only returned once at creation time. Store it securely!
   "message": "Invalid scopes: unknown:scope"
 }
 ```
+
+Also `400` when `scopes` has `admin` and `collections` is given (even as an empty list): an
+administrator cannot be restricted to collections.
 
 ---
 

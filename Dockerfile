@@ -6,7 +6,7 @@
 # multi-arch build only needs to emulate the small runtime stage.
 
 # Stage 1: Build Admin UI
-FROM --platform=$BUILDPLATFORM node:20-alpine AS admin-builder
+FROM --platform=$BUILDPLATFORM node:26-alpine AS admin-builder
 
 WORKDIR /admin-ui
 

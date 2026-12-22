@@ -8,10 +8,12 @@ import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.headers.Authorization
+import org.http4s.multipart.{Multiparts, Part}
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.RagboxApp
+import org.llm4s.ragbox.auth.AccessTokenRegistry
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
-import org.llm4s.ragbox.testkit.{FakeLLM, PgVectorFixture}
+import org.llm4s.ragbox.testkit.{FakeLLM, LogCapture, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
@@ -30,6 +32,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
 
   private def security(trusted: Boolean = false): SecurityConfig = SecurityConfig(
     apiKey = Some(ApiKey),
+    allowAdminHeader = trusted,
     auth = AuthConfig(
       mode = AuthMode.Basic,
       basic = BasicAuthConfig("admin", Some(AdminPassword)),
@@ -550,6 +553,320 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
         }
       }
     }
+
+  // ------------------------------------------------------------ the collection a document goes to (#127)
+
+  /** POST /documents, POST /documents/upload and PUT /documents/{id}, with a `collection` field, metadata key, both or neither. */
+  private def writes(field: Option[String], inMetadata: Option[String]): IO[List[(String, Request[IO])]] = {
+    val metadata = inMetadata.map("collection" -> _).toMap
+    val body = Json.obj("content" -> "Solar panels.".asJson, "metadata" -> metadata.asJson, "collection" -> field.asJson)
+    val parts = Vector(
+      Part.fileData[IO]("file", "solar.txt", fs2.Stream.emits("Solar panels.".getBytes)),
+      Part.formData[IO]("metadata", metadata.asJson.noSpaces)
+    ) ++ field.map(Part.formData[IO]("collection", _))
+    Multiparts.forSync[IO].flatMap(_.multipart(parts)).map { multipart =>
+      List(
+        "create" -> post("/api/v1/documents", body),
+        "upload" -> req(Method.POST, "/api/v1/documents/upload").withEntity(multipart).withHeaders(multipart.headers),
+        "upsert" -> put("/api/v1/documents/upserted", body)
+      )
+    }
+  }
+
+  /** What each of [[writes]] answers and, if it was written, the document's collection and its metadata's. */
+  private def written(
+    f: Fixture, r: Request[IO] => Request[IO], field: Option[String], inMetadata: Option[String]
+  ): IO[List[(String, Status, Option[(String, Option[String])])]] =
+    writes(field, inMetadata).flatMap(_.traverse { case (name, request) =>
+      for {
+        answer <- f.run(r(request))
+        document <- answer._2.hcursor.get[String]("documentId").toOption.traverse { id =>
+          (
+            // GET /documents/{id} may take the collection from the metadata; the sync state never does
+            f.run(asAdmin(get(s"/api/v1/sync/documents/$id"))).map(_._2.hcursor.get[String]("collection").getOrElse("default")),
+            f.run(asAdmin(get(s"/api/v1/documents/$id"))).map(_._2.hcursor.downField("metadata").get[String]("collection").toOption)
+          ).tupled <* f.status(asAdmin(req(Method.DELETE, s"/api/v1/documents/$id")))
+        }
+      } yield (name, answer._1, document)
+    })
+
+  private def allWritten(collection: String, inMetadata: Option[String]) =
+    List("create", "upload", "upsert").map((_, Status.Created, Some((collection, inMetadata))))
+
+  List(true, false).foreach { permissions =>
+    val mode = if (permissions) "in permission mode" else "without permission mode"
+
+    s"A collection named in metadata only, $mode," should "be the one that is checked and written to" in
+      withFixture(permissions = permissions) { f =>
+        for {
+          _ <- IO.whenA(permissions)(List("a", "b").traverse_(c =>
+            f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))).map(_ shouldBe Status.Created)))
+          token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("default", "a").asJson)
+          refused <- written(f, as(token), None, Some("b"))
+          total <- listed(f, asAdmin).map(_._2)
+          allowed <- written(f, as(token), None, Some("a"))
+          byAdmin <- written(f, asAdmin, None, Some("b"))
+          fieldWins <- written(f, as(token), Some("a"), Some("b"))
+          fieldRefused <- written(f, as(token), Some("b"), Some("a"))
+          neither <- written(f, as(token), None, None)
+          blank <- written(f, as(token), None, Some(" "))
+        } yield {
+          refused shouldBe List("create", "upload", "upsert").map((_, Status.Forbidden, None))
+          total shouldBe 0
+          allowed shouldBe allWritten("a", Some("a"))
+          byAdmin shouldBe allWritten("b", Some("b"))
+          fieldWins shouldBe allWritten("a", Some("a"))
+          fieldRefused.map(_._2).toSet shouldBe Set(Status.Forbidden)
+          neither shouldBe allWritten("default", None)
+          blank shouldBe allWritten("default", None)
+        }
+      }
+  }
+
+  "A metadata collection that cannot hold documents" should "still mean the default one in permission mode" in withFixture() { f =>
+    for {
+      _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "parent".asJson, "isLeaf" -> false.asJson))))
+        .map(_ shouldBe Status.Created)
+      token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("a").asJson)
+      byAdmin <- List("unknown", "Not a path!", "parent").traverse(c => written(f, asAdmin, None, Some(c)))
+      byUser <- written(f, as(f.bob), None, Some("unknown"))
+      // The default collection is outside this token's restriction
+      byToken <- written(f, as(token), None, Some("a/unknown"))
+    } yield {
+      byAdmin.foreach(_ shouldBe allWritten("default", Some("default")))
+      byUser.map(_._2).toSet shouldBe Set(Status.Forbidden)
+      byToken.map(_._2).toSet shouldBe Set(Status.Forbidden)
+    }
+  }
+
+  // ------------------------------------------------------------ admin tokens with a collection list (#128)
+
+  /** A token the API no longer creates, stored as an earlier version did: its id and its value. */
+  private def storeToken(db: DatabaseConfig, name: String, scopes: Set[String], collections: Option[Set[String]]): IO[(String, String)] =
+    new AccessTokenRegistry(dataSource(db)).create(name, scopes, collections, None, None).map { case (token, raw) => (token.id, raw) }
+
+  "An existing admin token with a collection list" should "keep working, and keep its limit when it acts for a user" in
+    withFixture(trusted = true) { f =>
+      for {
+        _ <- List("a", "b").traverse_(c =>
+          f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))) *>
+            f.status(asAdmin(put(s"/api/v1/documents/doc-$c", solar(c)))).map(_ shouldBe Status.Created))
+        token <- storeToken(f.db, "mixed", Set("admin"), Some(Set("a"))).map(_._2)
+        asBob = (r: Request[IO]) => withUserHeaders("bob")(as(token)(r))
+        search = (c: String) => post("/api/v1/search", Json.obj("query" -> "solar panels".asJson, "collection" -> c.asJson))
+        users <- f.status(as(token)(get("/api/v1/users")))
+        inside <- f.run(asBob(search("a")))
+        outside <- List(search("b"), search("*"), put("/api/v1/documents/doc-b", solar("b"))).traverse(r => f.status(asBob(r)))
+        documents <- listed(f, asBob)
+      } yield {
+        users shouldBe Status.Ok
+        inside._1 shouldBe Status.Ok
+        inside._2.hcursor.downField("results").values.toList.flatten.flatMap(_.hcursor.get[String]("documentId").toOption) shouldBe List("doc-a")
+        outside.toSet shouldBe Set(Status.Forbidden)
+        documents shouldBe (Set("doc-a"), 1)
+      }
+    }
+
+  it should "be named in one warning at startup" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    def warnings: IO[List[String]] = LogCapture.of(classOf[RagboxApp]).use { logs =>
+      (for {
+        ds <- pool(db)
+        rag <- plainService(db)
+        _ <- RagboxApp.resource(testConfig(db).copy(security = security()), ds, rag)
+      } yield ()).use_ *> logs.messages.map(_.filter(_.contains("admin scope")))
+    }
+    (for {
+      _ <- storeToken(db, "only-admin", Set("admin"), None)
+      _ <- storeToken(db, "only-limited", Set("query"), Some(Set("a")))
+      before <- warnings
+      mixed <- List("mixed-1", "mixed-2").traverse(storeToken(db, _, Set("admin", "query"), Some(Set("a"))))
+      after <- warnings
+    } yield {
+      before shouldBe empty
+      after should have size 1
+      mixed.zip(List("mixed-1", "mixed-2")).foreach { case ((id, raw), name) =>
+        after.head should include(s"'$name' ($id)")
+        after.head should not include raw.take(12)
+      }
+      after.head should not include "only-"
+    }).unsafeRunSync()
+  }
+
+  // ------------------------------------------------------------ acting for a user through each credential (#133)
+
+  private val asked = "solar panels sunlight electricity"
+
+  /**
+   * One request to each endpoint a user's permissions decide, deleting ones last: its name, status
+   * and which of the seeded documents and collections the response names, with any document counts.
+   */
+  private def outcomes(f: Fixture, r: Request[IO] => Request[IO]): IO[List[(String, (Int, Set[String]))]] = {
+    val names = List("open", "for-alice", "for-hr", "under-closed", "shared", "closed/child")
+    val question = Json.obj("question" -> asked.asJson)
+    val message = Json.obj("content" -> asked.asJson)
+    def outcome(name: String, request: Request[IO]) =
+      f.app.run(r(request)).flatMap(resp => resp.bodyText.compile.string.map(body =>
+        name -> (resp.status.code, names.filter(n => body.contains("\"" + n + "\"") || body.contains(s"text of $n.")).toSet ++
+          """"documentCount":\d+""".r.findAllIn(body))))
+    for {
+      session <- f.run(r(post("/api/v1/chat/sessions", Json.obj("title" -> "t".asJson))))
+        .map(_._2.hcursor.downField("session").get[String]("id").toOption.get)
+      result <- List(
+        "search" -> post("/api/v1/search", Json.obj("query" -> asked.asJson, "topK" -> 10.asJson)),
+        "query" -> post("/api/v1/query", question),
+        "query stream" -> post("/api/v1/query/stream", question),
+        "chat" -> post(s"/api/v1/chat/sessions/$session/messages", message),
+        "chat stream" -> post(s"/api/v1/chat/sessions/$session/messages/stream", message),
+        "list documents" -> get("/api/v1/documents"),
+        "get document" -> get("/api/v1/documents/for-alice"),
+        "stats" -> get("/api/v1/stats"),
+        "collections" -> get("/api/v1/collections"),
+        "accessible collections" -> get("/api/v1/collections/accessible"),
+        "collection" -> get("/api/v1/collections/shared"),
+        "closed collection" -> get("/api/v1/collections/closed/child"),
+        "collection configs" -> get("/api/v1/collections/configs"),
+        "config" -> get("/api/v1/config"),
+        "users" -> get("/api/v1/users"),
+        "sync status" -> get("/api/v1/sync/status"),
+        "sync documents" -> get("/api/v1/sync/documents"),
+        "sync document" -> get("/api/v1/sync/documents/for-alice"),
+        "sync check" -> post("/api/v1/sync/check", Json.obj("documentIds" -> List("for-alice").asJson)),
+        "prune dry run" -> post("/api/v1/sync", Json.obj("keepDocumentIds" -> List("open").asJson, "dryRun" -> true.asJson)),
+        "put own collection" -> put("/api/v1/documents/open", solar("shared")),
+        "put closed collection" -> put("/api/v1/documents/new", solar("closed/child")),
+        "put document" -> put("/api/v1/documents/for-alice", solar("shared", "user:alice")),
+        "delete document" -> req(Method.DELETE, "/api/v1/documents/for-alice"),
+        "delete all" -> req(Method.DELETE, "/api/v1/documents?all=true"),
+        "prune" -> post("/api/v1/sync", Json.obj("keepDocumentIds" -> List("open").asJson))
+      ).traverse(outcome.tupled)
+    } yield result
+  }
+
+  /** Only the documents of [[seedReaders]], with texts that say which they are. */
+  private def reseed(f: Fixture, permissions: Boolean = true): IO[Unit] =
+    f.status(asAdmin(req(Method.DELETE, "/api/v1/documents?all=true"))).map(_ shouldBe Status.Ok) *>
+      List(("open", "shared", Nil), ("for-alice", "shared", List("user:alice")), ("for-hr", "shared", List("group:hr")),
+        ("under-closed", "closed/child", List("user:bob"))).traverse_ { case (id, collection, readers) =>
+        f.status(asAdmin(put(s"/api/v1/documents/$id", Json.obj(
+          "content" -> s"Photovoltaic solar panels convert sunlight into electricity: text of $id.".asJson,
+          "collection" -> collection.asJson, "readableBy" -> Option.when(permissions)(readers).asJson))))
+          .map(_ shouldBe Status.Created)
+      }
+
+  /** Every gateway's [[outcomes]] are the first one's. */
+  private def sameForAll(results: List[(String, List[(String, (Int, Set[String]))])]) =
+    results.tail.foreach { case (name, through) => withClue(s"$name: ")(through.diff(results.head._2) shouldBe empty) }
+
+  /** The administrator credentials a gateway may use in basic mode. */
+  private def gateways(f: Fixture): IO[List[(String, Request[IO] => Request[IO])]] =
+    (
+      tokenFor(f, "scopes" -> List("admin").asJson),
+      f.run(post("/api/v1/auth/login", Json.obj("username" -> "admin".asJson, "password" -> AdminPassword.asJson)))
+        .map(_._2.hcursor.get[String]("token").toOption.get)
+    ).mapN((token, jwt) => List("API key" -> asAdmin, "admin password" -> as(jwt), "admin token" -> as(token)))
+
+  "A user a gateway acts for" should "get the same through an admin token as through the API key" in
+    withFixture(trusted = true, llm = Some(FakeLLM())) { f =>
+      for {
+        _ <- seedReaders(f)
+        gateways <- gateways(f)
+        results <- List("bob" -> "", "carol" -> "hr").traverse { case (user, groups) =>
+          gateways.traverse { case (name, gateway) =>
+            reseed(f) *> outcomes(f, r => withUserHeaders(user, groups)(gateway(r))).map(s"$user, $name" -> _)
+          }
+        }
+        left <- listed(f, asAdmin)
+      } yield {
+        val bob = results.head.head._2.toMap
+        def refusedWith(status: Int) = bob.collect { case (endpoint, (`status`, _)) => endpoint }.toSet
+        List("search", "query", "query stream", "chat", "chat stream", "list documents").foreach(e =>
+          withClue(s"$e: ")(bob(e)._2.intersect(seededIds.toSet) shouldBe Set("open")))
+        refusedWith(404) shouldBe Set("get document", "closed collection")
+        refusedWith(403) shouldBe Set("users", "sync status", "sync documents", "sync document", "sync check", "prune dry run",
+          "put closed collection", "put document", "delete document", "delete all", "prune")
+        results.last.head._2.toMap.apply("search")._2.intersect(seededIds.toSet) shouldBe Set("open", "for-hr")
+        results.foreach(sameForAll)
+        left shouldBe (seededIds.toSet, seededIds.size)
+      }
+    }
+
+  it should "get the same without permission mode" in
+    withFixture(trusted = true, permissions = false, llm = Some(FakeLLM())) { f =>
+      gateways(f).flatMap(_.traverse { case (name, gateway) =>
+        reseed(f, permissions = false) *> outcomes(f, r => withUserHeaders("bob")(gateway(r))).map(name -> _)
+      }).map { results =>
+        results.head._2.toMap.apply("prune")._1 shouldBe 403
+        sameForAll(results)
+      }
+    }
+
+  it should "stay an administrator with X-Admin, through either" in withFixture(trusted = true, llm = Some(FakeLLM())) { f =>
+    for {
+      _ <- seedReaders(f)
+      gateways <- gateways(f)
+      results <- gateways.traverse { case (name, gateway) =>
+        reseed(f) *> outcomes(f, r => withUserHeaders("bob")(gateway(r)).putHeaders(Header.Raw(ci"X-Admin", "true"))).map(name -> _)
+      }
+    } yield {
+      results.head._2.toMap.apply("search")._2.intersect(seededIds.toSet) shouldBe seededIds.toSet
+      results.head._2.toMap.apply("prune")._1 shouldBe 200
+      sameForAll(results)
+    }
+  }
+
+  it should "be limited by both their permissions and the collection list of an old admin token" in
+    withFixture(trusted = true) { f =>
+      def bobThrough(list: String): IO[Request[IO] => Request[IO]] =
+        storeToken(f.db, list, Set("admin"), Some(Set(list))).map { case (_, raw) => r => withUserHeaders("bob")(as(raw)(r)) }
+      def search(collection: String) = post("/api/v1/search", Json.obj("query" -> asked.asJson, "collection" -> collection.asJson))
+      for {
+        _ <- seedReaders(f)
+        _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "other".asJson)))).map(_ shouldBe Status.Created)
+        _ <- f.status(asAdmin(put("/api/v1/documents/elsewhere", solar("other")))).map(_ shouldBe Status.Created)
+        viaShared <- bobThrough("shared")
+        viaClosed <- bobThrough("closed")
+        shared <- listed(f, viaShared)
+        closed <- listed(f, viaClosed)
+        found <- f.run(viaShared(search("shared")))
+        refused <- List(
+          viaShared(search("other")), viaShared(put("/api/v1/documents/elsewhere", solar("other"))),
+          viaShared(req(Method.DELETE, "/api/v1/documents/for-alice")),
+          viaClosed(put("/api/v1/documents/new", solar("closed/child"))),
+          viaShared(get("/api/v1/sync/documents")), viaShared(post("/api/v1/sync", Json.obj("keepDocumentIds" -> List.empty[String].asJson)))
+        ).traverse(f.status)
+        hidden <- List("documents/elsewhere", "documents/for-alice", "collections/other", "collections/other/stats", "collections/other/config")
+          .traverse(p => f.status(viaShared(get(s"/api/v1/$p"))))
+        closedFinds <- f.run(viaClosed(search("closed/**")))
+        counts <- stats(f, viaShared)
+      } yield {
+        shared shouldBe (Set("open"), 1)
+        closed shouldBe (Set.empty, 0)
+        found._2.hcursor.downField("results").values.toList.flatten.flatMap(_.hcursor.get[String]("documentId").toOption) shouldBe List("open")
+        refused.toSet shouldBe Set(Status.Forbidden)
+        hidden.toSet shouldBe Set(Status.NotFound)
+        seededIds.foreach(id => closedFinds._2.noSpaces should not include s"\"$id\"")
+        counts shouldBe (1, 1, 1, Map("shared" -> (1, 1)))
+      }
+    }
+
+  it should "keep to that list without permission mode" in withFixture(trusted = true, permissions = false) { f =>
+    for {
+      _ <- reseed(f, permissions = false)
+      token <- storeToken(f.db, "old", Set("admin"), Some(Set("shared"))).map(_._2)
+      viaShared = (r: Request[IO]) => withUserHeaders("bob")(as(token)(r))
+      documents <- listed(f, viaShared)
+      refused <- List(
+        post("/api/v1/search", Json.obj("query" -> asked.asJson, "collection" -> "shared".asJson)),
+        req(Method.DELETE, "/api/v1/documents/under-closed"), get("/api/v1/sync/status")
+      ).traverse(r => f.status(viaShared(r)))
+      config <- f.status(viaShared(get("/api/v1/collections/closed/child/config")))
+    } yield {
+      documents shouldBe (Set("open", "for-alice", "for-hr"), 3)
+      refused.toSet shouldBe Set(Status.Forbidden)
+      config shouldBe Status.NotFound
+    }
+  }
 
   // ------------------------------------------------------------ identity headers
 

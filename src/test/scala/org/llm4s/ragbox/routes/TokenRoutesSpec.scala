@@ -182,6 +182,26 @@ class TokenRoutesSpec extends AnyFlatSpec with Matchers {
     body should include("Invalid scopes")
   }
 
+  it should "reject the admin scope together with a collection list" in {
+    val (routes, authService, userRegistry, tokenRegistry) = createRoutes()
+    val jwtToken = authService.generateToken(userRegistry.getByUsername("admin").unsafeRunSync().get)
+    def create(body: String) = routes.orNotFound.run(
+      Request[IO](Method.POST, uri"/api/v1/tokens")
+        .withEntity(body)
+        .withContentType(headers.`Content-Type`(MediaType.application.json))
+        .putHeaders(headers.Authorization(Credentials.Token(AuthScheme.Bearer, jwtToken)))
+    ).unsafeRunSync()
+
+    List("""["docs"]""", "[]").foreach { collections =>
+      val response = create(s"""{"name": "test", "scopes": ["admin", "query"], "collections": $collections}""")
+      response.status shouldBe Status.BadRequest
+      response.as[String].unsafeRunSync() should include("cannot be restricted to collections")
+    }
+    tokenRegistry.list().unsafeRunSync() shouldBe empty
+
+    create("""{"name": "test", "scopes": ["admin"], "collections": null}""").status shouldBe Status.Created
+  }
+
   it should "reject request without authorization" in {
     val (routes, _, _, _) = createRoutes()
 

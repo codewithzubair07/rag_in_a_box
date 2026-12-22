@@ -99,6 +99,18 @@ class ApiConsistencyStackSpec extends AnyFlatSpec with Matchers with PgVectorFix
     }
   }
 
+  it should "answer a page far past the end with an empty one" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (app, _) =>
+      List("/api/v1/config/runtime/history" -> "changes", "/api/v1/analytics/queries" -> "queries", "/api/v1/visibility/chunks" -> "chunks")
+        .traverse { case (path, items) =>
+          call(app, get(s"$path?page=${Int.MaxValue}&pageSize=100")).map { case (status, body) =>
+            (status, body.hcursor.downField(items).values.map(_.size))
+          }
+        }
+        .map(_ shouldBe List.fill(3)((Status.Ok, Some(0))))
+    }
+  }
+
   "Server errors" should "be a generic 500 ErrorResponse without the exception's text" in withContainers { pg =>
     val db = freshDatabase(pg)
     withApp(db) { (app, _) =>

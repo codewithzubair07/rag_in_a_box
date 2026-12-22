@@ -42,6 +42,9 @@ Any other authenticated client may connect and stays connected, but receives onl
 a client is an administrator is decided when it connects; a change of its rights applies from its
 next connection.
 
+With several servers, these messages reach only the clients connected to the server that runs the
+ingestion; the others receive nothing about it.
+
 ## Messages
 
 Every message is a JSON text frame:

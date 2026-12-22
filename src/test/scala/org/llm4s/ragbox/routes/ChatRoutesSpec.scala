@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.routes
 
 import cats.effect.{Deferred, IO, Resource}
+import cats.effect.unsafe.{IORuntime, Scheduler}
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import io.circe.Json
@@ -420,6 +421,29 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         Seq(("failed", Some("docs"), Some("ann"), Some("internal detail")))
       messages.take(4).map(_.queryLogId) shouldBe Seq(None, None, None, Some(logged.head.id))
       nextHistory shouldBe (Nil, 2)
+    }
+
+    it should "log a latency that a change of the server's clock does not skew" in withContainers { pg =>
+      @volatile var clockChange = 0L
+      val clock = new Scheduler {
+        def sleep(delay: FiniteDuration, task: Runnable): Runnable = global.scheduler.sleep(delay, task)
+        def nowMillis(): Long = global.scheduler.nowMillis() + clockChange
+        def monotonicNanos(): Long = global.scheduler.monotonicNanos()
+      }
+      val rag = new MockRAGService() {
+        override def chatAnswer(
+          question: String, history: Seq[ChatTurn],
+          permissions: Option[(org.llm4s.rag.permissions.UserAuthorization, String)], topK: Option[Int]
+        ): IO[QueryResponse] =
+          IO { clockChange = -1.hour.toMillis } *> super.chatAnswer(question, history, permissions, topK)
+      }
+      val runtime = IORuntime.builder().setScheduler(clock, () => ()).build()
+      val logged = try chat(freshDatabase(pg), rag = rag).use { c =>
+        c.newSession().flatMap(ask(c, _, "q")) *> c.logs.list(None, None, None).map(_._1)
+      }.timeout(60.seconds).unsafeRunSync()(using runtime)
+      finally runtime.shutdown()
+      logged.map(_.totalLatencyMs).foreach(_ should (be >= 0 and be < 60000))
+      logged should have size 1
     }
 
     it should "store no answer it could not log, but still store a failure" in withContainers { pg =>

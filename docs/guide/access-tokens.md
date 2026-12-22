@@ -76,7 +76,8 @@ has every scope.
 A token created with `collections` can only use those collections **and their
 sub-collections** (`confluence/ENG` also allows `confluence/ENG/api`):
 
-- writes to any other collection, and deletes of documents in one, answer `403`
+- writes to any other collection, and deletes of documents in one, answer `403`; it does not matter
+  whether the request's `collection` field or its metadata names the collection
 - document and sync listings only show documents in the allowed collections; other documents
   answer `404`
 - `GET /api/v1/stats` and `GET /api/v1/sync/status` count only the allowed collections
@@ -90,11 +91,19 @@ sub-collections** (`confluence/ENG` also allows `confluence/ENG/api`):
   collections (and, like any prune, only the documents of its `source`; `scope: all` needs an
   administrator)
 
+A token cannot have both the `admin` scope and `collections` (`400`): an administrator reaches every
+collection. Tokens created with both by an earlier version keep working, but the list does not limit
+them: only search, query and chat observe it. The server names them (name and id) in a warning at
+each start; replace them with a token that has one or the other, then revoke them. When such a token
+[acts for a user](permissions.md#trusted-proxy-headers), the request is limited by the
+collection list as well as by the user's permissions.
+
 ### Data visibility
 
 Collection permissions (`queryableBy`) and document readers (`readableBy`) apply to people. An access token is limited by its scopes
 and its `collections` restriction instead: within them it sees every document. Give query tokens
-a collection restriction if they must not see everything.
+a collection restriction if they must not see everything. When a gateway uses an `admin` token to
+[act for a user](permissions.md#trusted-proxy-headers), that user's permissions apply.
 
 ### Common Scope Combinations
 
@@ -378,6 +387,11 @@ One or more scopes in the request are invalid. Valid scopes:
 - `sync:write`
 - `query`
 - `admin`
+
+### "A token with the 'admin' scope cannot be restricted to collections" (400)
+
+Leave out either the `admin` scope or `collections`; see
+[Collection restrictions](#collection-restrictions).
 
 ### "Forbidden" (403)
 

@@ -560,3 +560,20 @@ After the same upgrade, check that:
 - API clients that set `similarityThreshold` expect chunks found by keyword search only to be
   dropped (they used to be kept).
 - custom `systemPrompt`s ask for `[n]` citations, if you want them.
+- clients that name a `collection` only in a document's `metadata`, in permission mode, expect the
+  document in that collection (it used to go to `default`); see
+  [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
+  `403` when their metadata uses the key `collection` for anything but a collection they can query:
+  rename the key, or name the right one in the `collection` field.
+- API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
+- the log has no warning about access tokens with both the admin scope and a collection list. They can
+  no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
+  keep their list when they act for a user, so requests outside it get `403` (without permission mode,
+  every search, query and chat does): a gateway that must reach every collection needs the `API_KEY`
+  or an admin token without a list.
+- with `AUTH_TRUSTED_PROXY_HEADERS=true`, a gateway that signs in with an access token with the
+  `admin` scope expects each user's own permissions (`queryableBy` and `readableBy`) to apply. They
+  used to be ignored, so users will now see fewer collections and documents, and get `403` from the
+  sync API, exactly as through the `API_KEY` (they can now also read the collection and
+  configuration endpoints open to any user). Gateways that use the `API_KEY` see no change. A
+  gateway that syncs documents must do so without `X-User-Id`.
