@@ -7,7 +7,7 @@ import org.llm4s.ragbox.auth.Principal
 import org.http4s.circe._
 import org.http4s.circe.CirceEntityCodec._
 import org.http4s.dsl.io._
-import org.llm4s.ragbox.ingestion.{IngestionAlreadyRunning, IngestionRequestRejected, IngestionService, DirectorySourceConfig, UrlSourceConfig, DatabaseSourceConfig, WebCrawlerSourceConfig, S3SourceConfig}
+import org.llm4s.ragbox.ingestion.{IngestionAlreadyRunning, IngestionRequestRejected, IngestionService, DirectorySourceConfig, UrlSourceConfig, DatabaseSourceConfig, WebCrawlerSourceConfig, S3SourceConfig, UrlPolicy}
 import org.llm4s.ragbox.model._
 
 /**
@@ -122,7 +122,7 @@ object IngestionRoutes {
         sourceType = "url",
         enabled = url.enabled,
         config = Map(
-          "urls" -> url.urls.mkString(",")
+          "urls" -> url.urls.map(UrlPolicy.maskLogin).mkString(",")
         )
       )
     case db: DatabaseSourceConfig =>
@@ -141,7 +141,7 @@ object IngestionRoutes {
         sourceType = "web",
         enabled = web.enabled,
         config = Map(
-          "seed-urls" -> web.seedUrls.mkString(","),
+          "seed-urls" -> web.seedUrls.map(UrlPolicy.maskLogin).mkString(","),
           "max-depth" -> web.maxDepth.toString,
           "max-pages" -> web.maxPages.toString
         )

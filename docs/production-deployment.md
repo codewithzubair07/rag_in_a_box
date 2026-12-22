@@ -56,7 +56,7 @@ At least the keys for the configured LLM and embedding providers are needed.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABASE_URL` | - | `postgresql://user:pass@host:port/db` (also `postgres://` or `jdbc:postgresql://`); overrides the settings below. Percent-encode special characters in the user or password; a missing port means 5432 |
+| `DATABASE_URL` | - | `postgresql://user:pass@host:port/db` (also `postgres://` or `jdbc:postgresql://`); overrides the settings below. Percent-encode special characters in the user or password (`?` as `%3F`); a missing port means 5432 |
 | `PG_HOST` | `localhost` | PostgreSQL hostname |
 | `PG_PORT` | `15432` | PostgreSQL port (the docker-compose host port; use `5432` inside a compose network) |
 | `PG_DATABASE` | `ragdb` | Database name |
@@ -572,6 +572,13 @@ After the same upgrade, check that:
 - API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
 - `RAG_TOP_K` (or `rag.search.top-k`) is between 1 and 100; the server no longer starts with another
   value, even where a `topK` saved in the runtime settings overrides it.
+- `DATABASE_URL` has no `@` after the `?`, except in the value of a PostgreSQL JDBC driver parameter:
+  the server no longer starts with one, as it means that the password contains an unencoded `?`.
+  Change the password if it had an unencoded special character: the startup log could show part of it.
+- no `url` or `web` source has a login in a URL (`https://user:password@host/`). Such URLs are refused,
+  as before, but the log and the source listing used to show the login: remove it and change the
+  password. Documents that an old version ingested from such a URL have the login in their id and
+  metadata: delete them (`DELETE /api/v1/documents`, with their `documentIds`).
 - no API client reads `rag.limitations` from `GET /api/v1/config` or `GET /api/v1/visibility/config`:
   it was always empty and is gone.
 - the log has no warning about access tokens with both the admin scope and a collection list. They can

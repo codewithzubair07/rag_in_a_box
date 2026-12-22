@@ -227,6 +227,13 @@ object UrlPolicy {
   /** The `endpoint` llm4s's `UrlPolicy.Standard` gives its own refusals. */
   private val Llm4sRefusal = "ssrf-protection"
 
+  /**
+   * `url` without its login (`user:password@` or `token@`), to log or display it. Up to the last `@`, as
+   * an unencoded password may contain any character: so also in `https://host:8080/@name`, which has none.
+   */
+  def maskLogin(url: String): String =
+    url.replaceFirst("(?is)^(\\s*https?:/++)?+[^/?#:@]*+(?:[:@].*)?@", "$1****@")
+
   private val Unresolved = "URL host could not be resolved"
 
   private def refusal(reason: String): NetworkError = NetworkError(reason, None, RefusedEndpoint)

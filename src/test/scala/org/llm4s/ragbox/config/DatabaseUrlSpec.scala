@@ -47,6 +47,9 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
       "jdbc:postgresql://db:5432/ragdb?sslmode=require&connectTimeout=10", Some("rag"), Some("secret"), "db", Some(5432), Some("ragdb")),
     ("postgresql://db/ragdb?",
       "jdbc:postgresql://db:5432/ragdb", None, None, "db", None, Some("ragdb")),
+    // An '@' in a driver parameter is not the end of a password
+    ("postgresql://db/ragdb?user=rag@tenant&password=p@ss",
+      "jdbc:postgresql://db:5432/ragdb?user=rag@tenant&password=p@ss", None, None, "db", None, Some("ragdb")),
     // Percent-encoded credentials are decoded; '+' is literal, not a space
     ("postgresql://us%40er:p%40ss%3Aw%2Frd%25@db/ragdb",
       "jdbc:postgresql://db:5432/ragdb", Some("us@er"), Some("p@ss:w/rd%"), "db", None, Some("ragdb")),
@@ -84,8 +87,8 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
     }
   }
 
-  it should "never include credentials in the JDBC URL" in {
-    forAll(validUrls) { (input, _, _, password, _, _, _) =>
+  it should "never include credentials from before the host in the JDBC URL" in {
+    forAll(validUrls.filter(!_._1.contains("password="))) { (input, _, _, password, _, _, _) =>
       val jdbc = DatabaseUrl.parse(input).toOption.get.jdbcUrl(DatabaseUrl.DefaultPort, "fallbackdb")
       jdbc should not include "@"
       password.filter(_.nonEmpty).foreach(p => jdbc should not include p)
@@ -100,9 +103,9 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
     ("input", "expectedErrorFragment"),
     ("", "must look like"),
     ("db.example.com:5432/ragdb", "must look like"),
-    ("mysql://rag:secret@db/ragdb", "unsupported scheme 'mysql'"),
-    ("jdbc:mysql://db/ragdb", "unsupported scheme 'mysql'"),
-    ("http://db/ragdb", "unsupported scheme 'http'"),
+    ("mysql://rag:secret@db/ragdb", "unsupported scheme"),
+    ("jdbc:mysql://db/ragdb", "unsupported scheme"),
+    ("http://db/ragdb", "unsupported scheme"),
     ("postgresql://", "missing a host"),
     ("postgresql:///ragdb", "missing a host"),
     ("postgresql://rag:secret@/ragdb", "missing a host"),
@@ -118,7 +121,8 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
     ("postgresql://[::1]x/ragdb", "unexpected characters"),
     ("postgresql://db/rag/db", "invalid database path"),
     ("postgresql://rag:bad%zzpass@db/ragdb", "invalid percent-encoding in the password"),
-    ("postgresql://bad%zz:secret@db/ragdb", "invalid percent-encoding in the user name")
+    ("postgresql://bad%zz:secret@db/ragdb", "invalid percent-encoding in the user name"),
+    ("postgresql://db/ragdb?user=rag&password=bad%zz", "invalid percent-encoding in the query parameters")
   )
 
   it should "reject invalid URLs with a helpful error" in {
@@ -127,6 +131,7 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
         val result = DatabaseUrl.parse(input)
         result shouldBe a[Left[?, ?]]
         result.left.toOption.get should include(fragment)
+        result.left.toOption.get should include("must be percent-encoded")
       }
     }
   }
@@ -134,6 +139,29 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
   it should "not leak the password in error messages" in {
     val result = DatabaseUrl.parse("postgresql://rag:supersecret@db:notaport/ragdb")
     result.left.toOption.get should not include "supersecret"
+  }
+
+  it should "not leak any part of an unencoded password, in an error or as another part of the URL" in {
+    for {
+      scheme <- Seq("postgres://", "postgresql://", "jdbc:postgresql://", "")
+      special <- Seq("?", "/", "#", "@", ":", "[", "]", "%", "&", " ", "://", "@[::1]", "@h/a/", "/3?", "@x?", "?a=b&")
+      password <- Seq(s"qx${special}77", s"77${special}qx", s"77${special}qx?77")
+      hostAndDb <- Seq("db:5432/kb", "db", "db/kb?sslmode=require")
+    } withClue(s"$scheme rag:$password@$hostAndDb: ") {
+      val cfg = baseConfig.copy(url = Some(s"${scheme}rag:$password@$hostAndDb"))
+      val shown = cfg.urlError match {
+        case Some(error) =>
+          error should include("must be percent-encoded")
+          val thrown = the[IllegalArgumentException] thrownBy cfg.connectionString
+          thrown.getCause shouldBe null
+          Seq(error, thrown.getMessage)
+        case None => Seq(cfg.connectionString, cfg.effectiveHost, cfg.effectivePort.toString, cfg.effectiveDatabase, cfg.effectiveUser)
+      }
+      shown.foreach { text =>
+        text should not include "qx"
+        text should not include "77"
+      }
+    }
   }
 
   it should "not leak the password via toString" in {

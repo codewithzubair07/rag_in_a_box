@@ -94,14 +94,19 @@ Format: `postgresql://[user[:password]@]host[:port][/database][?params]`
 - `postgres://` and `jdbc:postgresql://` are also accepted.
 - Credentials are taken from the URL and passed to the driver separately, so
   they never appear in the JDBC URL. Percent-encode special characters in the
-  user name or password (for example `@` is `%40`, `/` is `%2F`, `:` is `%3A`).
+  user name or password (for example `@` is `%40`, `/` is `%2F`, `:` is `%3A`,
+  `?` is `%3F`).
 - A missing port defaults to `5432` (not `PG_PORT`). A missing user, password
   or database falls back to `PG_USER`, `PG_PASSWORD` and `PG_DATABASE`.
 - Query parameters are passed through to the PostgreSQL JDBC driver, e.g.
   `?sslmode=require`.
 - Multiple hosts are not supported. Wrap IPv6 addresses in brackets:
   `postgresql://user:pass@[::1]:5432/ragdb`.
-- An invalid `DATABASE_URL` fails startup with a configuration error.
+- An invalid `DATABASE_URL` fails startup with a configuration error. The error does
+  not quote the URL, as any part of it could belong to an unencoded password.
+- After the `?`, an `@` is accepted only in the value of a driver parameter
+  (`?user=me@server`). Anywhere else it means that the password contains an
+  unencoded `?`, and the URL is refused.
 
 Every database consumer (document registry, vector store, permission search
 index, auth, analytics) uses the same effective connection settings.
@@ -682,7 +687,9 @@ roots is refused. While walking the directory, llm4s's `DirectoryLoader` follows
 its target stays inside the requested directory, and reads only regular files. `patterns` must be
 file extensions such as `*.md`; patterns containing `/`, `\` or `..` are refused.
 
-**URLs.** Only `http` and `https` are accepted, without embedded credentials. The host is
+**URLs.** Only `http` and `https` are accepted, without embedded credentials: a URL such as
+`https://user:password@host/` is refused, because the loaders do not send the login. Where a refused
+or configured URL is logged or listed, its login is shown as `****`. The host is
 resolved and every address must be public: loopback, private (RFC 1918, IPv6 ULA `fc00::/7`),
 link-local (including the cloud metadata endpoints `169.254.169.254` and `fd00:ec2::254`),
 unspecified, multicast, CGNAT `100.64.0.0/10`, reserved ranges and IPv6 forms embedding such an
