@@ -101,17 +101,17 @@ lazy val root = (project in file("."))
     // named here asks for at least that version itself.
     dependencyOverrides ++= Seq(
       // llm4s-rag
-      "org.postgresql" % "postgresql" % "42.7.12",
-      "org.jsoup" % "jsoup" % "1.23.2",
+      "org.postgresql" % "postgresql" % "42.7.15",
+      "org.jsoup" % "jsoup" % "1.24.1",
       // llm4s-rag, through Apache POI
-      "org.apache.logging.log4j" % "log4j-api" % "2.25.5",
+      "org.apache.logging.log4j" % "log4j-api" % "2.26.1",
       // llm4s-rag, through the AWS SDK (apache5-client)
-      "org.apache.httpcomponents.client5" % "httpclient5" % "5.6.4",
-      "org.apache.httpcomponents.core5" % "httpcore5" % "5.4.3",
-      "org.apache.httpcomponents.core5" % "httpcore5-h2" % "5.4.3",
+      "org.apache.httpcomponents.client5" % "httpclient5" % "5.7",
+      "org.apache.httpcomponents.core5" % "httpcore5" % "5.5.1",
+      "org.apache.httpcomponents.core5" % "httpcore5-h2" % "5.5.1",
       // logstash-logback-encoder
-      "tools.jackson.core" % "jackson-core" % "3.1.7",
-      "tools.jackson.core" % "jackson-databind" % "3.1.7"
+      "tools.jackson.core" % "jackson-core" % "3.3.1",
+      "tools.jackson.core" % "jackson-databind" % "3.3.1"
     ) ++ Seq( // llm4s-rag, through the AWS SDK (netty-nio-client)
       "buffer", "codec", "codec-http", "codec-http2", "common", "handler", "resolver", "transport",
       "transport-classes-epoll", "transport-native-unix-common"
