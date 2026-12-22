@@ -6,7 +6,8 @@
  * The backend is pointed at it with LLM_BASE_URL / EMBEDDING_BASE_URL (see
  * playwright.config.ts). It implements:
  *
- *   POST /v1/embeddings        hashed bag-of-words vectors: texts sharing words are similar
+ *   POST /v1/embeddings        hashed bag-of-words vectors: texts sharing words are similar;
+ *                              a text containing UNEMBEDDABLE fails, as in an outage
  *   POST /v1/chat/completions  a fixed answer (STUB_ANSWER), plain or streamed (SSE)
  *   GET  /v1/models            a minimal model list
  *   GET  /health               liveness for Playwright's webServer check
@@ -18,6 +19,7 @@
 import { createServer } from 'node:http'
 
 const STUB_ANSWER = 'E2E stub answer: RAG in a Box found the answer in your documents.'
+const UNEMBEDDABLE = 'embedding-outage'
 const DEFAULT_DIMENSIONS = 1536
 const port = Number(process.env.STUB_LLM_PORT ?? 18081)
 const verbose = process.env.STUB_LLM_VERBOSE === 'true'
@@ -74,6 +76,9 @@ function send(res, status, body) {
 
 function embeddings(body, res) {
   const inputs = Array.isArray(body.input) ? body.input : [body.input ?? '']
+  if (inputs.some((input) => String(input).includes(UNEMBEDDABLE))) {
+    return send(res, 503, { error: { message: 'stub-llm: embeddings are unavailable' } })
+  }
   const dimensions = Number(body.dimensions) || DEFAULT_DIMENSIONS
   const base64 = body.encoding_format === 'base64'
   send(res, 200, {

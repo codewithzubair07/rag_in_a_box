@@ -40,6 +40,14 @@ test.describe('Chat', () => {
     await expect(page.getByText('No conversations yet')).toHaveCount(0)
   })
 
+  test('says when an answer uses keyword matches only', async ({ page }) => {
+    await page.goto('chat')
+    const input = page.getByPlaceholder('Type your question...')
+    await input.fill('What to do in an embedding-outage?') // the stub fails to embed this
+    await input.press('Enter')
+    await expect(page.getByText('this answer uses keyword matches only')).toBeVisible({ timeout: 20_000 })
+  })
+
   test('streams /query/stream as raw server-sent events', async ({ request }) => {
     await createDocument(request)
     const response = await request.post('/api/v1/query/stream', { data: { question: 'What does the fox do?' } })

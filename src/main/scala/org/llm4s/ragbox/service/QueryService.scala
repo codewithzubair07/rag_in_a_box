@@ -29,16 +29,23 @@ final class QueryService(pipelines: RagPipelines) {
 
   /** Search for relevant chunks (no LLM answer generation). */
   def search(query: String, topK: Option[Int]): IO[SearchResponse] =
-    pipelines.withCurrent { r =>
-      blockingResult(r.query(query, Some(resolveTopK(topK)))).map(toSearchResponse(r.config))
-    }
+    pipelines.withCurrent(r => searchOn(r, r.query(query, Some(resolveTopK(topK)))))
 
   /** [[search]], filtered to what `auth` may read in the collections `collectionPattern` matches. */
   def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
     parsePattern(collectionPattern).flatMap { pattern =>
-      pipelines.withCurrent { r =>
-        blockingResult(r.queryWithPermissions(auth, pattern, query, Some(resolveTopK(topK)))).map(toSearchResponse(r.config))
-      }
+      pipelines.withCurrent(r => searchOn(r, r.queryWithPermissions(auth, pattern, query, Some(resolveTopK(topK)))))
+    }
+
+  /** Run `call`, a search on `r`, collecting what llm4s traced. */
+  private def searchOn(r: RAG, call: => Result[Seq[RAGSearchResult]]): IO[SearchResponse] =
+    blockingResult {
+      val (result, collected) = pipelines.metricsTracing.collect(call)
+      result.map(found => SearchResponse(
+        results = found.map(toContextItem(r.config, _)),
+        count = found.size,
+        keywordOnly = collected.embeddingFailed
+      ))
     }
 
   /**
@@ -155,9 +162,6 @@ final class QueryService(pipelines: RagPipelines) {
   /** topK for a call: the caller's, or the runtime setting. */
   private def resolveTopK(topK: Option[Int]): Int = topK.getOrElse(pipelines.current.topK)
 
-  private def toSearchResponse(config: RAGConfig)(results: Seq[RAGSearchResult]): SearchResponse =
-    SearchResponse(results = results.map(toContextItem(config, _)), count = results.size)
-
   private def toQueryResponse(config: RAGConfig, result: RAGAnswerResult, collected: QueryMetricsTracing.Collected, nanos: Long): QueryResponse =
     QueryResponse(
       answer = result.answer,
@@ -170,7 +174,8 @@ final class QueryService(pipelines: RagPipelines) {
       metrics = Some(queryMetrics(
         collected, nanos, result.metrics.fold(result.contexts.size)(_.candidatesRetrieved), result.contexts.size
       )),
-      citations = result.citations
+      citations = result.citations,
+      keywordOnly = collected.embeddingFailed
     )
 
   /**

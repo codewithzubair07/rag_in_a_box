@@ -86,6 +86,9 @@ class QueryResult:
     """The query-log id: pass it to :meth:`RagBoxClient.feedback` to rate the answer."""
     citations: List[int] = field(default_factory=list)
     """The contexts the answer cites as ``[n]``, numbered from 1 (``1`` is ``contexts[0]``)."""
+    keyword_only: bool = False
+    """True when only keyword matching was used, because the question could not be embedded (the
+    embedding provider is down): relevant contexts may be missing."""
 
 
 @dataclass
@@ -93,6 +96,8 @@ class SearchResult:
     """Result from a search (no LLM)."""
     results: List[ContextItem]
     count: int
+    keyword_only: bool = False
+    """As on :class:`QueryResult`."""
 
 
 @dataclass
@@ -175,6 +180,8 @@ class ChatReply:
     assistant_message: ChatMessage
     error: Optional[str] = None
     """Set when the server could not answer; ``assistant_message`` then holds the error reply."""
+    keyword_only: bool = False
+    """As on :class:`QueryResult`."""
 
 
 @dataclass
@@ -702,6 +709,7 @@ class RagBoxClient:
             total_tokens=usage.get("totalTokens") if usage else None,
             query_id=result.get("queryId"),
             citations=result.get("citations", []),
+            keyword_only=result.get("keywordOnly", False),
         )
 
     @staticmethod
@@ -820,7 +828,11 @@ class RagBoxClient:
         result = response.json()
 
         contexts = [_context(ctx) for ctx in result.get("results", [])]
-        return SearchResult(results=contexts, count=result.get("count", len(contexts)))
+        return SearchResult(
+            results=contexts,
+            count=result.get("count", len(contexts)),
+            keyword_only=result.get("keywordOnly", False),
+        )
 
     # ============================================================
     # Chat Operations
@@ -927,6 +939,7 @@ class RagBoxClient:
             user_message=_chat_message(body["userMessage"]),
             assistant_message=_chat_message(body["assistantMessage"]),
             error=body.get("error"),
+            keyword_only=body.get("keywordOnly", False),
         )
 
     def send_message_stream(self, session_id: str, content: str) -> EventStream:

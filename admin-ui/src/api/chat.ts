@@ -69,11 +69,13 @@ export async function deleteSession(id: string): Promise<ChatOperationResponse> 
 export async function sendMessage(sessionId: string, request: SendChatMessageRequest): Promise<{
   userMessage: ChatMessageRecord
   assistantMessage: ChatMessageRecord
+  keywordOnly?: boolean
   error?: string
 }> {
   const response = await client.post<{
     userMessage: ChatMessageRecord
     assistantMessage: ChatMessageRecord
+    keywordOnly?: boolean
     error?: string
   }>(`/chat/sessions/${sessionId}/messages`, request)
   return response.data
@@ -197,7 +199,7 @@ function processSSEMessage(message: string, callbacks: ChatStreamingCallbacks): 
       }
       case 'answer': {
         const event = parsed as QueryAnswerEvent
-        callbacks.onAnswer?.(event.answer)
+        callbacks.onAnswer?.(event.answer, event.keywordOnly)
         break
       }
       case 'usage': {

@@ -263,6 +263,8 @@ final case class QueryRequest(
  *
  * @param contexts  the chunks the answer was generated from, in the order the LLM was given them
  * @param citations the contexts the answer cites as `[n]`, numbered from 1, each once
+ * @param keywordOnly whether the contexts come from keyword matching alone because the question could
+ *                    not be embedded; false when the `keyword_only` strategy was asked for
  */
 final case class QueryResponse(
   answer: String,
@@ -270,7 +272,8 @@ final case class QueryResponse(
   usage: Option[UsageInfo] = None,
   metrics: Option[QueryMetrics] = None,
   queryId: Option[String] = None,
-  citations: Seq[Int] = Seq.empty
+  citations: Seq[Int] = Seq.empty,
+  keywordOnly: Boolean = false
 ) derives Codec.AsObject
 
 /**
@@ -331,10 +334,13 @@ final case class SearchRequest(
 
 /**
  * Response from search (no LLM).
+ *
+ * @param keywordOnly as in [[QueryResponse]]
  */
 final case class SearchResponse(
   results: Seq[ContextItem],
-  count: Int
+  count: Int,
+  keywordOnly: Boolean = false
 ) derives Codec.AsObject
 
 // ============================================================
@@ -747,11 +753,13 @@ final case class QueryChunkEvent(
 /**
  * Event containing the complete answer, after its `chunk` events.
  *
- * @param citations the contexts the answer cites, as in [[QueryResponse]]
+ * @param citations   the contexts the answer cites, as in [[QueryResponse]]
+ * @param keywordOnly as in [[QueryResponse]]
  */
 final case class QueryAnswerEvent(
   answer: String,
   citations: Seq[Int],
+  keywordOnly: Boolean,
   timestamp: Instant = Instant.now()
 ) extends QueryStreamEvent derives Codec.AsObject {
   val eventType: String = "answer"

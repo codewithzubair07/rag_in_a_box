@@ -153,12 +153,16 @@ POST /api/v1/chat/sessions/{id}/messages
 ```json
 {
   "userMessage": { ...message... },
-  "assistantMessage": { ...message... }
+  "assistantMessage": { ...message... },
+  "keywordOnly": false
 }
 ```
 
+`keywordOnly` is `true` when the answer rests on [keyword matching alone](/api/query#keyword-only),
+because the message could not be embedded. It is not stored with the message.
+
 If answering fails, the response is still `200`: `assistantMessage` holds an error reply and a
-top-level `"error"` string explains why.
+top-level `"error"` string, in place of `keywordOnly`, explains why.
 
 ---
 

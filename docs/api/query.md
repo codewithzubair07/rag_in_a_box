@@ -105,6 +105,7 @@ curl -X POST http://localhost:8080/api/v1/query \
     }
   ],
   "citations": [1],
+  "keywordOnly": false,
   "usage": {
     "promptTokens": 450,
     "completionTokens": 120,
@@ -137,6 +138,21 @@ that does not, the list is usually empty.
 When nothing relevant is found, `contexts` is empty and `answer` is llm4s's fixed text ("I could
 not find anything relevant to the question in the indexed documents."). The LLM is not called, so
 `usage` and `metrics.llmLatencyMs` are `null`.
+
+### When the Embedding Provider Is Down {#keyword-only}
+
+Search combines vector and keyword matching, and needs the embedding provider for the vector half. In
+permission mode, when the question cannot be embedded, the `rrf` and `weighted` strategies answer from
+keyword matches alone. `keywordOnly` is then `true`: relevant chunks that do not contain the question's
+words are missing, and an answer that nothing was found may be wrong. Show a notice, or ask again
+later. A `similarityThreshold` then drops every chunk.
+
+`keywordOnly` is `false` otherwise, also with the `keyword_only` strategy, which you chose and which
+does not use the provider. `vector_only` has no keyword matches to fall back to and answers `500`.
+Without permission mode, every search and query answers `500` while the question cannot be embedded.
+
+`/query`, `/search` and chat replies have the field; a stream has it in its `answer` event. It is not
+stored: chat history and the query log do not show it.
 
 ### Scores {#scores}
 
@@ -172,7 +188,7 @@ events, each `data` a JSON object:
 | `start` | `{"queryId", "timestamp"}` |
 | `context` | `{"context": <context item>, "index", "timestamp"}`, one per chunk the answer is generated from, before the LLM is called |
 | `chunk` | `{"chunk", "timestamp"}`, the next piece of the answer's text, as the LLM generates it |
-| `answer` | `{"answer", "citations", "timestamp"}`, the whole answer, after its chunks, and the contexts it cites (from 1, so `1` is the context with `index` 0) |
+| `answer` | `{"answer", "citations", "keywordOnly", "timestamp"}`, the whole answer, after its chunks, the contexts it cites (from 1, so `1` is the context with `index` 0) and whether only [keyword matching](#keyword-only) was used |
 | `usage` | `{"usage": {"promptTokens", "completionTokens", "totalTokens"}, "timestamp"}`, when known |
 | `complete` | `{"queryId", "totalContexts", "timestamp"}`; `queryId` (as in `start`) is the query-log id for `POST /feedback` |
 | `error` | `{"error": "query_failed", "message", "timestamp"}`, the last event of a query that failed, at any point after `start` |
@@ -191,7 +207,7 @@ event: chunk
 data: {"chunk":" AUTH_MODE environment variable...","timestamp":"..."}
 
 event: answer
-data: {"answer":"Set the AUTH_MODE environment variable...","citations":[],"timestamp":"..."}
+data: {"answer":"Set the AUTH_MODE environment variable...","citations":[],"keywordOnly":false,"timestamp":"..."}
 
 event: complete
 data: {"queryId":"5b0c...","totalContexts":1,"timestamp":"..."}
@@ -241,9 +257,13 @@ curl -X POST http://localhost:8080/api/v1/search \
       "chunkIndex": 0
     }
   ],
-  "count": 1
+  "count": 1,
+  "keywordOnly": false
 }
 ```
+
+`keywordOnly` is `true` when only [keyword matching](#keyword-only) was used, because the query could
+not be embedded.
 
 Searches are not recorded in the query log.
 

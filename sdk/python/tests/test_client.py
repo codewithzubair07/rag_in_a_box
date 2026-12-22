@@ -177,6 +177,7 @@ def test_query_parses_contexts_and_usage(client):
             "contexts": [{"content": "c", "score": 0.9, "metadata": {}, "documentId": "d1", "chunkIndex": 0}],
             "usage": {"promptTokens": 10, "completionTokens": 5, "totalTokens": 15},
             "citations": [1],
+            "keywordOnly": True,
         },
         match=[matchers.json_params_matcher({"question": "q?", "topK": 3})],
     )
@@ -185,6 +186,7 @@ def test_query_parses_contexts_and_usage(client):
     assert result.contexts[0].document_id == "d1"
     assert result.total_tokens == 15
     assert result.citations == [1]
+    assert result.keyword_only is True
 
 
 @responses.activate
@@ -196,7 +198,9 @@ def test_query_sends_include_metadata_and_similarity_threshold(client):
             "question": "q?", "includeMetadata": False, "overrides": {"similarityThreshold": 0.6}
         })],
     )
-    assert client.query("q?", include_metadata=False, similarity_threshold=0.6).answer == "a"
+    result = client.query("q?", include_metadata=False, similarity_threshold=0.6)
+    assert result.answer == "a"
+    assert result.keyword_only is False  # a server from before the field
 
 
 @responses.activate
@@ -214,10 +218,11 @@ def test_query_sends_temperature(client):
 @responses.activate
 def test_search_parses_results(client):
     responses.post(f"{BASE}/api/v1/search",
-                   json={"results": [{"content": "c", "score": 0.5, "metadata": {"a": "b"}}], "count": 1})
+                   json={"results": [{"content": "c", "score": 0.5, "metadata": {"a": "b"}}], "count": 1, "keywordOnly": True})
     result = client.search("q")
     assert result.count == 1
     assert result.results[0].metadata == {"a": "b"}
+    assert result.keyword_only is True
 
 
 # ---------------------------------------------------------------- sync
@@ -475,13 +480,15 @@ def test_send_message(client):
     responses.post(
         f"{BASE}/api/v1/chat/sessions/s1/messages",
         json={"userMessage": _message("m1", "user", "hi"),
-              "assistantMessage": _message("m2", "assistant", "hello", queryLogId="q1")},
+              "assistantMessage": _message("m2", "assistant", "hello", queryLogId="q1"),
+              "keywordOnly": True},
         match=[matchers.json_params_matcher({"content": "hi"})],
     )
     reply = client.send_message("s1", "hi")
     assert reply.user_message.content == "hi"
     assert reply.assistant_message.content == "hello"
     assert reply.assistant_message.query_id == "q1"
+    assert reply.keyword_only is True
     assert reply.error is None
 
 

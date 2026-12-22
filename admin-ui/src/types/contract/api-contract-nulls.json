@@ -753,6 +753,7 @@
         "score" : 0.92
       }
     ],
+    "keywordOnly" : true,
     "metrics" : null,
     "queryId" : null,
     "usage" : null

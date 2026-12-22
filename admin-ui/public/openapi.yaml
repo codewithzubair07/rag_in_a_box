@@ -934,8 +934,9 @@ paths:
         events, in order, each with a JSON object as its `data`: `start`; `context`, one per
         chunk the answer is generated from, before the LLM is called; `chunk`, the next piece of
         the answer's text (`{"chunk"}`), one per piece the provider sends; `answer`, the whole
-        answer; `usage`, when the provider reported it; and `complete`. A failure at any point
-        after `start` is an `error` event, the last one.
+        answer (`{"answer", "citations", "keywordOnly"}`, as in `QueryResponse`); `usage`, when the
+        provider reported it; and `complete`. A failure at any point after `start` is an `error`
+        event, the last one.
         The `queryId` of `start` and `complete` is the query-log id `POST /feedback` takes.
       requestBody:
         required: true
@@ -1158,6 +1159,8 @@ paths:
                     $ref: '#/components/schemas/ChatMessage'
                   assistantMessage:
                     $ref: '#/components/schemas/ChatMessage'
+                  keywordOnly:
+                    $ref: '#/components/schemas/KeywordOnly'
                   error:
                     type: string
         '401':
@@ -3482,6 +3485,8 @@ components:
           description: The contexts the answer cites as `[n]`, numbered from 1 (`1` is `contexts[0]`)
           items:
             type: integer
+        keywordOnly:
+          $ref: '#/components/schemas/KeywordOnly'
         usage:
           $ref: '#/components/schemas/UsageInfo'
         queryId:
@@ -3529,6 +3534,13 @@ components:
             $ref: '#/components/schemas/ContextItem'
         count:
           type: integer
+        keywordOnly:
+          $ref: '#/components/schemas/KeywordOnly'
+    KeywordOnly:
+      type: boolean
+      description: |
+        True when only keyword matching was used, because the question could not be embedded (the
+        embedding provider is down). False when the `keyword_only` strategy was chosen.
 
     # ---------------- Chat ----------------
     ChatSession:

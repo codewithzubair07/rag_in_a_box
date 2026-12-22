@@ -805,6 +805,7 @@
         "score" : 0.92
       }
     ],
+    "keywordOnly" : true,
     "metrics" : {
       "chunksRetrieved" : 5,
       "chunksUsed" : 5,

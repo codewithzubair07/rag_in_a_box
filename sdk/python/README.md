@@ -282,7 +282,14 @@ class QueryResult:
     prompt_tokens: Optional[int]
     completion_tokens: Optional[int]
     total_tokens: Optional[int]
+    query_id: Optional[str]
+    citations: List[int]
+    keyword_only: bool
 ```
+
+`keyword_only` is `True` when the server could not embed the question (its embedding provider is down)
+and used keyword matching alone, so relevant contexts may be missing. `SearchResult` and `ChatReply`
+have it too; in a stream it is `event.data["keywordOnly"]` of the `answer` event.
 
 ### SearchResult
 
@@ -291,6 +298,7 @@ class QueryResult:
 class SearchResult:
     results: List[ContextItem]
     count: int
+    keyword_only: bool
 ```
 
 ## Example: Custom Ingester

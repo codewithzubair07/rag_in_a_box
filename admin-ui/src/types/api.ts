@@ -565,6 +565,8 @@ export interface QueryResponse {
   contexts: ContextItem[]
   /** The contexts the answer cites as `[n]`, numbered from 1 */
   citations: number[]
+  /** Only keyword matching was used, because the question could not be embedded */
+  keywordOnly: boolean
   usage?: UsageInfo | null
   metrics?: QueryMetrics | null
   /** The query-log id, for POST /feedback (only its asker, or an admin, may rate it) */
@@ -608,6 +610,8 @@ export interface ChatMessage {
   rating?: number
   queryLogId?: string
   isStreaming?: boolean
+  /** As in QueryResponse; known for a new answer only, as it is not stored */
+  keywordOnly?: boolean
 }
 
 // SSE Streaming types
@@ -638,6 +642,7 @@ export interface QueryAnswerEvent extends QueryStreamEvent {
   event: 'answer'
   answer: string
   citations: number[]
+  keywordOnly: boolean
 }
 
 export interface QueryUsageEvent extends QueryStreamEvent {
@@ -1026,7 +1031,7 @@ export interface ChatStreamingCallbacks {
   /** The next piece of the answer, as the LLM generates it. */
   onChunk?: (chunk: string) => void
   /** The whole answer, after its chunks. */
-  onAnswer?: (answer: string) => void
+  onAnswer?: (answer: string, keywordOnly: boolean) => void
   onUsage?: (usage: UsageInfo) => void
   onComplete?: (queryId: string, totalContexts: number) => void
   onError?: (error: string, message: string) => void

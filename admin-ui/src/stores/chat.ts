@@ -268,10 +268,11 @@ export const useChatStore = defineStore('chat', () => {
             }
           },
           // ...and then whole, which replaces the pieces
-          onAnswer: (answer: string) => {
+          onAnswer: (answer: string, keywordOnly: boolean) => {
             const msg = getMessage()
             if (msg) {
               msg.content = answer
+              msg.keywordOnly = keywordOnly
             }
           },
           onUsage: (usage: UsageInfo) => {
@@ -348,7 +349,7 @@ export const useChatStore = defineStore('chat', () => {
 
       // Add messages from response
       messages.value.push(recordToMessage(response.userMessage))
-      messages.value.push(recordToMessage(response.assistantMessage))
+      messages.value.push({ ...recordToMessage(response.assistantMessage), keywordOnly: response.keywordOnly })
 
       if (response.error) {
         error.value = response.error

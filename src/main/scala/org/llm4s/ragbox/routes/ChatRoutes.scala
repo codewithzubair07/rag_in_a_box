@@ -145,7 +145,8 @@ object ChatRoutes {
               exchange.storeAnswer(queryResponse, totalLatencyMs, None).flatMap(reply =>
                 Ok(Json.obj(
                   "userMessage" -> exchange.userMessage.asJson,
-                  "assistantMessage" -> reply.asJson
+                  "assistantMessage" -> reply.asJson,
+                  "keywordOnly" -> Json.fromBoolean(queryResponse.keywordOnly)
                 )))
             case Left(e) =>
               exchange.storeFailure(e, totalLatencyMs, None).flatMap { case (errorMessage, reply) =>
