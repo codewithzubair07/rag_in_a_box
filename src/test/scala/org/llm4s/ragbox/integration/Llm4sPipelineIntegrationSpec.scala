@@ -308,6 +308,12 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
       info.rag.limitations shouldBe empty
     }
   }
+  "The detailed config" should "list as hot and warm the settings that can change at runtime" in withContainers { pg =>
+    val configurable = run(plainService(freshDatabase(pg)).use(_.getDetailedConfig)).runtimeConfigurable
+    configurable.hotSettings shouldBe Seq("topK", "fusionStrategy", "rrfK", "systemPrompt", "llmTemperature")
+    configurable.warmSettings shouldBe Seq("chunkingStrategy", "chunkSize", "chunkOverlap")
+  }
+
 
   "The provider list" should "come from the llm4s provider registry" in withContainers { pg =>
     val db = freshDatabase(pg)

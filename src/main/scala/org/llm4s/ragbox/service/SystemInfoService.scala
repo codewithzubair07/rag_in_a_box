@@ -2,7 +2,7 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.syntax.all._
-import org.llm4s.ragbox.config.AppConfig
+import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentRegistry
 
@@ -79,8 +79,8 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         connected = connected
       ),
       runtimeConfigurable = RuntimeConfigurableInfo(
-        hotSettings = Seq("topK", "fusionStrategy", "rrfK", "systemPrompt", "llmModel", "llmTemperature"),
-        warmSettings = Seq("chunkingStrategy", "chunkSize", "chunkOverlap"),
+        hotSettings = RuntimeConfigManager.HotSettings,
+        warmSettings = RuntimeConfigManager.WarmSettings,
         coldSettings = Seq("embeddingProvider", "embeddingModel", "databaseHost", "databasePort")
       )
     )
