@@ -194,6 +194,60 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     }
   }
 
+  it should "refuse URLs with a login, and keep it out of the source listing, results, status, events and log" in {
+    import scala.jdk.CollectionConverters._
+    // Every login contains "qx7" or "7xq", which no suite running in parallel logs; the policy refuses each URL before it looks up the host
+    val urls = Seq(
+      "https://me:qx77xq@docs.example.com/a",
+      "https://qx77xq@docs.example.com/a",
+      "https://me:qx7/7xq@docs.example.com/a",
+      "https://me:qx7?7xq@docs.example.com/a",
+      "https://me:qx7 7xq@docs.example.com/a",
+      "https://me:qx7@7xq@docs.example.com/a",
+      // Too long to accept, and cut off before the @ when quoted
+      s"https://me:${"qx77xq" * 400}@docs.example.com/a"
+    )
+    val masked = "https://****@docs.example.com/a"
+    val config = IngestionConfig(
+      enabled = true,
+      sources = Seq(
+        UrlSourceConfig(name = "pages", urls = urls),
+        WebCrawlerSourceConfig(name = "site", seedUrls = urls)
+      )
+    )
+    val events = new java.util.concurrent.ConcurrentLinkedQueue[IngestionEvent]()
+    val service = IngestionService(new MockRAGService(), config, e => IO(events.add(e)).void)
+    val routes = IngestionRoutes.routes(service).asAdmin.orNotFound
+    def body(request: Request[IO]): String = routes.run(request).flatMap(_.as[String]).unsafeRunSync()
+    def uri(path: String): Uri = Uri.unsafeFromString(s"/api/v1/ingest/$path")
+
+    val log = new ListAppender[ILoggingEvent]()
+    val rootLogger = LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME).asInstanceOf[LogbackLogger]
+    log.start()
+    rootLogger.addAppender(log)
+    val (run, sources, others, oneShot) =
+      try (
+        body(Request[IO](Method.POST, uri("run"))),
+        body(Request[IO](Method.GET, uri("sources"))),
+        Seq(body(Request[IO](Method.POST, uri("run/site"))), body(Request[IO](Method.GET, uri("status")))),
+        urls.map(url => body(Request[IO](Method.POST, uri("url")).withEntity(s"""{"urls": ["$url"]}""")))
+      )
+      finally rootLogger.detachAppender(log)
+
+    run should include(s""""documentsFailed":${urls.size}""")
+    run should include("Seed URL refused by ingestion policy: URLs with embedded credentials are not allowed")
+    val listed = urls.map(_ => masked).mkString(",")
+    sources should include(s""""urls":"$listed"""")
+    sources should include(s""""seed-urls":"$listed"""")
+    oneShot.foreach(_ should include(s"URL '$masked' refused"))
+    val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
+    logged.count(_.contains(s"Ingestion policy refused URL '$masked'")) shouldBe urls.size
+    ((Seq(run, sources) ++ others ++ oneShot) ++ logged ++ events.asScala.map(_.toString)).foreach { text =>
+      text should not include "qx7"
+      text should not include "7xq"
+    }
+  }
+
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {
     val requested = new java.util.concurrent.ConcurrentLinkedQueue[Seq[String]]()
     val heldElsewhere: IngestionLock = ids =>

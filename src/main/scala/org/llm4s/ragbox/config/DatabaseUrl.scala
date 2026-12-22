@@ -1,5 +1,8 @@
 package org.llm4s.ragbox.config
 
+import cats.syntax.all._
+import org.postgresql.PGProperty
+
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
@@ -62,9 +65,13 @@ object DatabaseUrl {
   /**
    * Parse a DATABASE_URL.
    *
-   * @return the parsed URL, or a human-readable error (never containing the password)
+   * @return the parsed URL, or a human-readable error. It never quotes the URL: an unencoded
+   *         special character can put part of the password in any piece of it.
    */
-  def parse(raw: String): Either[String, DatabaseUrl] = {
+  def parse(raw: String): Either[String, DatabaseUrl] =
+    parseUrl(raw).left.map(_ + ". Special characters in the user name or password must be percent-encoded, such as ? as %3F")
+
+  private def parseUrl(raw: String): Either[String, DatabaseUrl] = {
     val trimmed = raw.trim
     val withoutJdbc =
       if (trimmed.regionMatches(true, 0, "jdbc:", 0, 5)) trimmed.substring(5) else trimmed
@@ -79,7 +86,7 @@ object DatabaseUrl {
 
     val scheme = withoutJdbc.substring(0, schemeSep).toLowerCase
     if (!Schemes.contains(scheme)) {
-      return Left(s"DATABASE_URL has unsupported scheme '$scheme' (expected postgres, postgresql or jdbc:postgresql)")
+      return Left("DATABASE_URL has an unsupported scheme (expected postgres, postgresql or jdbc:postgresql)")
     }
 
     val rest = withoutJdbc.substring(schemeSep + 3)
@@ -103,6 +110,7 @@ object DatabaseUrl {
     }
 
     for {
+      _ <- query.traverse_(checkQuery)
       hp <- parseHostPort(hostPort)
       (host, port) = hp
       database <- parseDatabase(path)
@@ -110,6 +118,16 @@ object DatabaseUrl {
       (user, password) = creds
     } yield DatabaseUrl(host, port, database, user, password, query)
   }
+
+  /**
+   * Refuse a query the driver would fail on, quoting it, and one that starts at an unencoded `?` in
+   * the password, which would make the user name the host. The `@` before the real host shows the
+   * latter: otherwise an `@` is only in the value of a driver parameter, such as `user=me@server`.
+   */
+  private def checkQuery(query: String): Either[String, Unit] =
+    if (query.split('&').exists(p => p.contains('@') && PGProperty.forName(p.takeWhile(_ != '=')) == null))
+      Left("DATABASE_URL has an unexpected '@' after a '?'")
+    else decode(query, "query parameters").map(_ => ())
 
   private def parseHostPort(hostPort: String): Either[String, (String, Option[Int])] = {
     if (hostPort.isEmpty) {
@@ -126,7 +144,7 @@ object DatabaseUrl {
           if (host.length <= 2) Left("DATABASE_URL is missing a host")
           else if (after.isEmpty) Right((host, None))
           else if (after.startsWith(":")) parsePort(after.substring(1)).map(p => (host, Some(p)))
-          else Left(s"DATABASE_URL has unexpected characters after IPv6 host: '$after'")
+          else Left("DATABASE_URL has unexpected characters after the IPv6 host")
       }
     } else {
       hostPort.split(":", -1) match {
@@ -141,13 +159,13 @@ object DatabaseUrl {
   private def parsePort(port: String): Either[String, Int] =
     port.toIntOption.filter(p => p > 0 && p <= 65535) match {
       case Some(p) if port.forall(_.isDigit) => Right(p)
-      case _ => Left(s"DATABASE_URL has an invalid port: '$port'")
+      case _ => Left("DATABASE_URL has an invalid port")
     }
 
   private def parseDatabase(path: String): Either[String, Option[String]] = {
     val trimmed = path.stripSuffix("/")
     if (trimmed.isEmpty) Right(None)
-    else if (trimmed.contains('/')) Left(s"DATABASE_URL has an invalid database path: '$path'")
+    else if (trimmed.contains('/')) Left("DATABASE_URL has an invalid database path")
     else decode(trimmed, "database name").map(Some(_))
   }
 

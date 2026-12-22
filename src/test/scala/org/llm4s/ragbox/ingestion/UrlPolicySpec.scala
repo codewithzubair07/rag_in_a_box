@@ -95,6 +95,24 @@ class UrlPolicySpec extends AnyFlatSpec with Matchers with TableDrivenPropertyCh
     policy().check("").isLeft shouldBe true
   }
 
+  it should "mask the login in a URL to display, and only that" in {
+    Seq(
+      "https://me:s3cret@docs.example.com/a?b=c" -> "https://****@docs.example.com/a?b=c",
+      "https://s3cret@docs.example.com/" -> "https://****@docs.example.com/",
+      // Unencoded special characters in the password
+      "HTTP://me:s3/c?r#e@t@docs.example.com/" -> "HTTP://****@docs.example.com/",
+      "https://me:12/s3 cret@docs.example.com/" -> "https://****@docs.example.com/",
+      // Not a URL the policy could accept
+      "me:s3/cret@docs.example.com/" -> "****@docs.example.com/",
+      "https:me:s3cret@docs.example.com/" -> "****@docs.example.com/",
+      // No login
+      "https://docs.example.com:8443/a" -> "https://docs.example.com:8443/a",
+      "https://docs.example.com/@me/a?mail=me@example.com" -> "https://docs.example.com/@me/a?mail=me@example.com",
+      "https://docs.example.com?mail=me:x@example.com" -> "https://docs.example.com?mail=me:x@example.com",
+      "" -> ""
+    ).foreach { case (url, masked) => UrlPolicy.maskLogin(url) shouldBe masked }
+  }
+
   it should "restrict to the allowed hosts when configured" in {
     val p = policy(UrlPolicyConfig(allowedHosts = Seq("public.example", "*.example.com")))
     p.check("https://public.example/").isRight shouldBe true

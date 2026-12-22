@@ -277,7 +277,7 @@ class IngestionService(
 
   private def refusals(refused: Seq[(String, String)], documentIds: Boolean): DocumentLoader =
     FixedResultsLoader(refused.map { case (url, reason) =>
-      logger.warn(s"Ingestion policy refused URL '$url': $reason")
+      logger.warn(s"Ingestion policy refused URL '${UrlPolicy.maskLogin(url)}': $reason")
       val error = NetworkError(s"Refused by ingestion policy: $reason", None, "ingestion-policy")
       // Naming the document keeps its previously ingested version
       if (documentIds) LoadResult.failure(url, error, documentId = url) else LoadResult.failure(url, error)
@@ -502,7 +502,7 @@ class IngestionService(
         _ <- IO.raiseWhen(urls.isEmpty)(IngestionRequestRejected("At least one URL is required"))
         checked <- partitionUrls(urls)
         _ <- checked._2.headOption.traverse_ { case (url, reason) =>
-          IO.raiseError(IngestionRequestRejected(s"URL '${url.take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
+          IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskLogin(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
         }
         loader = UrlLoader(urls = urls, metadata = metadata + ("source" -> "api"), urlPolicy = urlPolicy)
         result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime))
