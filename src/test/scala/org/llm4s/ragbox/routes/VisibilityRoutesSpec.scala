@@ -4,13 +4,12 @@ import org.llm4s.ragbox.testkit.TestAuth.*
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
+import io.circe.Json
 import org.http4s._
 import org.http4s.circe._
-import org.http4s.circe.CirceEntityCodec._
 import org.http4s.implicits._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.llm4s.ragbox.model.DetailedConfigResponse
 import org.llm4s.ragbox.testkit.{MockRAGService, TestFixtures}
 
 class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
@@ -53,9 +52,9 @@ class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
     val (routes, _) = createRoutes()
 
     val llm = routes.orNotFound.run(Request[IO](Method.GET, uri"/api/v1/visibility/config"))
-      .flatMap(_.as[DetailedConfigResponse]).unsafeRunSync().llm
-    llm.changeability.canChangeAtRuntime shouldBe true
-    llm.modelChangeability.canChangeAtRuntime shouldBe false
+      .flatMap(_.as[Json]).unsafeRunSync().hcursor.downField("llm")
+    llm.downField("changeability").get[Boolean]("canChangeAtRuntime") shouldBe Right(true)
+    llm.downField("modelChangeability").get[Boolean]("canChangeAtRuntime") shouldBe Right(false)
   }
 
   // ============================================================
