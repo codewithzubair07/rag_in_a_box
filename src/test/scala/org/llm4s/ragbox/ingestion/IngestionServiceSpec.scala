@@ -151,19 +151,19 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
 
   it should "keep the passwords in a malformed database URL out of the result, status, events and log" in {
     import scala.jdk.CollectionConverters._
-    // Each URL, with the error it should give; every password contains "s3" and ends in "cret"
+    // Each URL, with the error it should give; every password contains "vk9" and ends in "9kv", which no suite running in parallel logs
     val failures = Seq(
-      "jdbc:postgresql://db:notaport/kb?user=me&password=s3cret&sslmode=require" ->
+      "jdbc:postgresql://db:notaport/kb?user=me&password=vk99kv&sslmode=require" ->
         "Unable to parse URL jdbc:postgresql://db:notaport/kb?user=me&password=****&sslmode=require",
-      "jdbc:postgresql://db:/kb?sslpassword=s3@x:y;%zz cret" ->
+      "jdbc:postgresql://db:/kb?sslpassword=vk9@x:y;%zz 9kv" ->
         "Unable to parse URL jdbc:postgresql://db:/kb?sslpassword=****",
-      "jdbc:postgresql:/db/kb?password=s3cret" -> "Unable to parse URL jdbc:postgresql:/db/kb?password=****",
-      "jdbc:postgresql://me:s3cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
-      "jdbc:postgresql://me:s3/cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
-      "jdbc:postgresql://me:s3@x:cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
-      "postgres://me:s3cret@db/kb" -> "No suitable driver found for postgres://me:****@db/kb",
-      "jdbc:postgres://db/kb?password=s3cret" -> "No suitable driver found for jdbc:postgres://db/kb?password=****",
-      "jdbc:postgresql://127.0.0.1:1/kb?password=s3cret&sslmode=bogus" -> "Invalid sslmode value: bogus"
+      "jdbc:postgresql:/db/kb?password=vk99kv" -> "Unable to parse URL jdbc:postgresql:/db/kb?password=****",
+      "jdbc:postgresql://me:vk99kv@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "jdbc:postgresql://me:vk9/9kv@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "jdbc:postgresql://me:vk9@x:9kv@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "postgres://me:vk99kv@db/kb" -> "No suitable driver found for postgres://me:****@db/kb",
+      "jdbc:postgres://db/kb?password=vk99kv" -> "No suitable driver found for jdbc:postgres://db/kb?password=****",
+      "jdbc:postgresql://127.0.0.1:1/kb?password=vk99kv&sslmode=bogus" -> "Invalid sslmode value: bogus"
     )
     val config = IngestionConfig(enabled = true, sources = failures.zipWithIndex.map { case ((url, _), i) =>
       DatabaseSourceConfig(name = s"db-$i", url = url, user = "u", password = "p", query = "SELECT 1")
@@ -205,8 +205,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     val logged = appLog.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
     expected.foreach(error => logged.mkString should include(error))
     (responses ++ logged ++ driverLog.asScala ++ events.asScala.map(_.toString)).foreach { text =>
-      text should not include "s3"
-      text should not include "cret"
+      text should not include "vk9"
+      text should not include "9kv"
     }
   }
 
