@@ -22,6 +22,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * `openai`, the id ragbox's configuration accepts, so no other code changes. Each instance
  * counts the texts it embedded, so a test can check that nothing was re-embedded.
  *
+ * Besides [[FakeEmbeddings.Model]] it has [[FakeEmbeddings.OtherModel]], whose vectors are as long but mean something else, and
+ * [[FakeEmbeddings.LongModel]]. The same models are also there as provider `keyed`, which needs an API key.
+ *
  * @param failFirstBuilds how many times building the provider fails before it succeeds, to
  *                        simulate an embedding provider that is unavailable at startup
  */
@@ -51,31 +54,35 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
       // Reports token usage as a real provider does, so llm4s traces the call (with its duration)
       val tokens = request.input.map(_.split("\\s+").count(_.nonEmpty)).sum
       Right(EmbeddingResponse(
-        embeddings = request.input.map(vectorFor),
-        dim = Some(Dimensions),
+        embeddings = request.input.map(vectorFor(_, request.model.name.asString)),
+        dim = Some(dimensionsOf(request.model.name.asString)),
         usage = Some(EmbeddingUsage(promptTokens = tokens, totalTokens = tokens))
       ))
     }
   }
 
-  private object Descriptor extends EmbeddingProviderDescriptor {
-    override val id: ProviderId = ProviderId("openai")
-    override val configSpec: EmbeddingConfigSpec = EmbeddingConfigSpec()
-    override val modelDimensions: Map[ModelName, Int] = Map(ModelName(Model) -> Dimensions)
+  private object Descriptor extends Descriptor("openai", needsKey = false)
+
+  private class Descriptor(name: String, needsKey: Boolean) extends EmbeddingProviderDescriptor {
+    override val id: ProviderId = ProviderId(name)
+    override val configSpec: EmbeddingConfigSpec = EmbeddingConfigSpec(requiresApiKey = needsKey)
+    override val modelDimensions: Map[ModelName, Int] = Map(Model -> Dimensions, OtherModel -> Dimensions, LongModel -> LongDimensions)
+      .map { case (model, dimensions) => ModelName(model) -> dimensions }
 
     override def buildConfig(
       section: EmbeddingProviderSection,
       context: EmbeddingConfigContext
     ): Result[EmbeddingProviderConfig] =
-      Right(EmbeddingProviderConfig(id, BaseUrl("http://fake-embeddings.invalid"), context.modelOverride.getOrElse(ModelName(Model))))
+      if (needsKey && section.apiKey.isEmpty) Left(ConfigurationError(s"$name needs an API key"))
+      else Right(EmbeddingProviderConfig(id, BaseUrl("http://fake-embeddings.invalid"), context.modelOverride.getOrElse(ModelName(Model))))
 
     override def build(config: EmbeddingProviderConfig, context: EmbeddingBuildContext): Result[EmbeddingProvider] =
       if (remainingBuildFailures.getAndDecrement() > 0) Left(ConfigurationError("fake embedding provider unavailable"))
       else Right(new Provider)
   }
 
-  /** A provider registry whose only embedding provider is this one, registered as `openai`. */
-  val registry: ProviderRegistry = ProviderRegistry.ofEmbeddings(Descriptor)
+  /** A provider registry whose only embedding providers are these, registered as `openai` and `keyed`. */
+  val registry: ProviderRegistry = ProviderRegistry.ofEmbeddings(Descriptor, new Descriptor("keyed", needsKey = true))
 }
 
 object FakeEmbeddings {
@@ -83,12 +90,19 @@ object FakeEmbeddings {
   val Model: String = "fake-embedding"
   val Dimensions: Int = 64
 
+  val OtherModel: String = "other-embedding"
+  val LongModel: String = "long-embedding"
+  val LongDimensions: Int = 128
+
+  private def dimensionsOf(model: String): Int = if (model == LongModel) LongDimensions else Dimensions
+
   def apply(failFirstBuilds: Int = 0): FakeEmbeddings = new FakeEmbeddings(failFirstBuilds)
 
-  def vectorFor(text: String): Seq[Double] = {
-    val counts = Array.fill(Dimensions)(0.0)
+  def vectorFor(text: String, model: String = Model): Seq[Double] = {
+    val counts = Array.fill(dimensionsOf(model))(0.0)
+    val salt = if (model == OtherModel) model else ""
     text.toLowerCase.split("[^a-z0-9]+").filter(_.nonEmpty).foreach { word =>
-      counts(Math.floorMod(word.hashCode, Dimensions)) += 1.0
+      counts(Math.floorMod((salt + word).hashCode, counts.length)) += 1.0
     }
     val norm = math.sqrt(counts.map(c => c * c).sum)
     // An empty text still needs a non-zero vector for cosine distance

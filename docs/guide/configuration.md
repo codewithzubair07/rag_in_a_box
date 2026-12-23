@@ -50,7 +50,7 @@ PostgreSQL with pgvector is required for vector storage.
 | `PG_DATABASE` | `ragdb` | Database name |
 | `PG_USER` | `rag` | Database user |
 | `PG_PASSWORD` | `rag` | Database password |
-| `PG_TABLE_NAME` | `rag_embeddings` | Table for vector embeddings |
+| `PG_TABLE_NAME` | `rag_embeddings` | Table for vector embeddings. Read at the first start only: afterwards the server keeps to that table, and warns if another one is set |
 | `DATABASE_URL` | - | Alternative: full connection URL (overrides the settings above) |
 | `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup (see below) |
@@ -238,6 +238,27 @@ EMBEDDING_PROVIDER=ollama
 EMBEDDING_MODEL=nomic-embed-text
 EMBEDDING_DIMENSIONS=768
 ```
+
+### Changing the embedding model {#changing-embedding-model}
+
+Vectors of different models cannot be compared, so the server remembers which provider, model and dimensions the index was built
+with. **If you configure another model, it is not used yet:** questions and new documents are still embedded with the
+index's model. The server logs a warning, and shows it in
+[`GET /api/v1/visibility/config`](/api/visibility#config) and the [metric](/api/health#metrics) `ragbox_index_matches_configuration`.
+
+So keep the key of the old provider. Without it, searches use keywords only and new documents wait, although the server
+reports that it is ready. `EMBEDDING_BASE_URL` is used only for the configured provider; the old one is called at its default address.
+
+An index without vectors follows the configuration at each start, so on a new installation you can try models freely.
+For now, this is also the only way to change the model later:
+
+1. Make sure you can send every document again. The next step deletes their stored texts too.
+2. [Delete all documents](/api/documents#clear).
+3. Set the new model, and restart every server.
+4. Run the sources, and send the other documents again.
+
+Other default [chunking](#chunking) needs none of this: new documents get it, and documents indexed before keep their chunks. The
+server warns about that too. Sending an unchanged document again does not chunk it again.
 
 ---
 

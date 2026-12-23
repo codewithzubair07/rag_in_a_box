@@ -9,7 +9,7 @@ import io.prometheus.metrics.model.registry.PrometheusRegistry
 import org.llm4s.metrics.{MetricsCollector, PrometheusMetrics}
 import org.llm4s.ragbox.BuildInfo
 import org.llm4s.ragbox.ingestion.IngestionResult
-import org.llm4s.ragbox.model.{CollectionStats, ReadinessResponse, StatsResponse}
+import org.llm4s.ragbox.model.{CollectionStats, IndexInfo, ReadinessResponse, StatsResponse}
 import org.llm4s.ragbox.registry.IndexBacklog
 import org.llm4s.ragbox.service.RAGService
 import org.slf4j.LoggerFactory
@@ -174,11 +174,11 @@ final class AppMetrics {
     for {
       ready <- ragService.readinessCheck.attempt
       _ <- IO { readiness = Some(ready) }
-      stats <- (ragService.getStats, ragService.getDocumentRegistry.backlog()).tupled.attempt
+      stats <- (ragService.getStats, ragService.getDocumentRegistry.backlog(), ragService.indexInfo).tupled.attempt
       now <- IO.realTime
       _ <- IO {
         stats match {
-          case Right((s, backlog)) => corpus = Some(Corpus(s, limited(s.collections), backlog, now))
+          case Right((s, backlog, index)) => corpus = Some(Corpus(s, limited(s.collections), backlog, index, now))
           case Left(e) => logger.warn(s"Could not read the index's size for the metrics, keeping the last counts: ${e.getMessage}")
         }
         corpusRead = Some(stats.isRight)
@@ -229,6 +229,9 @@ final class AppMetrics {
   )
   gauge("ragbox_documents_without_text", "Documents that cannot be indexed again until they are sent again, as their text is not stored")(
     corpus.map(c => Nil -> c.backlog.withoutText.toDouble)
+  )
+  gauge("ragbox_index_matches_configuration", "Whether the index was built with the configured settings", "setting")(
+    corpus.flatMap(_.index).toSeq.flatMap(i => Seq(Seq("embedding") -> flag(i.embeddingMatches), Seq("chunking") -> flag(i.chunkingMatches)))
   )
   gauge("ragbox_stats_last_refresh_timestamp_seconds", "When the document, chunk and vector counts were last read")(
     corpus.map(c => Nil -> c.readAt.toMillis / 1000.0)
@@ -314,7 +317,7 @@ object AppMetrics {
 
   private val LatencyBuckets = Seq[Double](0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 
-  private final case class Corpus(stats: StatsResponse, collections: Seq[CollectionStats], backlog: IndexBacklog, readAt: FiniteDuration)
+  private final case class Corpus(stats: StatsResponse, collections: Seq[CollectionStats], backlog: IndexBacklog, index: Option[IndexInfo], readAt: FiniteDuration)
 
   /** The [[MaxCollections]] collections with the most documents, and the sum of the rest. */
   private[metrics] def limited(collections: Seq[CollectionStats]): Seq[CollectionStats] = {

@@ -11,7 +11,7 @@ import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.ingestion.UrlPolicy
 import org.llm4s.ragbox.model._
-import org.llm4s.ragbox.registry.{CollectionConfigRegistry, DocumentEntry, DocumentRegistry, PgDocumentRegistry, StoredDocument}
+import org.llm4s.ragbox.registry.{CollectionConfigRegistry, DocumentEntry, DocumentRegistry, PgDocumentRegistry, PgIndexRegistry, StoredDocument}
 import org.llm4s.ragbox.service.RagPipelines.{blockingResult, Llm4sFailure}
 import org.llm4s.ragbox.store.ChunkStore
 import org.llm4s.types.Result
@@ -312,6 +312,7 @@ final class DocumentIngestion(
           metadata = ChunkMetadata.toRecordMetadata(chunk.metadata)
         )
       }
+      _ <- pipelines.index.traverse_(_.followChunking)
       // Only if the lock was lost
       _ <- documentRegistry.get(documentId).flatMap(now => IO.raiseUnless(now.exists(_.revision == entry.revision))(changed(documentId)))
       ids <- blockingResult(pipelines.searchIndex.moveDocument(path, documentId, embedded, entry.metadata, entry.readableBy.map(PrincipalId(_))))
@@ -370,7 +371,7 @@ final class DocumentIngestion(
    */
   def indexWaiting(poll: FiniteDuration, pause: FiniteDuration): IO[Nothing] = {
     def round(outages: Int): IO[Nothing] =
-      documentRegistry.due(DocumentIngestion.BatchSize).flatMap(ids => attemptEach(ids.toList, progress = false)).attempt.flatMap {
+      (pipelines.index.traverse_(_.report) *> documentRegistry.due(DocumentIngestion.BatchSize).flatMap(ids => attemptEach(ids.toList, progress = false))).attempt.flatMap {
         case Right(true) => round(0)
         case Right(false) => IO.sleep(poll) *> round(0)
         case Left(e) =>
@@ -490,6 +491,8 @@ final class DocumentIngestion(
         def orThrow[A](result: Result[A]): A = result.fold(e => throw new RuntimeException(e.message), identity)
         // First: its row stays locked until the commit, so servers starting together take turns
         val defaultId = orThrow(PgSchemaManager.createDefaultCollection(conn))
+        // Before reading them: another server's llm4s may alter the table now, and a lock taken only to write would deadlock with it
+        Using.resource(conn.createStatement())(_.execute(s"LOCK TABLE ${config.database.tableName} IN ROW EXCLUSIVE MODE"))
         val named = moveToNamedCollections(conn)
         named + (if (takesDocuments) orThrow(PgSchemaManager.migrateExistingVectors(conn, config.database.tableName, defaultId)) else 0L)
       }
@@ -732,6 +735,7 @@ object DocumentIngestion {
   private def describe(error: Throwable): String = error match {
     case e: Llm4sFailure => e.error.getClass.getSimpleName + e.error.httpStatus.orElse(e.error.code).fold("")(code => s" ($code)")
     case e: ServiceError => e.message
+    case e: ActiveIndex.EmbeddingUnavailable => e.getMessage
     case e: SQLException => s"database error (${e.getSQLState})"
     case e => e.getClass.getSimpleName
   }
@@ -742,7 +746,7 @@ object DocumentIngestion {
 
   /** SQL: whether the document `id` was last written by an earlier version, so that its entry can be repaired from its vectors. */
   private def byEarlierVersion(id: String): String =
-    s"NOT EXISTS (SELECT 1 FROM document_index i WHERE i.document_id = $id)"
+    s"NOT EXISTS (SELECT 1 FROM document_index i WHERE i.index_id = ${PgIndexRegistry.TheIndex} AND i.document_id = $id)"
 
   /** SQL: whether the vector `v` (an alias) has the id llm4s gives it when it is written into its collection. */
   private def writtenToCollection(v: String): String =

@@ -203,7 +203,7 @@ lists every variable with its default; the
 |---|---|---|
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `COHERE_API_KEY`, `<PROVIDER>_API_KEY` | - | Provider API keys (any llm4s provider) |
 | `LLM_MODEL` | `openai/gpt-4o` | Answer model, `<provider>/<model>` |
-| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `openai` / `text-embedding-3-small` | Embeddings (changing them needs a re-index) |
+| `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `openai` / `text-embedding-3-small` | Embeddings (another model is used only once all documents are deleted; then send them again) |
 | `PG_HOST`, `PG_PORT`, `PG_DATABASE`, `PG_USER`, `PG_PASSWORD` | `localhost`, `15432`, `ragdb`, `rag`, `rag` | Database; or `DATABASE_URL` |
 | `AUTH_MODE` | `open` | `open`, `basic` or `oauth` |
 | `API_KEY` | - | Static admin key (`X-API-Key` or `Authorization: Bearer`) |

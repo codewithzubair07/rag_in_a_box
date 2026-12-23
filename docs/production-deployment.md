@@ -62,7 +62,7 @@ At least the keys for the configured LLM and embedding providers are needed.
 | `PG_DATABASE` | `ragdb` | Database name |
 | `PG_USER` | `rag` | Database username |
 | `PG_PASSWORD` | `rag` | Database password |
-| `PG_TABLE_NAME` | `rag_embeddings` | Vector table name |
+| `PG_TABLE_NAME` | `rag_embeddings` | Vector table name; read at the first start only |
 | `DB_POOL_SIZE` | `10` | Connection pool size (per instance) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup |
 
@@ -125,7 +125,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `LLM_AUTH_*` | - | [Workload identity](/guide/configuration#llm-workload-identity) for the LLM instead of an API key |
 | `LLM_TEMPERATURE` | `0.1` | Temperature answers are generated at (`/query` and chat) |
 | `EMBEDDING_PROVIDER` | `openai` | Embedding provider (openai, voyage, ollama) |
-| `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name. Another one is not used until the index is empty: see [Changing the embedding model](guide/configuration.md#changing-embedding-model) |
 | `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions; needed for the [vector index](#vector-index) with a model that is not in the table |
 | `EMBEDDING_BASE_URL` | - | Embedding provider endpoint when not the default |
 
@@ -313,9 +313,8 @@ the server creates no index and logs a warning.
 
 - **More than 2,000 dimensions** (for example `text-embedding-3-large`, with 3,072): pgvector cannot
   build this index, so the server logs a warning and searches compare every vector.
-- **After a change of embedding model**, the old index covers only vectors of the old length. If you
-  delete all documents and restart with the new model before ingesting again, the server creates the new
-  index. Otherwise create it with the command above. The old index can then be dropped.
+- **After a [change of embedding model](guide/configuration.md#changing-embedding-model)**, the server creates the index for
+  the new length when it starts with the empty table. The old index stays, without content; you can drop it.
 
 ## Docker Compose Production Setup
 
@@ -656,6 +655,24 @@ When you have checked the result, delete the old volume (`$PV`).
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
 
+### The index keeps its embedding model {#index-record}
+
+The server now remembers which embedding model the index was built with, and uses that one until the index is empty, whatever is
+configured. See [Changing the embedding model](guide/configuration.md#changing-embedding-model).
+
+- **Do not change the embedding model or its dimensions in the same step as this upgrade.** Your database does not say yet which
+  model its vectors are from, so the first start takes the configured one. With another model of the same length,
+  that would be wrong, and nothing can notice it.
+- **If no vector is as long as the configured model's**, the server cannot know the model. It starts, but searches use keywords
+  only and new documents wait. Set the model the index was built with (or correct `EMBEDDING_DIMENSIONS`), and restart.
+- **If only some vectors have that length**, the model was changed earlier. Searches by meaning find only those, as before.
+  A warning says how many others there are. Delete their documents and send them again. If the earlier
+  change was to a model of the same length, the server cannot tell: if you know of one, delete all documents and send them again.
+- **`PG_TABLE_NAME` no longer switches to another vector table.** The first start records it.
+- **The migration** adds a small table and a column. It copies and changes no vectors. It needs a short exclusive lock on `document_index`.
+- **Rolling updates work**, and you can go back to the previous version. Older servers do not know the record and use the model they are
+  configured with, so leave it as it is until every server is updated. After going back, do not change it either.
+
 ### Permissions always apply {#always-permissions}
 
 The server used to start without permissions when it could not create its permission tables, unless
@@ -797,7 +814,7 @@ document, and searches find nothing until the documents are back:
 1. Back up the database. Documents added through the API or upload are not kept anywhere else in
    their original form: make sure you can send them again.
 2. Delete the documents: `DELETE /api/v1/documents?all=true` (administrators only; collections and
-   their permissions are kept), or a batch at a time with `documentIds`.
+   their permissions are kept; the next start then takes the configured embedding model), or a batch at a time with `documentIds`.
 3. Run the configured sources (`POST /api/v1/ingest/run`), and send the other documents again.
 
 After the same upgrade, check that:

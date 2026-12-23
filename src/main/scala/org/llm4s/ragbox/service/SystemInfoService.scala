@@ -56,7 +56,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
   }
 
   /** Detailed configuration with changeability annotations. */
-  def detailedConfig: IO[DetailedConfigResponse] = pipelines.ready.map { connected =>
+  def detailedConfig: IO[DetailedConfigResponse] = (pipelines.ready, pipelines.index.traverse(_.info)).mapN { (connected, index) =>
     val current = pipelines.current
     DetailedConfigResponse(
       embedding = VisibilityEmbeddingConfig(
@@ -93,7 +93,8 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         hotSettings = RuntimeConfigManager.HotSettings,
         warmSettings = RuntimeConfigManager.WarmSettings,
         coldSettings = Seq("embeddingProvider", "embeddingModel", "llmModel", "databaseHost", "databasePort")
-      )
+      ),
+      index = index
     )
   }
 

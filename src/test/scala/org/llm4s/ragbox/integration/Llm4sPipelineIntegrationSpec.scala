@@ -268,8 +268,8 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     val providers = run(ragService(db, llm = Some(FakeLLM())).use(_.getProviders))
     providers.llmProviders.map(_.name) shouldBe Seq("fake")
     providers.llmProviders.head.configured shouldBe true
-    providers.embeddingProviders.map(_.name) shouldBe Seq("openai")
-    providers.embeddingProviders.head.models shouldBe Seq(FakeEmbeddings.Model)
+    providers.embeddingProviders.map(_.name) shouldBe Seq("keyed", "openai")
+    providers.embeddingProviders.foreach(_.models should contain(FakeEmbeddings.Model))
     providers.chunkingStrategies should contain allOf ("simple", "sentence", "markdown", "semantic")
   }
 

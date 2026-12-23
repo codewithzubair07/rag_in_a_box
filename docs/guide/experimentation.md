@@ -35,7 +35,7 @@ Parameters are categorized by how quickly changes can take effect:
 |-------------|-----------|--------------|-------------|
 | **Hot** | topK, fusionStrategy, rrfK, systemPrompt, reranking | No | Experiment groups, per-query overrides |
 | **Warm** | chunkingStrategy, chunkSize, chunkOverlap | Preview only | Offline comparison (sample docs) |
-| **Cold** | `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS` | Yes | Requires re-indexing |
+| **Cold** | `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS` | Yes | [Delete all documents](configuration.md#changing-embedding-model), restart, send them again |
 
 ### Hot Parameters
 

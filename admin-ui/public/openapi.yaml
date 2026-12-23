@@ -2161,7 +2161,7 @@ paths:
             application/json:
               schema:
                 type: object
-                description: "`DetailedConfigResponse`: embedding, llm, rag, database and runtimeConfigurable sections"
+                description: "`DetailedConfigResponse`: embedding, llm, rag, database and runtimeConfigurable sections, and index: the settings the search index was built with, whether they match the configured ones, and warnings"
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

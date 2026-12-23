@@ -20,6 +20,7 @@ import scala.util.Using
  * across application restarts.
  */
 class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
+  import PgIndexRegistry.TheIndex
   import PgDocumentRegistry.{nothingIndexed, EntryColumns, FirstDelaySeconds, ReadableBy, Registered}
 
   override def get(documentId: String): IO[Option[DocumentEntry]] = ConnectionPool.withConnection(dataSource) { connection =>
@@ -79,9 +80,9 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
             "full_text = EXCLUDED.full_text, text_hash = EXCLUDED.text_hash, revision = EXCLUDED.revision"
           )} RETURNING document_id, revision
           |)
-          |INSERT INTO document_index AS i (document_id, indexed_revision, waiting_since, next_attempt_at)
-          |SELECT document_id, ${if (indexed) "revision, NULL, NULL" else s"($Registered), now(), now()"} FROM stored
-          |ON CONFLICT (document_id) DO UPDATE SET
+          |INSERT INTO document_index AS i (index_id, document_id, indexed_revision, waiting_since, next_attempt_at)
+          |SELECT $TheIndex, document_id, ${if (indexed) "revision, NULL, NULL" else s"($Registered), now(), now()"} FROM stored
+          |ON CONFLICT (index_id, document_id) DO UPDATE SET
           |    indexed_revision = ${if (indexed) "EXCLUDED.indexed_revision" else "i.indexed_revision"},
           |    waiting_since = ${if (indexed) "NULL" else "COALESCE(i.waiting_since, now())"},
           |    next_attempt_at = EXCLUDED.next_attempt_at, attempts = 0, last_error = NULL
@@ -108,19 +109,19 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
   }
 
   override def indexed(documentId: String, revision: Long, chunks: Int): IO[Boolean] = update(
-    """WITH current AS (
+    s"""WITH current AS (
       |  UPDATE document_registry SET chunk_count = ? WHERE document_id = ? AND revision = ? RETURNING document_id, revision
       |)
       |UPDATE document_index i SET indexed_revision = c.revision, waiting_since = NULL, next_attempt_at = NULL, attempts = 0, last_error = NULL
-      |FROM current c WHERE i.document_id = c.document_id""".stripMargin,
+      |FROM current c WHERE i.index_id = $TheIndex AND i.document_id = c.document_id""".stripMargin,
     chunks, documentId, revision
   ).map(_ == 1)
 
   override def indexingFailed(documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] = update(
     s"""WITH uncounted AS (UPDATE document_registry SET chunk_count = 0 WHERE $nothingIndexed AND document_id = ?)
-       |INSERT INTO document_index AS i (document_id, waiting_since, next_attempt_at, attempts, last_error)
-       |VALUES (?, now(), now() + interval '$FirstDelaySeconds seconds', 1, ?)
-       |ON CONFLICT (document_id) DO UPDATE SET
+       |INSERT INTO document_index AS i (index_id, document_id, waiting_since, next_attempt_at, attempts, last_error)
+       |VALUES ($TheIndex, ?, now(), now() + interval '$FirstDelaySeconds seconds', 1, ?)
+       |ON CONFLICT (index_id, document_id) DO UPDATE SET
        |    indexed_revision = CASE WHEN $nothingIndexed THEN NULL ELSE i.indexed_revision END,
        |    waiting_since = COALESCE(i.waiting_since, now()),
        |    next_attempt_at = now() + LEAST($FirstDelaySeconds * 2 ^ LEAST(i.attempts, 20), ?) * interval '1 second',
@@ -130,7 +131,7 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
 
   override def due(limit: Int, documentId: Option[String]): IO[Seq[String]] = ConnectionPool.withConnection(dataSource) { connection =>
     Using.resource(connection.prepareStatement(
-      "SELECT document_id FROM document_index WHERE waiting_since IS NOT NULL AND next_attempt_at <= now()" +
+      s"SELECT document_id FROM document_index WHERE index_id = $TheIndex AND waiting_since IS NOT NULL AND next_attempt_at <= now()" +
         documentId.fold("")(_ => " AND document_id = ?") + " ORDER BY next_attempt_at LIMIT ?"
     )) { stmt =>
       (documentId.toSeq :+ Int.box(limit)).zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
@@ -141,9 +142,9 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
   override def backlog(): IO[IndexBacklog] = ConnectionPool.withConnection(dataSource) { connection =>
     Using.resource(connection.createStatement()) { stmt =>
       Using.resource(stmt.executeQuery(
-        """SELECT count(*), min(waiting_since),
+        s"""SELECT count(*), min(waiting_since),
           |  (SELECT count(*) FROM document_registry WHERE text_hash IS DISTINCT FROM content_hash)
-          |FROM document_index WHERE waiting_since IS NOT NULL""".stripMargin
+          |FROM document_index WHERE index_id = $TheIndex AND waiting_since IS NOT NULL""".stripMargin
       )) { rs =>
         rs.next()
         IndexBacklog(rs.getInt(1), Option(rs.getTimestamp(2)).map(_.toInstant), rs.getInt(3))
@@ -151,19 +152,19 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  override def remove(documentId: String): IO[Unit] = update(delete(" WHERE document_id = ?", "VALUES (?, now(), now())"), documentId, documentId).void
+  override def remove(documentId: String): IO[Unit] = update(delete(" WHERE document_id = ?", s"VALUES ($TheIndex, ?, now(), now())"), documentId, documentId).void
 
-  override def clear(): IO[Unit] = update(delete("", "SELECT document_id, now(), now() FROM deleted")).void
+  override def clear(): IO[Unit] = update(delete("", s"SELECT $TheIndex, document_id, now(), now() FROM deleted")).void
 
   /** Delete entries, and leave the vectors and chunks of `documents` (id and two times) to be deleted. */
   private def delete(which: String, documents: String): String =
     s"""WITH deleted AS (DELETE FROM document_registry$which RETURNING document_id)
-       |INSERT INTO document_index AS i (document_id, waiting_since, next_attempt_at) $documents
-       |ON CONFLICT (document_id) DO UPDATE SET
+       |INSERT INTO document_index AS i (index_id, document_id, waiting_since, next_attempt_at) $documents
+       |ON CONFLICT (index_id, document_id) DO UPDATE SET
        |    indexed_revision = NULL, waiting_since = COALESCE(i.waiting_since, now()), next_attempt_at = now(), last_error = NULL""".stripMargin
 
   override def removed(documentId: Option[String]): IO[Unit] = update(
-    "DELETE FROM document_index i WHERE NOT EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = i.document_id)" +
+    s"DELETE FROM document_index i WHERE i.index_id = $TheIndex AND NOT EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = i.document_id)" +
       documentId.fold("")(_ => " AND document_id = ?"),
     documentId.toSeq*
   ).void
@@ -609,7 +610,7 @@ object PgDocumentRegistry {
     "document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id, " +
       "COALESCE(text_hash = content_hash, FALSE) AS text_stored, revision, " +
       Seq("waiting_since", "last_error").map(column => // Not a join: these are read for the rows of a page only
-        s"(SELECT $column FROM document_index i WHERE i.document_id = document_registry.document_id) AS $column").mkString(", ")
+        s"(SELECT $column FROM document_index i WHERE i.index_id = ${PgIndexRegistry.TheIndex} AND i.document_id = document_registry.document_id) AS $column").mkString(", ")
 
   /**
    * SQL: 0 as the indexed revision of the document `stored`, if it was registered before this statement: by an earlier
@@ -619,7 +620,7 @@ object PgDocumentRegistry {
 
   /** SQL: whether the vectors a document may have are not its own, but those of a deleted one with the same id. */
   private[ragbox] def nothingIndexed(id: String): String =
-    s"EXISTS (SELECT 1 FROM document_index i WHERE i.document_id = $id AND i.waiting_since IS NOT NULL AND i.indexed_revision IS NULL)"
+    s"EXISTS (SELECT 1 FROM document_index i WHERE i.index_id = ${PgIndexRegistry.TheIndex} AND i.document_id = $id AND i.waiting_since IS NOT NULL AND i.indexed_revision IS NULL)"
 
   /** After the first failure to index a document. */
   private val FirstDelaySeconds = 30
