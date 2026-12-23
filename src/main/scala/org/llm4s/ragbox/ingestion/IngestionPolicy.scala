@@ -256,6 +256,19 @@ object UrlPolicy {
   def maskDocumentId(id: String): String =
     if (id.matches("(?is)\\s*https?:.*")) maskSecrets(id) else id
 
+  /**
+   * `text`, an error about the document `id` or the id itself, to log it on one line. It may quote the id, another
+   * URL or a connection string: each word that looks like one is masked, rather too much than too little.
+   */
+  def maskError(id: String, text: String): String =
+    text.replace(id, maskDocumentId(id)).split("\\s+").map { word =>
+      val (opening, rest) = word.span("'\"(<[".contains(_))
+      if (Seq("://", "?", "@").exists(rest.contains)) opening + maskSecrets(rest) else word
+    }.mkString(" ").replaceAll("(?i)(password=)[^\\s&;]+", "$1****").take(MaxErrorLength)
+
+  /** What is logged of an error: it can hold a whole response body. */
+  private val MaxErrorLength = 500
+
   private val Unresolved = "URL host could not be resolved"
 
   private def refusal(reason: String): NetworkError = NetworkError(reason, None, RefusedEndpoint)

@@ -10,11 +10,12 @@ import ch.qos.logback.classic.spi.{ILoggingEvent, ThrowableProxyUtil}
 import ch.qos.logback.core.read.ListAppender
 import org.http4s._
 import org.http4s.implicits._
-import org.llm4s.rag.loader.{DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
+import org.llm4s.error.NetworkError
+import org.llm4s.rag.loader.{Document, DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
 import org.llm4s.rag.loader.s3.S3DocumentSource
 import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.routes.IngestionRoutes
-import org.llm4s.ragbox.testkit.MockRAGService
+import org.llm4s.ragbox.testkit.{LogCapture, MockRAGService}
 import org.llm4s.security.Secret
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -257,7 +258,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     sources should include(s""""seed-urls":"$listed"""")
     oneShot.zip(masked).foreach { case (response, url) => response should include(s"URL '$url' refused") }
     val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
-    logged.flatMap("(?<=Ingestion policy refused URL ')https://\\*{4}[^']*".r.findFirstIn(_)) should contain theSameElementsAs masked
+    logged.flatMap("(?<=pages: could not ingest ')https://\\*{4}[^']*".r.findFirstIn(_)) should contain theSameElementsAs masked
     ((Seq(run, sources) ++ others ++ oneShot) ++ logged ++ events.asScala.map(_.toString)).foreach { text =>
       text should not include "qx7"
       text should not include "7xq"
@@ -351,7 +352,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
       sources should include(s""""seed-urls":"${shown.mkString(",")}"""")
       val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
       shown.takeRight(refused.size).foreach { url =>
-        logged.exists(_.contains(s"Ingestion policy refused URL '$url'")) shouldBe true
+        logged.exists(_.contains(s"pages: could not ingest '$url': Refused by ingestion policy: ")) shouldBe true
         responses.exists(_.contains(s"URL '$url' refused")) shouldBe true
       }
       responses.last should include("DecodingFailure at .urls: Wrong type, expecting 'array'")
@@ -361,6 +362,41 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
         text should not include "8zq"
       }
     } finally server.stop(0)
+  }
+
+  it should "log why each document failed, without the secrets in it, and only the first hundred of a run" in {
+    val secret = "wq5vz5qw"
+    val page = s"https://docs.example.com/a?token=$secret"
+    val ragService = new MockRAGService() {
+      override def upsertSourceDocument(
+        sourceId: String,
+        documentId: String,
+        content: String,
+        metadata: Map[String, String],
+        outdated: Map[String, String] => Boolean
+      ): IO[DocumentUpsertResponse] =
+        IO.raiseError(new RuntimeException(s"No embedding for $documentId\nfrom https://me:$secret@embeddings.example/v1"))
+    }
+    val service = IngestionService(ragService, IngestionConfig(enabled = true))
+    def run(results: LoadResult*): (Int, List[String]) =
+      LogCapture.of(classOf[IngestionService]).use(log =>
+        IO.realTimeInstant.flatMap(service.syncSource("failing", "failing", "url", FixedResultsLoader(results), removeUnlisted = false, _))
+          .flatMap(result => log.messages.map(result.documentsFailed -> _.filter(_.startsWith("failing: "))))
+      ).unsafeRunSync()
+
+    run(
+      LoadResult.success(Document(page, "text")),
+      LoadResult.failure(page, NetworkError(s"HTTP 403 for $page", None, "docs"))
+    ) shouldBe (2, List(
+      "failing: could not ingest 'https://docs.example.com/a?token=****': " +
+        "No embedding for https://docs.example.com/a?token=**** from https://****@embeddings.example/v1",
+      "failing: could not ingest 'https://docs.example.com/a?token=****': HTTP 403 for https://docs.example.com/a?token=****"
+    ))
+
+    val (failed, logged) = run((1 to 150).map(n => LoadResult.success(Document(s"doc-$n", "text")))*)
+    failed shouldBe 150
+    logged should have size 101
+    logged.last shouldBe "failing: more than 100 documents failed; the others are only counted"
   }
 
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {

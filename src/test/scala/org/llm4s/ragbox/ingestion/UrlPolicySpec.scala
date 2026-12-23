@@ -133,6 +133,21 @@ class UrlPolicySpec extends AnyFlatSpec with Matchers with TableDrivenPropertyCh
     ).foreach { case (url, masked) => UrlPolicy.maskSecrets(url) shouldBe masked }
   }
 
+  it should "mask what looks like a URL, a login or a password in an error, on one line" in {
+    val id = "https://docs.example.com/a b?token=s3 cret"
+    Seq(
+      s"Cannot fetch $id: 403" -> "Cannot fetch https://docs.example.com/a b?token=**** 403",
+      "GET /a?token=s3cret failed\n  at line 1" -> "GET /a?token=**** failed at line 1",
+      "Moved to (https://me:s3cret@x.example/a#s3cret now" -> "Moved to (https://****@x.example/a#**** now",
+      "No route to jdbc:postgresql://me:s3cret@db/kb" -> "No route to ****@db/kb",
+      "Bad jdbc:postgresql://db/kb?user=me&password=s3cret" -> "Bad jdbc:postgresql://db/kb?user=****&password=****",
+      "host=db password=s3cret user=me" -> "host=db password=**** user=me",
+      "jdbc:sqlserver://db;password=s3cret;user=me" -> "jdbc:sqlserver://db;password=****;user=me",
+      "Nothing secret, at 12:30" -> "Nothing secret, at 12:30"
+    ).foreach { case (error, masked) => UrlPolicy.maskError(id, error) shouldBe masked }
+    UrlPolicy.maskError("kb:7", "x" * 1000) should have length 500
+  }
+
   it should "restrict to the allowed hosts when configured" in {
     val p = policy(UrlPolicyConfig(allowedHosts = Seq("public.example", "*.example.com")))
     p.check("https://public.example/").isRight shouldBe true

@@ -8,7 +8,7 @@ import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.ingestion._
 import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.service.RAGService
-import org.llm4s.ragbox.testkit.{FakeEmbeddings, MockRAGService, PgVectorFixture}
+import org.llm4s.ragbox.testkit.{FakeEmbeddings, LogCapture, MockRAGService, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -326,6 +326,21 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     result.error.getOrElse("") should include("division by zero")
     service.upserted shouldBe Seq("rows:1")
     assertSourceSessionCloses(db)
+  }
+
+  it should "log why a row failed" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val service = new RecordingRAGService(IO.raiseError(new RuntimeException("no embedding")))
+    val (result, logged) = LogCapture.of(classOf[IngestionService]).use(log =>
+      databaseIngestion(db, service, "SELECT * FROM (VALUES ('1', 'text'), ('2', NULL), (NULL, 'text')) AS t(id, content)")
+        .runSource("rows").flatMap(result => log.messages.map(result.get -> _))
+    ).unsafeRunSync()
+    result.documentsFailed shouldBe 3
+    logged.filter(_.startsWith("rows: ")) shouldBe List(
+      "rows: could not ingest 'rows:1': no embedding",
+      "rows: could not ingest 'rows:2': the row has no id or no content",
+      "rows: could not ingest 'rows:': the row has no id or no content"
+    )
   }
 
   it should "read every row across batches, and commit what the query changed" in withContainers { pg =>
