@@ -19,7 +19,8 @@ RAG in a Box controls access through:
 - **Permissions**: Control which principals can query which collections (`queryableBy`) and,
   within a collection, which can read a document (`readableBy`)
 
-Search results are automatically filtered to only include documents the user has access to.
+Search results are automatically filtered to only include documents the user has access to: first inside
+the search, then again against the stored documents, before anything is returned or given to the model.
 
 Permissions always apply, and need no set-up: a document goes to the `default` collection, which
 everybody may query, unless you say otherwise. In open mode every caller is an administrator and

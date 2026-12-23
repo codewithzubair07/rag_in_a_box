@@ -667,16 +667,36 @@ changes for you.
 - **The server does not start without the permission tables.** The error says why. The database needs the
   `vector` extension, and the database user must be allowed to create tables.
 - **Documents indexed without permissions are kept**, and move to a collection at the first start: the
-  one their metadata names under `collection`, or else `default`, which everybody may query. A named
+  one they were sent with (`collection`), or else `default`, which everybody may query. A named
   collection that does not exist is created for administrators only, and a warning names it: set
   [who may query it](/api/permissions#collections).
+- **Some users can stop finding documents.** If you ran without permissions and then with them on an earlier
+  version, that version moved these documents to `default`, whatever collection they named, so everybody
+  could find them. They now go to their collection at the first start, by the same rules.
 - **The server does not start if such a document names an impossible collection**, such as `HR files` or
   one that has sub-collections. Nothing is changed. The error names the collections and has the SQL to
   move their documents to `default`.
 - **Send documents with `readableBy` again** if you sent them while the server ran without permissions.
   It did not store who may read them, so everybody who may query their collection can.
 - **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
-  the old version can still be there, and searches find it. Sending the document again works too.
+  the old version can still be in the index. [Searches no longer find it](#checked-results). Sending the document
+  again works too.
+
+### Search results are checked against the documents {#checked-results}
+
+What a search finds is returned, or given to the model, only if the document is registered, in that
+collection, and open to the caller. There is nothing to set. At each start the server looks for documents whose
+vectors and registration disagree, which only old versions left behind, and logs a warning with their number
+and up to ten ids:
+
+- **Not registered, from a configured source of an early version:** it is registered now, so it is still found, and also
+  listed. A sync that deletes what it does not list can now delete it.
+- **Registered in another collection than its vectors are in**, and not one of the [documents that move to their
+  collection](#always-permissions): nothing says which is right, so neither is changed, and searches no longer find
+  it. Delete it by id, and send it again if you still want it. Only sending it again is not enough: it can count as
+  unchanged.
+- **Deleted by an old version that left its vectors, or never completely indexed:** searches no longer find it. Delete it
+  by id to remove the vectors, or send it again.
 
 ### The text of each document is stored
 

@@ -143,6 +143,7 @@ The response is Prometheus text format (`text/plain`). Names and labels are a st
 | `ragbox_http_requests_in_progress{route,method}` | gauge | Requests being answered, open streams included |
 | `ragbox_queries_total{kind,outcome}` | counter | Queries, by how they ended |
 | `ragbox_queries_keyword_only_total` | counter | Queries answered from keyword matches alone, because embedding the question failed |
+| `ragbox_search_chunks_dropped_total` | counter | Chunks that a search found and left out, because the stored document no longer admits them |
 | `ragbox_query_stage_duration_seconds{stage}` | histogram | Time an answered query or a search spent in each stage |
 | `ragbox_ingestion_runs_total{source,outcome}` | counter | Ingestion runs, by how they ended |
 | `ragbox_ingestion_last_success_timestamp_seconds{source}` | gauge | When this server last completed a run of the source (Unix time) |
@@ -193,6 +194,10 @@ A series with labels appears when there is something to report: `llm4s_*` with t
   was complete). A request that is refused as invalid is not a query.
 - **`stage`** is `rewrite`, `embedding`, `search`, `rerank` or `answer`, for those that ran, as llm4s
   measured them for the query log. A query that failed or was cancelled has no stage durations.
+- **Dropped chunks.** What a search finds is checked against the stored documents: a chunk is left out if
+  its document is deleted, in another collection, or closed to the caller. A few while documents change are
+  normal. If the number keeps rising, the index and the documents disagree: the log names documents, at
+  most once a minute. Delete them by id and send them again. A chunk found by meaning and by keywords counts twice.
 - **Ingestion.** `source` is the name of a configured source, or `api:directory` or `api:url` for all
   runs requested with `POST /api/v1/ingest/directory` or `/url`. `outcome` is `ok`, `error` or
   `cancelled`. As in the API, a run is `ok` when it reached its end, even if documents failed: watch

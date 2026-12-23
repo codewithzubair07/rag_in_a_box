@@ -170,11 +170,12 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         other <- reader("other@example.com")
         _ <- execute(db,
           s"""INSERT INTO ${db.tableName} (id, embedding, embedding_dim, content, metadata, collection_id, readable_by)
-             |SELECT 'v' || i, ${vector("(CASE WHEN i % 5 = 0 THEN -1 ELSE 1 END)")}, $Dims, 'text', '{}',
+             |SELECT 'v' || i, ${vector("(CASE WHEN i % 5 = 0 THEN -1 ELSE 1 END)")}, $Dims, 'text', jsonb_build_object('docId', 'd' || i),
              |  (SELECT id FROM llm4s_collections WHERE path = 'default'),
              |  CASE WHEN i % 5 <> 0 THEN ARRAY[${other.value}] WHEN i <= 15 THEN ARRAY[${fifth.value}, ${twelve.value}, ${three.value}]
              |       WHEN i <= 60 THEN ARRAY[${fifth.value}, ${twelve.value}] ELSE ARRAY[${fifth.value}] END
              |FROM generate_series(1, $Chunks) i, generate_series(1, $Dims) g GROUP BY i;
+             |INSERT INTO document_registry (document_id, content_hash) SELECT 'd' || i, 'hash' FROM generate_series(1, $Chunks) i;
              |ANALYZE ${db.tableName}""".stripMargin)
       } yield Readers(live, UserAuthorization(Set(fifth)), UserAuthorization(Set(twelve)), UserAuthorization(Set(three)))
     }

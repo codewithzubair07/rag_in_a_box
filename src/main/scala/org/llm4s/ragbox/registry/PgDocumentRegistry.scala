@@ -10,6 +10,7 @@ import org.llm4s.ragbox.model.CollectionStats
 import java.sql.{Connection, ResultSet, Timestamp}
 import java.time.Instant
 import javax.sql.DataSource
+import scala.util.Using
 
 /**
  * PostgreSQL-backed document registry.
@@ -192,6 +193,28 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
         "date_trunc('milliseconds', updated_at) DESC, document_id COLLATE \"C\"",
         offset, limit
       )
+    }
+
+  /**
+   * Which of the chunks `chunkIds` of the vector table `vectors` a search by `auth` may return: those whose document is
+   * registered, in the collection the chunk is in, and readable to `auth` ([[DocumentEntry.readableTo]]).
+   * Not an `IO`, as llm4s's search, which this is part of, is a blocking call.
+   */
+  def searchable(vectors: String, auth: UserAuthorization, chunkIds: Seq[String]): Set[String] =
+    Using.resource(dataSource.getConnection) { connection =>
+      Using.resource(connection.prepareStatement(
+        s"""SELECT v.id
+          |FROM $vectors v
+          |JOIN llm4s_collections c ON c.id = v.collection_id
+          |JOIN (SELECT document_id, COALESCE(collection, 'default') AS collection FROM document_registry WHERE $ReadableBy) r
+          |  ON r.document_id = v.metadata->>'docId' AND r.collection = c.path
+          |WHERE v.id = ANY(?)""".stripMargin
+      )) { stmt =>
+        stmt.setBoolean(1, auth.isAdmin)
+        stmt.setArray(2, principalIds(connection, auth))
+        stmt.setArray(3, connection.createArrayOf("text", chunkIds.toArray[AnyRef]))
+        Using.resource(stmt.executeQuery())(rs => Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toSet)
+      }
     }
 
   /** A `WHERE` condition and the values of its parameters. */

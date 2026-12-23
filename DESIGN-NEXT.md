@@ -189,7 +189,8 @@ Each step is released and useful by itself.
 
 1. One permission mode (#181). **Done.**
 2. Store documents and index from them, inside the server (#182). The hash for interrupted writes goes away.
-   **Started:** each document's text is stored, with a revision. Indexing does not use it yet.
+   **Started:** each document's text is stored, with a revision, and search results are checked against the
+   documents. Indexing does not use the text yet.
 3. Index versions and rebuild (#183).
 4. Split into modules (#185), when the code that would have moved twice is gone.
 5. Connector contract, Git, Confluence (llm4s/llm4s#4290, #172, #188, #189).

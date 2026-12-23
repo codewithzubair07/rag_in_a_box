@@ -409,8 +409,9 @@ final class DocumentIngestion(
 
   /**
    * At startup: make sure the default collection exists, and move vectors that have no collection into
-   * the one their metadata names, or else the default one. Earlier versions could run without
-   * permissions and wrote such vectors, which no query can return (`collection_id = NULL`).
+   * the one their document names, or else the default one. Earlier versions could run without
+   * permissions and wrote such vectors, which no query can return (`collection_id = NULL`). Later ones
+   * moved them to the default collection, which is public, whatever they named: those are moved on.
    *
    * The default collection is llm4s's: public, and a leaf. A named collection that does not exist is
    * created for administrators only, as nothing says who may read it. Fails, changing nothing, if one
@@ -437,12 +438,24 @@ final class DocumentIngestion(
       }
     } yield moved
 
-  /** Move the vectors without a collection whose metadata names one other than the default there. */
+  /**
+   * Move the vectors written without permissions to the collection their document names, if it is not the
+   * default one: the one of its registry entry, or else of the vectors' metadata.
+   */
   private def moveToNamedCollections(conn: Connection): Long = {
     val vectors = config.database.tableName
-    // Not the rows of a permission index that lost its collections: llm4s leaves those alone too
-    val unplaced = "v.collection_id IS NULL AND NOT v.id ~ '^coll-[0-9]+-.*-chunk-[0-9]+$'"
-    val name = s"NULLIF(NULLIF(btrim(v.metadata->>'collection'), ''), '$DefaultCollection')"
+    def named(column: String) = s"NULLIF(NULLIF(btrim($column), ''), '$DefaultCollection')"
+    // Without a collection, except the rows of a permission index that lost its collections, which llm4s leaves alone
+    // too; or since moved to the default one, or without an entry to any other than they name
+    val unplaced =
+      s"""WITH unplaced AS (
+         |  SELECT v.id, v.metadata->>'docId' AS doc, n.name
+         |  FROM $vectors v LEFT JOIN llm4s_collections c ON c.id = v.collection_id
+         |  LEFT JOIN document_registry r ON r.document_id = v.metadata->>'docId'
+         |  CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(${named("r.collection")}, '${DocumentIngestion.MovingCollection}'), ${named("v.metadata->>'collection'")}) AS name) n
+         |  WHERE (v.collection_id IS NULL AND NOT v.id ~ '^coll-[0-9]+-.*-chunk-[0-9]+$$')
+         |    OR (n.name <> c.path AND (c.path = '$DefaultCollection' OR r.document_id IS NULL) AND NOT ${DocumentIngestion.writtenToCollection("v")})
+         |) """.stripMargin
 
     def update(sql: String, paths: Iterable[String]*): Int = Using.resource(conn.prepareStatement(sql)) { stmt =>
       paths.zipWithIndex.foreach { case (p, i) => stmt.setArray(i + 1, conn.createArrayOf("text", p.toArray[AnyRef])) }
@@ -453,16 +466,17 @@ final class DocumentIngestion(
       Using.resource(stmt.executeQuery())(rs => Iterator.continually(rs).takeWhile(_.next()).map(row).toList)
     }
 
-    // Registry entries that say otherwise are written again from the vectors, by repairIncomplete. So that
+    // Registry entries that name no collection are written again from the vectors, by repairIncomplete. So that
     // the next upsert removes it, also mark documents of which an older copy was left in a collection.
     update(
-      s"""UPDATE document_registry r SET content_hash = '${DocumentIngestion.IncompleteHash}' FROM $vectors v
-         |WHERE $unplaced AND r.document_id = v.metadata->>'docId' AND (r.collection IS DISTINCT FROM $name OR EXISTS (
-         |  SELECT 1 FROM $vectors o WHERE o.collection_id IS NOT NULL AND o.metadata @> jsonb_build_object('docId', r.document_id)
+      s"""${unplaced}UPDATE document_registry r SET content_hash = '${DocumentIngestion.IncompleteHash}',
+         |  collection = CASE WHEN r.collection IS DISTINCT FROM v.name THEN '${DocumentIngestion.MovingCollection}' ELSE r.collection END
+         |FROM unplaced v WHERE r.document_id = v.doc AND (r.collection IS DISTINCT FROM v.name OR EXISTS (
+         |  SELECT 1 FROM $vectors o WHERE ${DocumentIngestion.writtenToCollection("o")} AND o.metadata @> jsonb_build_object('docId', r.document_id)
          |))""".stripMargin
     )
 
-    val names = query(s"SELECT DISTINCT $name FROM $vectors v WHERE $unplaced AND $name IS NOT NULL")(_.getString(1))
+    val names = query(s"${unplaced}SELECT DISTINCT name FROM unplaced WHERE name IS NOT NULL")(_.getString(1))
     def ancestors(path: String): List[String] =
       path.split('/').toList.inits.toList.drop(1).filter(_.nonEmpty).map(_.mkString("/"))
     val wanted = (names ++ names.flatMap(ancestors)).distinct
@@ -491,8 +505,60 @@ final class DocumentIngestion(
         s"Documents indexed without permissions name collections that did not exist: ${created.sorted.mkString("'", "', '", "'")}. " +
           "They were created, and only administrators may use them until you set who may query them (PUT /api/v1/collections/{path}/permissions)"
       )
-    update(s"UPDATE $vectors v SET collection_id = c.id FROM llm4s_collections c WHERE $unplaced AND c.path = $name").toLong
+    if (names.isEmpty) 0L
+    else update(s"${unplaced}UPDATE $vectors v SET collection_id = c.id FROM unplaced u JOIN llm4s_collections c ON c.path = u.name WHERE v.id = u.id").toLong
   }
+
+  /**
+   * At startup, after [[ensureDefaultCollection]]: register the documents that ingestion sources of early versions
+   * indexed without a registry entry, from their vectors. They are marked incomplete, so that [[repairIncomplete]]
+   * adds the rest and the next upsert indexes them again.
+   *
+   * Vectors written into a collection always had an entry. Without one their document was deleted while the
+   * server ran without permissions, which left them, or its first ingest did not finish. Those are only
+   * logged, so from here on no entry means deleted. So are documents registered in another collection than all their
+   * vectors are in: nothing says which is right, and searches leave them out.
+   */
+  def registerUnregistered: IO[Unit] =
+    dataSource.traverse_ { ds =>
+      ConnectionPool.withTransaction(ds) { conn =>
+        // One statement, so that it scans the vectors once, and sees them and the entries at the same moment
+        Using.resource(conn.prepareStatement(
+          s"""WITH held AS MATERIALIZED (
+             |  SELECT DISTINCT v.metadata->>'docId' AS doc, NULLIF(c.path, '$DefaultCollection') AS collection,
+             |    COALESCE(v.readable_by, '{${DocumentIngestion.Nobody.mkString}}') AS readable_by,
+             |    ${DocumentIngestion.writtenToCollection("v")} AS by_collection
+             |  FROM ${config.database.tableName} v JOIN llm4s_collections c ON c.id = v.collection_id
+             |), missing AS (
+             |  SELECT * FROM held WHERE doc IS NOT NULL AND NOT EXISTS (SELECT 1 FROM document_registry WHERE document_id = doc)
+             |), registered AS (
+             |  INSERT INTO document_registry (document_id, content_hash, collection, readable_by)
+             |  SELECT DISTINCT ON (doc) doc, '${DocumentIngestion.IncompleteHash}', collection, readable_by
+             |  FROM missing WHERE NOT by_collection ORDER BY doc
+             |  ON CONFLICT DO NOTHING RETURNING document_id
+             |) SELECT ARRAY(SELECT document_id FROM registered),
+             |  ARRAY(SELECT doc FROM missing EXCEPT SELECT document_id FROM registered),
+             |  ARRAY(SELECT document_id FROM document_registry r
+             |    WHERE r.collection IS DISTINCT FROM '${DocumentIngestion.MovingCollection}' AND r.document_id IN (SELECT doc FROM held)
+             |    AND NOT EXISTS (SELECT 1 FROM held
+             |      WHERE doc = r.document_id AND collection IS NOT DISTINCT FROM NULLIF(r.collection, '$DefaultCollection')))""".stripMargin
+        )) { stmt =>
+          Using.resource(stmt.executeQuery()) { rs =>
+            rs.next()
+            def ids(column: Int): Seq[String] = rs.getArray(column).getArray.asInstanceOf[Array[String]].toSeq
+            (ids(1), ids(2), ids(3))
+          }
+        }
+      }.flatMap { case (registered, deleted, elsewhere) =>
+        def log(ids: Seq[String], what: String) =
+          IO.whenA(ids.nonEmpty)(IO(DocumentIngestion.logger.warn(s"${ids.size} documents $what: ${ids.sorted.take(10).mkString(", ")}")))
+        log(registered, "were indexed by an earlier version without being registered, and are registered now") *>
+          log(deleted, "have vectors but are not registered: they were deleted, or their first ingest did not finish. Searches do not " +
+            "find them. Delete them by id to remove the vectors, or send them again") *>
+          log(elsewhere, "are registered in another collection than their vectors are in. Searches do not find them. Delete them by " +
+            "id and send them again: sent again only, they can count as unchanged")
+      }
+    }
 
   /**
    * At startup: give registry entries with no readers the ones their vectors have,
@@ -508,7 +574,8 @@ final class DocumentIngestion(
    * vectors that are there: their collection, readers and metadata, whether the ingest stopped
    * before or after writing them. The hash stays incomplete, so the next upsert indexes the
    * document again. An entry registered for a new document that got no vectors is removed. One
-   * whose vectors do not all agree stays restricted.
+   * whose vectors do not all agree stays restricted, and so does one that names another collection than
+   * its vectors are in without being marked as moving: no ingest leaves that, and the vectors' may admit more people.
    *
    * At startup ([[restoreReaders]], all documents) another replica's ingest running at this moment
    * is not detected, so its entry may admit the old readers until it finishes. After a failed
@@ -534,7 +601,8 @@ final class DocumentIngestion(
              |  WHERE e.metadata @> jsonb_build_object('docId', i.document_id)
              |  HAVING MIN(c.path) = MAX(c.path) AND MIN(e.readable_by) = MAX(e.readable_by)
              |) v
-             |WHERE i.document_id = r.document_id AND i.content_hash = r.content_hash AND $entries""".stripMargin
+             |WHERE i.document_id = r.document_id AND i.content_hash = r.content_hash AND $entries
+             |  AND COALESCE(r.collection, '$DefaultCollection') IN (v.path, '${DocumentIngestion.MovingCollection}')""".stripMargin
         val removeUnindexed =
           s"""DELETE FROM document_registry r WHERE r.chunk_count = 0 AND $entries
              |  AND NOT EXISTS (SELECT 1 FROM $vectors e WHERE e.metadata @> jsonb_build_object('docId', r.document_id))""".stripMargin
@@ -580,12 +648,22 @@ object DocumentIngestion {
    */
   val MovingCollection: String = "(moving)"
 
-  private def unusableCollections(names: Seq[String], vectors: String): String =
+  /** SQL: whether the vector `v` (an alias) has the id llm4s gives it when it is written into its collection. */
+  private def writtenToCollection(v: String): String =
+    s"($v.id = concat('coll-', $v.collection_id, '-', $v.metadata->>'docId', '-chunk-', $v.metadata->>'chunkIndex'))"
+
+  private def unusableCollections(names: Seq[String], vectors: String): String = {
+    val name = names.head.replace("'", "''")
+    val unplaced = s"id !~ '^coll-[0-9]+-.*-chunk-[0-9]+$$' AND (collection_id IS NULL OR collection_id = " +
+      s"(SELECT id FROM llm4s_collections WHERE path = '${RAGService.DefaultCollection}'))"
     s"Documents indexed without permissions name collections that cannot hold documents: ${names.mkString("'", "', '", "'")}. " +
       "A path consists of letters, digits, '_' and '-', with '/' between levels, and a collection with sub-collections holds no " +
       "documents. Nothing was changed. Give these documents another collection and start again; for example, to move those of one " +
       s"collection to '${RAGService.DefaultCollection}', which everybody may read: UPDATE $vectors SET metadata = metadata - 'collection' " +
-      s"WHERE collection_id IS NULL AND metadata->>'collection' = '${names.head.replace("'", "''")}'"
+      s"WHERE metadata->>'collection' = '$name' AND $unplaced; " +
+      s"UPDATE document_registry SET collection = NULL, content_hash = '$IncompleteHash' " +
+      s"WHERE collection = '$name' AND document_id IN (SELECT metadata->>'docId' FROM $vectors WHERE $unplaced)"
+  }
 
   /** What llm4s stores for "nobody but an administrator" (`Visibility.Nobody`): no principal has id 0. */
   private val Nobody: Set[Int] = Set(0)
