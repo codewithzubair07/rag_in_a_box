@@ -61,7 +61,7 @@ collection's `queryableBy`, and (in oauth mode) when users log in.
 | GET | `/api/v1/collections/accessible?pattern=*` | Authenticated (tokens: `admin`) | Collections the caller may query |
 | GET | `/api/v1/collections/{path}` | Authenticated (tokens: `admin`) | One collection; `path` may contain slashes. `404` when it does not exist or the caller may not query it |
 | GET | `/api/v1/collections/{path}/stats` | Authenticated (tokens: `admin`) | Document and chunk counts. `404` when it does not exist or the caller may not query it |
-| PUT | `/api/v1/collections/{path}/permissions` | Admin | Replace `queryableBy`. `404` when it does not exist; `409` for an `id:<n>` not in the list |
+| PUT | `/api/v1/collections/{path}/permissions` | Admin | Replace `queryableBy`. `404` when it does not exist; `409` for an `id:<n>` not in the list, or if the list is not `expectedQueryableBy` |
 | DELETE | `/api/v1/collections/{path}` | Admin | Delete a collection. `204`; `404` when it does not exist |
 
 `GET /api/v1/collections` itself is the [Documents API](/api/documents#collections) list of
@@ -107,7 +107,7 @@ PUT /api/v1/collections/{path}/permissions
 ```
 
 ```json
-{ "queryableBy": ["group:engineering", "id:7"] }
+{ "queryableBy": ["group:engineering", "id:7"], "expectedQueryableBy": [4, 7] }
 ```
 
 The list replaces the current one; an empty list makes the collection public.
@@ -115,6 +115,10 @@ The list replaces the current one; an empty list makes the collection public.
 An entry already in the list can also be written `id:<n>`, with its number from the `queryableBy` of
 the response. That is the only way to keep an entry whose principal was deleted, since it has no name
 any more. `409` if that id is not in the list now, for example because someone else removed it.
+
+`expectedQueryableBy` is optional: send the `queryableBy` you read (`[]` for a public collection) to
+avoid undoing someone else's change. If the list has other entries now, the answer is `409` and nothing
+changes; the order does not matter. Without the field the list is replaced whatever it is now.
 
 ### Stats
 

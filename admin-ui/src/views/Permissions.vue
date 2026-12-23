@@ -117,7 +117,8 @@ async function handleUpdatePermissions() {
   try {
     await permissionsApi.updatePermissions(editCollection.value.path, {
       // Existing entries go by id: they may have no name
-      queryableBy: editPermissions.value.map(id => (current.includes(id) ? `id:${id}` : principalName(id)))
+      queryableBy: editPermissions.value.map(id => (current.includes(id) ? `id:${id}` : principalName(id))),
+      expectedQueryableBy: current
     })
     editDialog.value = false
     await loadData()
