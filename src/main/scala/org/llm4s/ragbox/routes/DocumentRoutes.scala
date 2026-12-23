@@ -80,10 +80,6 @@ object DocumentRoutes {
     /** Every document (admin-only opt-in). */
     case All
 
-    def covers(entry: DocumentEntry): Boolean = this match {
-      case Source(s) => entry.sourceId.contains(s)
-      case All => true
-    }
     def name: String = this match {
       case Source(_) => "source"
       case All => "all"
@@ -468,24 +464,22 @@ object DocumentRoutes {
             case Left(errorResponse) => errorResponse
             case Right(scope) =>
             val isDryRun = pruneReq.dryRun.getOrElse(false)
-            val keep = pruneReq.keepDocumentIds.toSet
             // In scope: the source's documents (or all), and for a collection-restricted token
             // only those in its collections
-            val inScope: DocumentEntry => Boolean =
-              e => scope.covers(e) && principal.canAccessCollection(Access.collectionOf(e))
+            val keep = pruneReq.keepDocumentIds.toSet
             def response(message: String, count: Int, ids: Option[Seq[String]]) = SyncPruneResponse(
               message = message, prunedCount = count, prunedIds = ids, dryRun = isDryRun,
               scope = Some(scope.name), source = scope.sourceName
             )
             val result = if (isDryRun) {
               // Dry run - just find orphans without deleting
-              ragService.findOrphanedDocuments(keep, inScope).map { orphans =>
-                response(s"Dry run: would delete ${orphans.size} documents", orphans.size, Some(orphans))
+              ragService.findOrphanedDocuments(keep, principal.collectionScope, scope.sourceName).map { orphans =>
+                response(s"Dry run: would delete ${orphans.size} documents", orphans.size, Some(orphans.map(_.documentId)))
               }
             } else {
               // Actual prune - delete orphans and mark sync complete
               for {
-                deleted <- ragService.pruneDocuments(keep, inScope)
+                deleted <- ragService.pruneDocuments(keep, principal.collectionScope, scope.sourceName)
                 _ <- ragService.markSyncComplete()
               } yield response("Sync completed", deleted, None)
             }

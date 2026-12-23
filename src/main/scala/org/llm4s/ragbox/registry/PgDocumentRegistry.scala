@@ -382,19 +382,25 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  /** Computed in SQL, so the registry's ids are never all loaded into memory. */
-  override def findOrphans(keepIds: Set[String]): IO[Seq[String]] = ConnectionPool.withConnection(dataSource) { connection =>
+  /** Computed in SQL, so entries that are kept or out of scope are never loaded into memory. */
+  override def findOrphans(
+    keepIds: Set[String],
+    collections: CollectionScope,
+    source: Option[String]
+  ): IO[Seq[DocumentEntry]] = ConnectionPool.withConnection(dataSource) { connection =>
+    val conditions = Condition("NOT (document_id = ANY(?))", connection.createArrayOf("text", keepIds.toArray[AnyRef])) ::
+      inScope(connection, collections) ++ source.toList.map(Condition("source_id = ?", _))
     val stmt = connection.prepareStatement(
-      "SELECT document_id FROM document_registry WHERE NOT (document_id = ANY(?)) ORDER BY indexed_at"
+      s"SELECT $EntryColumns FROM document_registry WHERE ${conditions.map(_.sql).mkString(" AND ")} ORDER BY indexed_at"
     )
     try {
-      stmt.setArray(1, connection.createArrayOf("text", keepIds.toArray[AnyRef]))
+      conditions.flatMap(_.values).zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
       val rs = stmt.executeQuery()
-      val ids = scala.collection.mutable.ArrayBuffer.empty[String]
+      val entries = scala.collection.mutable.ArrayBuffer.empty[DocumentEntry]
       while (rs.next()) {
-        ids += rs.getString("document_id")
+        entries += rowToEntry(rs)
       }
-      ids.toSeq
+      entries.toSeq
     } finally {
       stmt.close()
     }

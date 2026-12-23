@@ -75,8 +75,9 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def clear(): IO[Unit] =
     IO(documents.clear())
 
-  override def findOrphans(keepIds: Set[String]): IO[Seq[String]] =
-    IO.pure(documents.keys.filterNot(keepIds.contains).toSeq)
+  override def findOrphans(keepIds: Set[String], collections: CollectionScope, source: Option[String]): IO[Seq[DocumentEntry]] =
+    IO.pure(documents.values.toSeq.filter(e =>
+      !keepIds(e.documentId) && collections(e.collection.getOrElse("default")) && source.forall(s => e.sourceId.contains(s))))
 
   override def getSyncInfo(): IO[SyncInfo] =
     IO.pure(SyncInfo(lastSyncTime))

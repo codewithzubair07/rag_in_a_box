@@ -231,29 +231,25 @@ class RAGService(
 
   def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = documents.listSourceDocumentIds(sourceId)
 
-  def pruneDocuments(keepDocumentIds: Set[String]): IO[Int] = documents.pruneDocuments(keepDocumentIds)
+  /** The documents a sync would prune (see `DocumentRegistry.findOrphans`). */
+  def findOrphanedDocuments(keepIds: Set[String], collections: CollectionScope, source: Option[String]): IO[Seq[DocumentEntry]] =
+    documentRegistry.findOrphans(keepIds, collections, source)
 
   /**
-   * The documents a scoped sync would prune: those `inScope` that are not in `keepIds`. The
-   * scope is checked on each orphan's registry entry, so a document written meanwhile outside the
-   * scope (an upload, another source's) is never a candidate.
+   * Delete the documents [[findOrphanedDocuments]] finds. One that fails to delete, or changes
+   * before its lock is held, is skipped.
+   *
+   * @return how many were deleted
    */
-  def findOrphanedDocuments(keepIds: Set[String], inScope: DocumentEntry => Boolean): IO[Seq[String]] =
-    findOrphanedDocuments(keepIds).flatMap { orphans =>
-      if (orphans.isEmpty) IO.pure(Seq.empty)
-      else getDocumentEntries(orphans).map(_.filter(inScope).map(_.documentId))
-    }
-
-  /** Delete the documents [[findOrphanedDocuments]] finds; returns how many were deleted. */
-  def pruneDocuments(keepIds: Set[String], inScope: DocumentEntry => Boolean): IO[Int] =
-    findOrphanedDocuments(keepIds).flatMap { orphans =>
-      // Every entry is read before the first delete, which may wait
-      (if (orphans.isEmpty) IO.pure(Seq.empty[DocumentEntry]) else getDocumentEntries(orphans))
-        .flatMap(_.filter(inScope).toList.traverse { picked =>
-          deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)
-        })
-        .map(_.count(identity))
-    }
+  def pruneDocuments(
+    keepIds: Set[String],
+    collections: CollectionScope = CollectionScope.All,
+    source: Option[String] = None
+  ): IO[Int] =
+    // Every entry is read before the first delete, which may wait
+    findOrphanedDocuments(keepIds, collections, source).flatMap(_.toList.traverse { picked =>
+      deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)
+    }).map(_.count(identity))
 
   def ingestWithPermissions(
     collectionPath: String,
@@ -306,8 +302,6 @@ class RAGService(
     documentRegistry.listReadablePage(collections, auth, collection, search, offset, limit)
 
   def getDocumentEntries(documentIds: Seq[String]): IO[Seq[DocumentEntry]] = documentRegistry.getMultiple(documentIds)
-
-  def findOrphanedDocuments(keepIds: Set[String]): IO[Seq[String]] = documentRegistry.findOrphans(keepIds)
 
   def listCollections: IO[Seq[String]] = documentRegistry.listCollections()
 
