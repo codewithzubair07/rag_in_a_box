@@ -11,13 +11,19 @@ import scala.jdk.CollectionConverters._
 
 /** The formatted messages a class logs while the resource is open. */
 final class LogCapture private (events: ConcurrentLinkedQueue[ILoggingEvent]) {
+  /** The messages of the exceptions logged. Suites run in parallel: look for one only your test raises. */
+  def causes: IO[List[String]] =
+    IO(events.asScala.toList.flatMap(e => Option(e.getThrowableProxy)).flatMap(t => Option(t.getMessage)))
+
   def messages: IO[List[String]] = IO(events.asScala.toList.map(_.getFormattedMessage))
 }
 
 object LogCapture {
-  def of(cls: Class[?]): Resource[IO, LogCapture] =
+  def of(cls: Class[?]): Resource[IO, LogCapture] = of(cls.getName)
+
+  def of(loggerName: String): Resource[IO, LogCapture] =
     Resource.make(IO {
-      val logger = LoggerFactory.getLogger(cls).asInstanceOf[Logger]
+      val logger = LoggerFactory.getLogger(loggerName).asInstanceOf[Logger]
       val events = new ConcurrentLinkedQueue[ILoggingEvent]
       val appender = new AppenderBase[ILoggingEvent] {
         override def append(event: ILoggingEvent): Unit = { events.add(event); () }

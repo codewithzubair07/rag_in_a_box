@@ -175,7 +175,7 @@ object ChatRoutes {
             events = ragService.chatStreamAs(principal, exchange.question, exchange.history, exchange.session.collectionPattern)
           )(
             onCompleted = exchange.storeAnswer(_, _, Some(queryId)).void,
-            onFailed = exchange.storeFailure(_, _, Some(queryId)).void
+            onFailed = exchange.storeFailure(_, _, Some(queryId)).map(_._1)
           )
         }
       }

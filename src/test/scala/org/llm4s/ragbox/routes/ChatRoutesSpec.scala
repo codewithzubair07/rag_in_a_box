@@ -15,7 +15,7 @@ import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.ChatSessionRegistry
 import org.llm4s.ragbox.service.InvalidRequestError
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
-import org.llm4s.ragbox.testkit.{InMemoryQueryLogRegistry, MockRAGService, PgVectorFixture, TestAuth, TestFixtures}
+import org.llm4s.ragbox.testkit.{InMemoryQueryLogRegistry, LogCapture, MockRAGService, PgVectorFixture, TestAuth, TestFixtures}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -421,6 +421,14 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         Seq(("failed", Some("docs"), Some("ann"), Some("internal detail")))
       messages.take(4).map(_.queryLogId) shouldBe Seq(None, None, None, Some(logged.head.id))
       nextHistory shouldBe (Nil, 2)
+    }
+
+    it should "write an unexpected failure to the application log once" in withContainers { pg =>
+      val detail = s"only in the log of $endpoint"
+      val causes = run((chat(freshDatabase(pg)), LogCapture.of("org.llm4s.ragbox.errors")).tupled.use { case (c, log) =>
+        c.newSession().flatMap(id => IO(c.rag.setError(new RuntimeException(detail))) *> ask(c, id, "q")) *> log.causes
+      })
+      causes.count(_ == detail) shouldBe 1
     }
 
     it should "log a latency that a change of the server's clock does not skew" in withContainers { pg =>

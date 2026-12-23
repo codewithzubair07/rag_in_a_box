@@ -30,13 +30,14 @@ object AnswerSse {
    * @param queryId     the query-log id, repeated in `complete`
    * @param onCompleted run with the answer and its latency in milliseconds, before the `answer`
    *                    event: logging the query, storing a chat reply
-   * @param onFailed    run with the failure and its latency, before the `error` event
+   * @param onFailed    run with the failure and its latency, before the `error` event; returns what
+   *                    the client is told ([[ErrorHandling.clientMessage]])
    */
   def response(
     start: Json,
     queryId: String,
     events: Stream[IO, AnswerEvent]
-  )(onCompleted: (QueryResponse, Int) => IO[Unit], onFailed: (Throwable, Int) => IO[Unit]): Response[IO] = {
+  )(onCompleted: (QueryResponse, Int) => IO[Unit], onFailed: (Throwable, Int) => IO[String]): Response[IO] = {
     val body: Stream[IO, String] = Stream.eval(IO.monotonic).flatMap { started =>
       val elapsedMs = IO.monotonic.map(now => (now - started).toMillis.toInt)
       Stream.emit(format("start", start)) ++ events.attempt.flatMap {
@@ -52,10 +53,9 @@ object AnswerSse {
             Stream.emits(answer.usage.toSeq.map(usage => format("usage", QueryUsageEvent(usage).asJson))) ++
             Stream.emit(format("complete", QueryCompleteEvent(queryId, answer.contexts.size).asJson))
         case Left(e) =>
-          Stream.exec(elapsedMs.flatMap(onFailed(e, _))) ++
-            Stream.eval(ErrorHandling.clientMessage(e, "Query failed")).map { message =>
-              format("error", QueryErrorEvent("query_failed", message).asJson)
-            }
+          Stream.eval(elapsedMs.flatMap(onFailed(e, _))).map { message =>
+            format("error", QueryErrorEvent("query_failed", message).asJson)
+          }
       }
     }
     // Raw UTF-8: an entity encoder would pick the circe one and JSON-quote every event

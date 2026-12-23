@@ -113,7 +113,8 @@ object QueryRoutes {
               onCompleted = (answer, latencyMs) =>
                 logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId, latencyMs, plan, Right(answer)),
               onFailed = (error, latencyMs) =>
-                logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId, latencyMs, plan, Left(error))
+                logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId, latencyMs, plan, Left(error)) *>
+                  ErrorHandling.clientMessage(error, "Query failed")
             )
         }
       } yield response
