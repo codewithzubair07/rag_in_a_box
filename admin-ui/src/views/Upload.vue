@@ -198,13 +198,16 @@ async function submitUrl() {
       return acc
     }, {} as Record<string, string>)
 
+    // This endpoint takes the collection as metadata
+    if (collection.value) metadataObj.collection = collection.value
+
     const result = await ingestionApi.ingestUrl(
       url.value.trim(),
       Object.keys(metadataObj).length > 0 ? metadataObj : undefined
     )
     if (result.documentsFailed > 0) {
       setError(
-        'The server could not fetch or index this page. Check that the address is right and that the server can reach it.',
+        'The server could not fetch or index this page. Check that the address is right, that the server can reach it, and that the collection exists.',
         'Failed to ingest URL'
       )
       return
@@ -371,7 +374,6 @@ function formatFileSize(bytes: number): string {
         </v-window>
 
         <v-text-field
-          v-if="tab !== 'url'"
           v-model="collection"
           label="Collection (optional)"
           placeholder="default"

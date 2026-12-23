@@ -28,11 +28,12 @@ function result(counts: Record<string, number>) {
   }
 }
 
-async function submitUrl(url: string) {
+async function submitUrl(url: string, collection = '') {
   const wrapper = mount(Upload, { global: { plugins: [createPinia()] } })
   await wrapper.findAll('[role="tab"]').find((t) => t.text() === 'URL')!.trigger('click')
   await flushPromises()
   await wrapper.get('input[placeholder="https://example.com/document.html"]').setValue(url)
+  await wrapper.get('input[placeholder="default"]').setValue(collection)
   await wrapper.findAll('button').find((b) => b.text() === 'Ingest URL')!.trigger('click')
   await flushPromises()
   return wrapper
@@ -88,12 +89,11 @@ describe('Upload view, from a URL', () => {
     expect(wrapper.text()).not.toContain('Success!')
   })
 
-  it('does not offer a collection, which the endpoint does not take', async () => {
-    const wrapper = mount(Upload, { global: { plugins: [createPinia()] } })
-    expect(wrapper.text()).toContain('Collection (optional)')
+  it('sends the collection as metadata', async () => {
+    post.mockResolvedValue(result({ documentsAdded: 1 }))
 
-    await wrapper.findAll('[role="tab"]').find((t) => t.text() === 'URL')!.trigger('click')
+    await submitUrl('https://example.com/a', 'team')
 
-    expect(wrapper.text()).not.toContain('Collection (optional)')
+    expect(post.mock.calls[0][1]).toEqual({ urls: ['https://example.com/a'], metadata: { collection: 'team' } })
   })
 })
