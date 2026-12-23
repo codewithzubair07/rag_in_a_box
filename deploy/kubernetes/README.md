@@ -38,6 +38,7 @@ kubectl apply -f ingress.yaml
 
 PostgreSQL is now version 18, and does not start on the volume of an older version. See
 [how to move the data or stay on 15](../../docs/production-deployment.md#postgres-18).
+If you come from the image `9e5427d`, also [check these settings](../../docs/production-deployment.md#from-9e5427d).
 
 ## Files
 

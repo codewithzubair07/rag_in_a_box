@@ -34,8 +34,8 @@ postgresql:
 # Security and API keys
 secrets:
   security:
-    jwtSecret: "your-32-character-jwt-secret-key"
-    adminPassword: "your-admin-password"
+    jwtSecret: "<output of: openssl rand -base64 32>"     # placeholders are rejected
+    adminPassword: "<a password of 12+ characters>"
   apiKeys:
     openai: "sk-your-openai-api-key"
 EOF
@@ -49,8 +49,7 @@ helm install ragbox ./deploy/helm/ragbox -f my-values.yaml
 ```bash
 helm install ragbox ./deploy/helm/ragbox \
   --set postgresql.auth.password=devpassword \
-  --set secrets.security.jwtSecret=dev-jwt-secret-32-characters!! \
-  --set secrets.security.adminPassword=admin123 \
+  --set secrets.security.adminPassword=admin-password \
   --set secrets.apiKeys.openai=sk-your-key
 ```
 
@@ -283,7 +282,8 @@ helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 
 The bundled PostgreSQL is now version 18. It does not start on the volume of an older version: first
 [move the data](../../../docs/production-deployment.md#postgres-18), or stay on 15 with
-`postgresql.image.tag: pg15`.
+`postgresql.image.tag: pg15`. If you come from the image `9e5427d`, also
+[check these settings](../../../docs/production-deployment.md#from-9e5427d).
 
 ## Uninstalling
 

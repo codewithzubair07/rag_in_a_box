@@ -393,13 +393,13 @@ kubectl create namespace ragbox
 kubectl create secret generic ragbox-secrets \
   --namespace ragbox \
   --from-literal=pg-user="rag" \
-  --from-literal=jwt-secret="your-jwt-secret" \
-  --from-literal=admin-password="your-admin-password" \
-  --from-literal=pg-password="your-db-password" \
+  --from-literal=jwt-secret="$(openssl rand -base64 32)" \
+  --from-literal=admin-password="$(openssl rand -base64 16)" \
+  --from-literal=pg-password="$(openssl rand -base64 24)" \
   --from-literal=openai-api-key="sk-..."
 
-# Apply manifests
-kubectl apply -f deploy/kubernetes/
+# Apply manifests (not the whole directory: secret.yaml would overwrite the secrets with placeholders)
+kubectl apply -f deploy/kubernetes/configmap.yaml -f deploy/kubernetes/postgres.yaml -f deploy/kubernetes/api.yaml
 
 # Check status
 kubectl get pods -n ragbox
@@ -546,6 +546,18 @@ pg_restore -U rag -h localhost -d ragdb ragbox_backup.dump
 See [troubleshooting.md](troubleshooting.md) for common issues and solutions.
 
 ## Upgrading
+
+### From the image `9e5427d` {#from-9e5427d}
+
+The Helm chart and the Kubernetes manifests used this image by default until December 2026. Before you
+upgrade from it, also check these settings:
+
+- **`ADMIN_PASSWORD`** (Helm: `secrets.security.adminPassword`) must have 12 characters or more, and must not
+  be a placeholder from the examples; the same goes for `JWT_SECRET`, with 32 characters. Otherwise the server
+  does not start. Changing `ADMIN_PASSWORD` does not change the password of an admin user who already
+  exists: sign in with the old one, and then change it.
+- **`ALLOWED_ORIGINS`** (Helm: `config.cors.allowedOrigins`): if it was not set, browser apps on any origin
+  could call the API. Now they cannot, unless you list their origins.
 
 ### Bundled database: PostgreSQL 15 to 18 {#postgres-18}
 
