@@ -3,11 +3,9 @@ package org.llm4s.ragbox.db
 import cats.effect.{IO, Resource}
 import org.flywaydb.core.Flyway
 
-import java.io.PrintWriter
 import java.lang.reflect.{InvocationHandler, InvocationTargetException, Method, Proxy}
 import java.sql.Connection
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.logging.Logger
 import javax.sql.DataSource
 import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
@@ -99,20 +97,11 @@ object Migrations {
    * connection it opens as its main connection and opens one more to migrate with, so Flyway runs
    * on the lock's connection plus one other, as many as it would use on its own.
    */
-  private[db] final class LockedFirst(underlying: DataSource, first: Connection) extends DataSource {
+  private[db] final class LockedFirst(underlying: DataSource, first: Connection) extends DelegatingDataSource(underlying) {
     private val handedOut = new AtomicBoolean(false)
 
     override def getConnection(): Connection =
       if (handedOut.compareAndSet(false, true)) unclosable(first) else underlying.getConnection()
-    override def getConnection(username: String, password: String): Connection =
-      underlying.getConnection(username, password)
-    override def getLogWriter: PrintWriter = underlying.getLogWriter
-    override def setLogWriter(out: PrintWriter): Unit = underlying.setLogWriter(out)
-    override def setLoginTimeout(seconds: Int): Unit = underlying.setLoginTimeout(seconds)
-    override def getLoginTimeout: Int = underlying.getLoginTimeout
-    override def getParentLogger: Logger = underlying.getParentLogger
-    override def unwrap[T](iface: Class[T]): T = underlying.unwrap(iface)
-    override def isWrapperFor(iface: Class[?]): Boolean = underlying.isWrapperFor(iface)
   }
 
   /** `conn`, with `close()` a no-op. */

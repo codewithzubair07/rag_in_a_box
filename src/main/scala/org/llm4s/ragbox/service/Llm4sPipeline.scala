@@ -158,6 +158,16 @@ object Llm4sPipeline {
   }
 
   /**
+   * The length of the vectors the configured embedding model returns, if known. llm4s's model table
+   * comes first: llm4s sends `embedding.dimensions` to no provider, so it cannot shorten a known
+   * model's vectors, and only says what an unknown model returns.
+   */
+  def embeddingDimensions(config: AppConfig, registry: ProviderRegistry): Option[Int] =
+    registry.resolveEmbedding(registry.canonicalEmbeddingId(config.embedding.providerId)).toOption
+      .flatMap(_.dimensionsOf(ModelName(config.embedding.model)))
+      .orElse(config.embedding.dimensions)
+
+  /**
    * A chunker for `strategy`, built the way llm4s's `RAG` builds its own: the semantic chunker
    * embeds sentences with the configured embedding provider, every other strategy is
    * `ChunkerFactory.create`. ragbox chunks each document once - with the strategy its collection

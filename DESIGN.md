@@ -255,6 +255,10 @@ retires the old pipeline in the pool.
 - **llm4s owns** its tables: the vector table (`PG_TABLE_NAME`, default `rag_embeddings`), the
   keyword table and the permission tables (`llm4s_collections`, `llm4s_principals`, ...). It
   creates them after the migrations run.
+- **`VectorIndex`** creates llm4s's HNSW index on an empty vector table at startup, under an advisory
+  lock. In permission mode it also repeats a vector search without the index when it found fewer than
+  topK chunks: pgvector filters after its index scan, which gives up at a limit, so a user who may read
+  few documents would lose results.
 
 | Table | Owner component |
 |---|---|
