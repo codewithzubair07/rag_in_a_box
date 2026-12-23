@@ -271,7 +271,8 @@ kubectl logs -l app.kubernetes.io/component=api -n ragbox
    WHERE tablename = 'rag_embeddings';
    ```
 
-   The table and its indexes are created by llm4s.
+   One of them should be a `USING hnsw` index. If not, see
+   [Vector Index](production-deployment.md#vector-index).
 
 2. Analyze table:
    ```sql

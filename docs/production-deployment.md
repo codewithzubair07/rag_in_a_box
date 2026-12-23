@@ -126,7 +126,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `LLM_TEMPERATURE` | `0.1` | Temperature answers are generated at (`/query` and chat) |
 | `EMBEDDING_PROVIDER` | `openai` | Embedding provider (openai, voyage, ollama) |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |
-| `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions |
+| `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions; needed for the [vector index](#vector-index) with a model that is not in the table |
 | `EMBEDDING_BASE_URL` | - | Embedding provider endpoint when not the default |
 
 ### RAG Settings
@@ -239,15 +239,62 @@ ALTER SYSTEM SET effective_cache_size = '6GB';
 ALTER SYSTEM SET maintenance_work_mem = '512MB';
 ALTER SYSTEM SET work_mem = '256MB';
 
--- HNSW index settings (adjust based on data size)
+-- More workers for large scans
 ALTER SYSTEM SET max_parallel_workers_per_gather = 4;
 ```
 
-The vector/keyword table (`PG_TABLE_NAME`, default `rag_embeddings`) and the
-`llm4s_collections` / `llm4s_principals` tables are created by llm4s with its own indexes;
-ragbox's Flyway migrations manage only ragbox's tables. Inspect the existing indexes
-(`\d rag_embeddings` in `psql`) before adding any by hand, and prefer tuning PostgreSQL memory
-settings first.
+The vector table (`PG_TABLE_NAME`, default `rag_embeddings`) and the
+`llm4s_collections` / `llm4s_principals` tables are created by llm4s with their own indexes;
+ragbox's Flyway migrations manage only ragbox's tables. The one index you may have to add by hand
+is the vector index.
+
+### Vector Index
+
+Without an index, a vector search compares the query with every vector it may see, so it gets slower
+as documents are added. At startup, the server creates a pgvector HNSW index when the vector table is
+empty, and PostgreSQL keeps it up to date from then on. The index needs disk space: 156 MB for 20,000
+vectors of 1,536 dimensions in one test.
+
+**Results are approximate with the index.** A search can miss some of the closest chunks: in the same
+test, searches found 94% of the true top 10. In permission mode, when a search with the index finds fewer
+chunks than it asked for, the server repeats it without the index, so users who may read few documents
+still get all the results there are. Such a search takes longer.
+
+**Existing installations.** The server does not build the index on a table that already holds vectors,
+because that blocks writes. It logs a hint at each start instead. To build the index while the server
+runs (here for 1,536 dimensions; replace both the table name and every `1536` with yours):
+
+```sql
+CREATE INDEX CONCURRENTLY idx_rag_embeddings_hnsw_1536 ON rag_embeddings
+  USING hnsw ((embedding::vector(1536)) vector_cosine_ops)
+  WITH (m = 16, ef_construction = 64)
+  WHERE embedding_dim = 1536;
+```
+
+The expression and the `WHERE` clause must be exactly these, or searches do not use the index. To see
+which dimensions the table holds: `SELECT embedding_dim, count(*) FROM rag_embeddings GROUP BY 1;`
+
+If the command fails or is cancelled, it leaves an invalid index that slows down writes and is never
+searched. Check for one, drop it, and run the command again:
+
+```sql
+SELECT indexrelid::regclass FROM pg_index
+WHERE indrelid = 'rag_embeddings'::regclass AND NOT indisvalid;
+
+DROP INDEX CONCURRENTLY idx_rag_embeddings_hnsw_1536;
+```
+
+An index that is still being built is also listed as invalid.
+
+**Dimensions.** The index is for one vector length: the one llm4s's model table has for
+`EMBEDDING_MODEL`, or `EMBEDDING_DIMENSIONS` for a model that is not in the table. If neither is known,
+the server creates no index and logs a warning.
+
+- **More than 2,000 dimensions** (for example `text-embedding-3-large`, with 3,072): pgvector cannot
+  build this index, so the server logs a warning and searches compare every vector.
+- **After a change of embedding model**, the old index covers only vectors of the old length. If you
+  delete all documents and restart with the new model before ingesting again, the server creates the new
+  index. Otherwise create it with the command above. The old index can then be dropped.
 
 ## Docker Compose Production Setup
 

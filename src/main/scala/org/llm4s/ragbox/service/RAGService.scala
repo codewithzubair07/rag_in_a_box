@@ -9,6 +9,7 @@ import org.llm4s.rag.RAG
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.auth.{PermissionContext, Principal}
 import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
+import org.llm4s.ragbox.db.VectorIndex
 import org.llm4s.ragbox.service.Llm4sPipeline.{ChatTurn, PipelineSettings}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry}
@@ -510,6 +511,7 @@ object RAGService {
       lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
       service = new RAGService(config, registry, chunks, None, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
       _ <- warmUp(service)
+      _ <- VectorIndex.ensure(dataSource, config.database.tableName, Llm4sPipeline.embeddingDimensions(config, providerRegistry))
     } yield service
 
   /**
@@ -537,7 +539,8 @@ object RAGService {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
       lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
-      service = new RAGService(config, registry, chunks, Some(searchIndex), providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
+      index <- RagPipelines.blockingResult(VectorIndex.withExactFallback(searchIndex, dataSource, config.database.tableName))
+      service = new RAGService(config, registry, chunks, Some(index), providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
       // Every ingest in permission mode needs the default collection, and vectors left without
       // a collection by earlier versions are unsearchable until migrated into it.
       migrated <- service.ensureDefaultCollection
@@ -547,6 +550,7 @@ object RAGService {
       restored <- service.documents.restoreReaders
       _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest, $restored documents in the document registry")))
       _ <- warmUp(service)
+      _ <- VectorIndex.ensure(dataSource, config.database.tableName, Llm4sPipeline.embeddingDimensions(config, providerRegistry))
     } yield service
 
   /**
