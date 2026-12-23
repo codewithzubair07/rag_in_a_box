@@ -1366,7 +1366,7 @@ paths:
     put:
       tags: [Collections]
       summary: Replace who may query a collection
-      description: "Auth: admin. An empty list makes the collection public. 404 if the collection does not exist; 409 if an `id:<n>` is not in its current list."
+      description: "Auth: admin. An empty list makes the collection public. 404 if the collection does not exist; 409 if an `id:<n>` is not in its current list, or if that list is not `expectedQueryableBy`."
       parameters:
         - $ref: '#/components/parameters/CollectionPath'
       requestBody:
@@ -1383,6 +1383,12 @@ paths:
                   items:
                     type: string
                   example: ["user:alice", "group:engineering", "id:17"]
+                expectedQueryableBy:
+                  type: array
+                  description: "`queryableBy` as you read it (empty for a public collection). If the list is another one now, the answer is 409 and nothing changes. Without this field the list is not checked."
+                  items:
+                    type: integer
+                  example: [4, 17]
       responses:
         '200':
           description: Updated collection

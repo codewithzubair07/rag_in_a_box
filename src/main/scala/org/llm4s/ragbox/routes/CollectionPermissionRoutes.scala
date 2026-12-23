@@ -45,7 +45,8 @@ object CollectionPermissionRoutes {
   )
 
   case class UpdatePermissionsRequest(
-    queryableBy: Seq[String] // External principal IDs, or "id:<n>" for an entry already in the list
+    queryableBy: Seq[String], // External principal IDs, or "id:<n>" for an entry already in the list
+    expectedQueryableBy: Option[Set[Int]] = None // The list as the client read it; 409 if it is another one now
   )
 
   case class CollectionResponse(
@@ -168,6 +169,9 @@ object CollectionPermissionRoutes {
         body <- req.as[UpdatePermissionsRequest]
         path <- parsePath(pathStr)
         collection <- requireCollection(collectionStore, path)
+        // shortcut: a change between this check and the write is still lost, use updateVisibility(path, visibility, expected) once an llm4s release has llm4s/llm4s#4254
+        _ <- IO.raiseWhen(body.expectedQueryableBy.exists(_ != collection.queryableBy.map(_.value)))(
+          ConflictError(s"The access list of '${path.value}' has changed since you read it. Nothing was saved"))
         // An entry whose principal was deleted has no name: it can only be kept by its id
         (keptIds, names) = body.queryableBy.partition(_.startsWith("id:"))
         current = collection.queryableBy.map(id => s"id:${id.value}" -> id).toMap

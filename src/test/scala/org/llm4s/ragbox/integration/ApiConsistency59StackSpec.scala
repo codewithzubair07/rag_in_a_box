@@ -133,6 +133,49 @@ class ApiConsistency59StackSpec extends AnyFlatSpec with Matchers with PgVectorF
     }
   }
 
+  it should "change nothing if the list is not the one the client read" in withFixture { f =>
+    def ids(j: Json): Set[Int] = j.hcursor.get[Set[Int]]("queryableBy").toOption.get
+    def save(entries: Seq[String], expected: Option[Json]): IO[(Status, Json)] =
+      f.run(put("/api/v1/collections/hr/permissions",
+        Json.fromFields(Seq("queryableBy" -> entries.asJson) ++ expected.map("expectedQueryableBy" -> _))))
+    val read = f.run(get("/api/v1/collections/hr")).map(r => ids(r._2))
+    // Someone else sets the list to `now` after the client read `before`
+    def refused(now: Seq[String], before: Set[Int], entries: String*): IO[Unit] =
+      for {
+        current <- save(now, None).map(r => ids(r._2))
+        stale <- save(entries, Some(before.asJson))
+        unchanged <- read
+      } yield {
+        stale._1 shouldBe Status.Conflict
+        str(stale._2, "message") shouldBe Some("The access list of 'hr' has changed since you read it. Nothing was saved")
+        unchanged shouldBe current
+      }
+    for {
+      created <- f.run(post("/api/v1/collections", Json.obj("path" -> "hr".asJson, "queryableBy" -> List("user:a", "user:b").asJson)))
+      before = ids(created._2)
+      _ <- refused(Seq("user:a", "user:b", "user:c"), before, "user:a") // added
+      _ <- refused(Seq("user:a", "user:b", "user:c"), before) // added, and the save would make it public
+      _ <- refused(Seq("user:a"), before, "user:a", "user:b", "user:new") // removed
+      _ <- refused(Nil, before, "user:a") // emptied
+      _ <- refused(Seq("user:a"), Set.empty) // was public, and has been restricted
+      noPrincipal <- f.status(get("/api/v1/principals/lookup/user:new"))
+      _ <- save(Seq("user:a", "user:b"), None)
+      invalid <- List("[\"user:a\"]", "7", "[null]").traverse(json => save(Nil, Some(io.circe.parser.parse(json).toOption.get)).map(_._1))
+      afterInvalid <- read
+      // The order does not matter, and an empty list matches a public collection
+      emptied <- save(Nil, Some(before.toSeq.sorted.reverse.asJson))
+      restricted <- save(Seq("user:a"), Some(Json.arr()))
+    } yield {
+      noPrincipal shouldBe Status.NotFound
+      invalid.toSet shouldBe Set(Status.BadRequest)
+      afterInvalid shouldBe before
+      emptied._1 shouldBe Status.Ok
+      ids(emptied._2) shouldBe empty
+      restricted._1 shouldBe Status.Ok
+      ids(restricted._2) should have size 1
+    }
+  }
+
   // ------------------------------------------------------------ sync sources
 
   private def upsert(id: String, source: Option[String]): Request[IO] =
