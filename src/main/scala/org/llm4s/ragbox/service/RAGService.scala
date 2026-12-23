@@ -499,7 +499,9 @@ object RAGService {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
       lock <- documentLock.fold(DocumentLock.forDatabase(config.database, metrics.map(_.poolTracker)))(IO.pure)
-      index <- RagPipelines.blockingResult(VectorIndex.withExactFallback(searchIndex, dataSource, config.database.tableName))
+      index <- RagPipelines.blockingResult(VectorIndex.forSearches(
+        searchIndex, dataSource, config.database.tableName, registry, count => metrics.foreach(_.searchChunksDropped(count))
+      ))
       service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics)
       // Ingests that name no collection need the default one, and vectors left without a
       // collection by earlier versions are unsearchable until moved into one.
@@ -507,6 +509,7 @@ object RAGService {
       _ <- IO.whenA(migrated > 0)(
         IO(logger.info(s"Moved $migrated vectors without a collection into theirs, or '$DefaultCollection'"))
       )
+      _ <- service.documents.registerUnregistered
       restored <- service.documents.restoreReaders
       _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest, $restored documents in the document registry")))
       _ <- warmUp(service)

@@ -676,7 +676,22 @@ changes for you.
 - **Send documents with `readableBy` again** if you sent them while the server ran without permissions.
   It did not store who may read them, so everybody who may query their collection can.
 - **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
-  the old version can still be there, and searches find it. Sending the document again works too.
+  the old version can still be in the index. [Searches no longer find it](#checked-results). Sending the document
+  again works too.
+
+### Search results are checked against the documents {#checked-results}
+
+What a search finds is returned, or given to the model, only if the document is registered, in that
+collection, and open to the caller. There is nothing to set. At each start the server looks for documents whose
+vectors and registration disagree, which only old versions left behind, and logs a warning with their number
+and up to ten ids:
+
+- **Not registered, from a configured source of an early version:** it is registered now, so it is still found, and also
+  listed. A sync that deletes what it does not list can now delete it.
+- **Registered in another collection than its vectors are in:** it is registered where searches found it. Send it
+  again to move it.
+- **Deleted by an old version that left its vectors, or never completely indexed:** searches no longer find it. Delete it
+  by id to remove the vectors, or send it again.
 
 ### The text of each document is stored
 

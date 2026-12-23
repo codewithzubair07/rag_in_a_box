@@ -495,6 +495,58 @@ final class DocumentIngestion(
   }
 
   /**
+   * At startup, before [[restoreReaders]]: make sure that every document searches found before they were checked
+   * against the registry is registered where its vectors are. Two kinds of documents of earlier versions were not:
+   *  - Ingestion sources once wrote vectors without a registry entry. They are registered. Vectors
+   *    written into a collection have ids of their own, and always had an entry: without one the document was
+   *    deleted while the server ran without permissions, which left them, or its first ingest did not finish.
+   *    Those are only logged, so from here on no entry means deleted.
+   *  - Vectors without a collection were once moved to the default one, whatever collection the entry named.
+   *
+   * Both are marked incomplete, so that [[repairIncomplete]] describes the vectors and the next upsert indexes them again.
+   */
+  def registerUnregistered: IO[Unit] =
+    dataSource.traverse_ { ds =>
+      ConnectionPool.withTransaction(ds) { conn =>
+        // One statement, so that it scans the vectors once, and sees them and the entries at the same moment
+        Using.resource(conn.prepareStatement(
+          s"""WITH held AS MATERIALIZED (
+             |  SELECT DISTINCT v.metadata->>'docId' AS doc, NULLIF(c.path, '$DefaultCollection') AS collection,
+             |    COALESCE(v.readable_by, '{${DocumentIngestion.Nobody.mkString}}') AS readable_by,
+             |    v.id = concat('coll-', c.id, '-', v.metadata->>'docId', '-chunk-', v.metadata->>'chunkIndex') AS by_collection
+             |  FROM ${config.database.tableName} v JOIN llm4s_collections c ON c.id = v.collection_id
+             |), missing AS (
+             |  SELECT * FROM held WHERE doc IS NOT NULL AND NOT EXISTS (SELECT 1 FROM document_registry WHERE document_id = doc)
+             |), registered AS (
+             |  INSERT INTO document_registry (document_id, content_hash, collection, readable_by)
+             |  SELECT DISTINCT ON (doc) doc, ?, collection, readable_by FROM missing WHERE NOT by_collection ORDER BY doc
+             |  ON CONFLICT DO NOTHING RETURNING document_id
+             |), elsewhere AS (
+             |  UPDATE document_registry r SET content_hash = ?
+             |  WHERE r.content_hash <> ? AND r.document_id IN (SELECT doc FROM held) AND NOT EXISTS (
+             |    SELECT 1 FROM held WHERE doc = r.document_id AND collection IS NOT DISTINCT FROM NULLIF(r.collection, '$DefaultCollection'))
+             |  RETURNING document_id
+             |) SELECT ARRAY(SELECT document_id FROM registered), ARRAY(SELECT document_id FROM elsewhere),
+             |  ARRAY(SELECT doc FROM missing EXCEPT SELECT document_id FROM registered)""".stripMargin
+        )) { stmt =>
+          (1 to 3).foreach(stmt.setString(_, DocumentIngestion.IncompleteHash))
+          Using.resource(stmt.executeQuery()) { rs =>
+            rs.next()
+            def ids(column: Int): Seq[String] = rs.getArray(column).getArray.asInstanceOf[Array[String]].toSeq
+            (ids(1), ids(2), ids(3))
+          }
+        }
+      }.flatMap { case (registered, elsewhere, deleted) =>
+        def log(ids: Seq[String], what: String) =
+          IO.whenA(ids.nonEmpty)(IO(DocumentIngestion.logger.warn(s"${ids.size} documents $what: ${ids.sorted.take(10).mkString(", ")}")))
+        log(registered, "were indexed by an earlier version without being registered, and are registered now") *>
+          log(elsewhere, "were registered in another collection than the one searches found them in, and are registered in that one now") *>
+          log(deleted, "have vectors but are not registered: they were deleted, or their first ingest did not finish. Searches no longer " +
+            "find them. Delete them by id to remove the vectors, or send them again")
+      }
+    }
+
+  /**
    * At startup: give registry entries with no readers the ones their vectors have,
    * and repair the entries of interrupted ingests ([[repairIncomplete]]). Servers from before the
    * registry recorded readers left entries without them, and the document endpoints would take

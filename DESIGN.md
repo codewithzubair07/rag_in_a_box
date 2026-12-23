@@ -155,6 +155,19 @@ returns chunks from collections whose `queryableBy` admits them and documents wh
 does. Administrators query unrestricted. The document endpoints apply the same rule to registry
 entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
 
+**What a search finds is then checked against the registry**, as vectors can be older than the document.
+`VectorIndex.forSearches` wraps llm4s's `SearchIndex`, so this covers search, answers, chat and streams,
+before reranking and before the model is called. A chunk is left out, for any caller, unless its document is
+registered in the collection the chunk is in, and `readableTo` admits the caller:
+
+- One query for each index search (a hybrid search has two), by primary keys. If it fails, the whole search fails.
+- An access token searches as an administrator within its collections, so its limit is the collection check.
+- During an update only readers of both versions find the document, and during a move nobody does.
+- No registry entry means deleted. At startup `DocumentIngestion.registerUnregistered` registers what early
+  versions indexed without an entry.
+- Dropped chunks are counted in `ragbox_search_chunks_dropped_total`. They are not replaced by others, so a search can
+  return fewer than topK.
+
 ## Metrics
 
 `metrics/AppMetrics` is a server's Prometheus registry, which llm4s's `PrometheusMetrics` reports the
@@ -265,7 +278,7 @@ retires the old pipeline in the pool.
 - **`VectorIndex`** creates llm4s's HNSW index on an empty vector table at startup, under an
   advisory lock. It also repeats a vector search without the index when it found fewer than topK
   chunks: pgvector filters after its index scan, which gives up at a limit, so a user who may read
-  few documents would lose results.
+  few documents would lose results. Its wrapper also checks what searches find (see [Authorization](#authorization)).
 
 | Table | Owner component |
 |---|---|

@@ -87,6 +87,10 @@ final class AppMetrics {
     .name("ragbox_queries_keyword_only_total").help("Queries answered from keyword matches alone, as the embedding failed")
     .register(registry)
 
+  private val chunksDropped = Counter.builder()
+    .name("ragbox_search_chunks_dropped_total").help("Chunks found but left out, as their document does not admit them any more")
+    .register(registry)
+
   private val stageDuration = Histogram.builder()
     .name("ragbox_query_stage_duration_seconds").help("Time a completed query spent in each stage")
     .labelNames("stage").classicOnly().classicUpperBounds(LatencyBuckets*)
@@ -96,6 +100,8 @@ final class AppMetrics {
     queries.labelValues(kind.label, outcome.label).inc()
     if (keywordOnly) keywordOnlyQueries.inc()
   }
+
+  def searchChunksDropped(count: Int): Unit = safely(chunksDropped.inc(count))
 
   /** Record the stage durations llm4s measured for a query; it reports some stages that did not run as 0. */
   def queryStages(durations: Map[String, FiniteDuration]): Unit = safely {

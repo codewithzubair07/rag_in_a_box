@@ -3,17 +3,21 @@ package org.llm4s.ragbox.db
 import cats.effect.IO
 import org.llm4s.rag.permissions._
 import org.llm4s.rag.permissions.pg.PgSearchIndex
+import org.llm4s.ragbox.registry.PgDocumentRegistry
 import org.llm4s.types.Result
+import org.llm4s.util.RateLimitedLogger
 import org.llm4s.vectorstore.{KeywordSearchResult, MetadataFilter, PgVectorStore, ScoredRecord}
 
 import java.sql.Connection
 import javax.sql.DataSource
+import scala.concurrent.duration._
 import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
  * The HNSW index on llm4s's vector table: created on an empty table at startup, and kept from
- * hiding results from users who may read few documents.
+ * hiding results from users who may read few documents. And the check of what searches find
+ * against the registered documents.
  */
 object VectorIndex {
 
@@ -86,13 +90,22 @@ object VectorIndex {
   private def orThrow[A](result: Result[A]): A = result.fold(e => throw new IllegalStateException(e.message), identity)
 
   /**
-   * `index`, a `PgSearchIndex` on `table`, except that a vector search that finds fewer than `topK`
-   * chunks is run again without the HNSW index. pgvector applies the permission filter after its
-   * index scan, which gives up after `hnsw.max_scan_tuples` (20,000) vectors or `work_mem`: a user
+   * `index`, a `PgSearchIndex` on `table`, with two changes to its searches.
+   *
+   * What either search finds is checked against `registry`: a chunk is left out if its document is gone, is
+   * in another collection, or may not be read by the caller ([[PgDocumentRegistry.searchable]]), as
+   * vectors can be older than the document. Every search, answer and chat reply of llm4s's `RAG` gets its
+   * chunks from these two methods, before it reranks them or calls the model. `dropped` is told how many were left out.
+   *
+   * A vector search that finds fewer than `topK` chunks is run again without the HNSW index. pgvector
+   * applies the permission filter after its index scan, which gives up after `hnsw.max_scan_tuples` (20,000) vectors or `work_mem`: a user
    * whose documents are all further from the query than that would get few of them, or none.
    */
-  def withExactFallback(index: SearchIndex, dataSource: DataSource, table: String): Result[SearchIndex] =
-    PgSearchIndex.fromDataSource(new WithoutIndexScans(dataSource), table).map(new ExactFallback(index, _))
+  def forSearches(
+    index: SearchIndex, dataSource: DataSource, table: String, registry: PgDocumentRegistry, dropped: Int => Unit
+  ): Result[SearchIndex] =
+    PgSearchIndex.fromDataSource(new WithoutIndexScans(dataSource), table)
+      .map(new CheckedIndex(index, _, registry.searchable(table, _, _), dropped))
 
   /**
    * Connections that do not use an HNSW index (bitmap scans still use the permission indexes). They
@@ -116,7 +129,36 @@ object VectorIndex {
     }
   }
 
-  private final class ExactFallback(index: SearchIndex, exact: SearchIndex) extends SearchIndex {
+  private final class CheckedIndex(
+    index: SearchIndex,
+    exact: SearchIndex,
+    searchable: (UserAuthorization, Seq[String]) => Set[String],
+    dropped: Int => Unit
+  ) extends SearchIndex {
+    private val droppedLog = RateLimitedLogger(logger, throttle = 1.minute, throttleCount = Int.MaxValue)
+
+    /**
+     * shortcut: a search that loses chunks here returns fewer than `topK`, though others may match; search for more
+     * when indexing runs later than the write and this is no longer rare.
+     */
+    private def checked[A](auth: UserAuthorization, found: Seq[A])(id: A => String, metadata: A => Map[String, String]): Seq[A] =
+      if (found.isEmpty) found
+      else {
+        // Thrown, not a Left: llm4s would answer a hybrid search from its other half, which may have found nothing
+        val admitted = try searchable(auth, found.map(id)) catch {
+          case NonFatal(e) => throw new IllegalStateException("Could not check search results against the registered documents", e)
+        }
+        val (kept, left) = found.partition(a => admitted(id(a)))
+        if (left.nonEmpty) {
+          dropped(left.size)
+          droppedLog.warn(
+            s"Left ${left.size} chunks out of a search, as their documents were deleted, moved or closed to the caller since they were " +
+              s"indexed: ${left.flatMap(metadata(_).get("docId")).distinct.take(10).mkString(", ")}"
+          )
+        }
+        kept
+      }
+
     override def query(
       auth: UserAuthorization,
       collectionPattern: CollectionPattern,
@@ -127,19 +169,22 @@ object VectorIndex {
       index.query(auth, collectionPattern, queryVector, topK, additionalFilter).flatMap { found =>
         if (found.size >= topK) Right(found)
         else exact.query(auth, collectionPattern, queryVector, topK, additionalFilter)
-      }
+      }.map(checked(auth, _)(_.record.id, _.record.metadata))
 
-    // Everything else is the index's own
-    override def principals: PrincipalStore = index.principals
-    override def collections: CollectionStore = index.collections
-    override def pgConfig: Option[SearchIndex.PgConfig] = index.pgConfig
     override def keywordQuery(
       auth: UserAuthorization,
       collectionPattern: CollectionPattern,
       queryText: String,
       topK: Int,
       additionalFilter: Option[MetadataFilter]
-    ): Result[Seq[KeywordSearchResult]] = index.keywordQuery(auth, collectionPattern, queryText, topK, additionalFilter)
+    ): Result[Seq[KeywordSearchResult]] =
+      index.keywordQuery(auth, collectionPattern, queryText, topK, additionalFilter).map(checked(auth, _)(_.id, _.metadata))
+
+    // Everything else is the index's own. A search that llm4s adds does not reach it unless it is added here: without a
+    // default it does not compile, and a default can only use the methods of this class
+    override def principals: PrincipalStore = index.principals
+    override def collections: CollectionStore = index.collections
+    override def pgConfig: Option[SearchIndex.PgConfig] = index.pgConfig
     override def ingest(
       collectionPath: CollectionPath,
       documentId: String,

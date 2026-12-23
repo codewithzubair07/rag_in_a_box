@@ -141,9 +141,58 @@ class NoPermissionsUpgradeSpec extends AnyFlatSpec with Matchers with PgVectorFi
         _ <- List("replaced", "unregistered").traverse_(service.deleteDocument(_))
       } yield {
         before shouldBe Set("replaced", "unregistered")
-        (replaced.action, unregistered.action) shouldBe ("updated", "created")
+        (replaced.action, unregistered.action) shouldBe ("updated", "updated")
         strings(db)("SELECT id FROM vectors") shouldBe empty
       }
+    }.unsafeRunSync()
+  }
+
+  "Vectors that the registry does not describe" should "be registered at the next start, unless their document was deleted" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val alice = ragService(db).use { service =>
+      for {
+        _ <- createPublic(service, "docs", "named")
+        alice <- IO(service.principals.getOrCreate(ExternalPrincipal.User("alice")).fold(e => fail(e.message), identity))
+        _ <- List("deleted", "misplaced", "fine").traverse_(service.upsertWithPermissions("docs", _, text))
+        _ <- service.upsertWithPermissions("docs", "for-alice", text, Map("title" -> "Solar"), Set(alice))
+      } yield alice
+    }.unsafeRunSync()
+    writtenWithoutPermissions(db, "synced" -> None)
+    sql(db)(
+      // A source's run without a registry entry, one of them with readers
+      "DELETE FROM document_registry WHERE document_id IN ('synced', 'for-alice')",
+      "UPDATE vectors SET id = 'for-alice-chunk-0' WHERE metadata->>'docId' = 'for-alice'",
+      // Deleted without permissions, which left the vectors in the collection
+      "DELETE FROM document_registry WHERE document_id = 'deleted'",
+      // Moved to a collection by an upgrade, though its entry names another
+      "UPDATE document_registry SET collection = 'named' WHERE document_id = 'misplaced'"
+    )
+
+    ragService(db).use { service =>
+      for {
+        anyone <- found(service, UserAuthorization.Anonymous)
+        byAlice <- found(service, UserAuthorization.forUser(alice))
+        byAdmin <- found(service, UserAuthorization.Admin)
+        registered <- entries(service)
+        misplaced <- service.upsertWithPermissions("named", "misplaced", text)
+        _ <- List("synced", "deleted").traverse_(service.deleteDocument(_))
+      } yield {
+        anyone shouldBe Set("synced", "misplaced", "fine")
+        byAlice shouldBe anyone + "for-alice"
+        byAdmin shouldBe byAlice
+        registered.view.mapValues(e => (e.collection, e.readableBy, e.chunkCount, e.contentHash == "incomplete")).toMap shouldBe Map(
+          "synced" -> (None, Set.empty, 1, true), "for-alice" -> (Some("docs"), Set(alice.value), 1, true),
+          "misplaced" -> (Some("docs"), Set.empty, 1, true), "fine" -> (Some("docs"), Set.empty, 1, false)
+        )
+        registered("for-alice").metadata.get("title") shouldBe Some("Solar")
+        misplaced.action shouldBe "updated"
+      }
+    }.unsafeRunSync()
+
+    ragService(db).use(service => (found(service, UserAuthorization.Admin), entries(service)).tupled).map { case (found, registered) =>
+      found shouldBe Set("misplaced", "fine", "for-alice")
+      registered.keySet shouldBe found
+      registered("misplaced").collection shouldBe Some("named")
     }.unsafeRunSync()
   }
 }
