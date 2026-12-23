@@ -78,7 +78,7 @@ POST /api/v1/ingest/url
 ```
 
 ```json
-{ "urls": ["https://docs.example.com/guide.html"], "metadata": { "source": "docs-site" } }
+{ "urls": ["https://docs.example.com/guide.html"], "metadata": { "team": "docs" } }
 ```
 
 URLs must be `http`/`https`. When `INGEST_URL_ALLOWED_HOSTS` is set (comma-separated;

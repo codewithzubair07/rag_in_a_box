@@ -198,10 +198,21 @@ async function submitUrl() {
       return acc
     }, {} as Record<string, string>)
 
-    await ingestionApi.ingestUrl(url.value, {
-      collection: collection.value || undefined,
-      metadata: Object.keys(metadataObj).length > 0 ? metadataObj : undefined
-    })
+    const result = await ingestionApi.ingestUrl(
+      url.value.trim(),
+      Object.keys(metadataObj).length > 0 ? metadataObj : undefined
+    )
+    if (result.documentsFailed > 0) {
+      setError(
+        'The server could not fetch or index this page. Check that the address is right and that the server can reach it.',
+        'Failed to ingest URL'
+      )
+      return
+    }
+    if (result.documentsAdded + result.documentsUpdated + result.documentsUnchanged === 0) {
+      setError('Nothing was added: no text was found on this page.', 'Failed to ingest URL')
+      return
+    }
 
     success.value = true
     notification.success('URL content ingested successfully!')
@@ -360,6 +371,7 @@ function formatFileSize(bytes: number): string {
         </v-window>
 
         <v-text-field
+          v-if="tab !== 'url'"
           v-model="collection"
           label="Collection (optional)"
           placeholder="default"
