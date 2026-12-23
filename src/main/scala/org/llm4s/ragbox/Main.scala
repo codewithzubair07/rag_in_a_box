@@ -10,7 +10,6 @@ import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.slf4j.Slf4jFactory
 import org.typelevel.log4cats.Logger
 import cats.effect.std.Supervisor
-import org.llm4s.metrics.MetricsCollector
 import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
@@ -103,9 +102,11 @@ object Main extends IOApp {
     for {
       _ <- Resource.onFinalize(logger.info("Shutdown complete."))
 
+      metrics = Option.when(config.metrics.enabled)(new AppMetrics)
+
       // One connection pool for the whole application, created first and passed to every
       // database component (registries, chunk store, permission search index). Released last.
-      dbPool <- ConnectionPool.create(config.database)
+      dbPool <- ConnectionPool.create(config.database, tracker = metrics.map(_.poolTracker))
 
       // Bring ragbox's schema up to date before anything uses it. Replicas starting together
       // are serialised by Flyway's lock. llm4s's own tables are created afterwards, by the
@@ -122,11 +123,9 @@ object Main extends IOApp {
       runtimeConfigManager <- Resource.eval(RuntimeConfigManager(config, dbPool))
       collectionConfigRegistry <- Resource.eval(PgCollectionConfigRegistry(dbPool))
 
-      metrics = Option.when(config.metrics.enabled)(new AppMetrics)
-
       ragService <- Resource.make(RAGService.create(
         config, dbPool, searchIndex, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry),
-        llmMetrics = metrics.fold(MetricsCollector.noop)(_.llm)
+        metrics = metrics
       ))(_.close())
 
       // Registries, services, routes and the middleware stack (shared with the full-stack tests)

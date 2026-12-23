@@ -3,11 +3,11 @@ package org.llm4s.ragbox.testkit
 import cats.effect.{IO, Resource}
 import com.dimafeng.testcontainers.GenericContainer
 import com.dimafeng.testcontainers.scalatest.TestContainerForAll
-import org.llm4s.metrics.MetricsCollector
 import org.llm4s.rag.permissions.{CollectionConfig, CollectionPath, UserAuthorization}
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import com.zaxxer.hikari.HikariDataSource
 import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, DatabaseConfig, EmbeddingConfig, RuntimeConfigManager}
+import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.model.{DocumentUploadResponse, QueryResponse, SearchResponse}
 import org.llm4s.ragbox.registry.PgCollectionConfigRegistry
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
@@ -107,14 +107,15 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
    * The application's connection pool over `db`, as `Main` creates it. Pass `maxPoolSize` to
    * test behaviour under a small pool.
    */
-  def pool(db: DatabaseConfig, maxPoolSize: Int = DatabaseConfig.DefaultPoolSize): Resource[IO, HikariDataSource] =
+  def pool(db: DatabaseConfig, maxPoolSize: Int = DatabaseConfig.DefaultPoolSize, metrics: Option[AppMetrics] = None): Resource[IO, HikariDataSource] =
     ConnectionPool.create(
       db,
       Some(ConnectionPool.PoolConfig(
         maximumPoolSize = maxPoolSize,
         minimumIdle = math.min(1, maxPoolSize),
         connectionTimeoutMs = 10000
-      ))
+      )),
+      metrics.map(_.poolTracker)
     )
 
   /**
@@ -170,16 +171,16 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
     embeddings: FakeEmbeddings = FakeEmbeddings(),
     llm: Option[FakeLLM] = None,
     configure: AppConfig => AppConfig = identity,
-    llmMetrics: MetricsCollector = MetricsCollector.noop
+    metrics: Option[AppMetrics] = None
   ): Resource[IO, LiveService] = {
     val config = configure(testConfig(db, llm))
     for {
-      ds <- pool(db)
+      ds <- pool(db, metrics = metrics)
       runtime <- Resource.eval(RuntimeConfigManager(config, ds))
       collections <- Resource.eval(PgCollectionConfigRegistry(ds))
       index <- searchIndex(ds, db)
       service <- Resource.make(
-        RAGService.create(config, ds, index, registryFor(embeddings, llm), Some(runtime), Some(collections), llmMetrics = llmMetrics)
+        RAGService.create(config, ds, index, registryFor(embeddings, llm), Some(runtime), Some(collections), metrics = metrics)
       )(_.close())
     } yield LiveService(service, runtime, collections, ds)
   }

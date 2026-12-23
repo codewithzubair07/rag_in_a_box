@@ -451,7 +451,7 @@ scrape_configs:
 ```
 
 Set `METRICS_REQUIRE_AUTH=false` only if `/metrics` cannot be reached from untrusted networks
-(collection names appear in its labels).
+(the names of collections and ingestion sources appear in its labels).
 
 Or set `METRICS_PORT` (for example `9090`): the same metrics on a port of their own, without sign-in
 and with nothing else on it. Keep that port inside your network or cluster: do not publish it, and
@@ -466,6 +466,13 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `ragbox_ready == 0` - Service not ready
 - `ragbox_component_status{component="database"} == 0` - Database unreachable
 - `time() - ragbox_stats_last_refresh_timestamp_seconds > 300` - The counts and the readiness are out of date
+- `time() - max by (source) (ragbox_ingestion_last_success_timestamp_seconds) > 86400` - A source without a recent success; set the time to more than its schedule's interval
+- `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has not succeeded since the start, which the alert above cannot see
+- `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
+- `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
+- `sum(rate(ragbox_queries_total{outcome="error"}[5m])) / sum(rate(ragbox_queries_total[5m])) > 0.05` - Failing queries
+- `histogram_quantile(0.95, sum by (le) (rate(ragbox_query_stage_duration_seconds_bucket{stage="search"}[5m]))) > 1` - Slow search
+- `ragbox_db_pool_waiting_requests{pool="ragbox-pool"} > 0` for 5 minutes, or `increase(ragbox_db_pool_timeouts_total[5m]) > 0` - The database pool is too small or its queries too slow
 - `rate(ragbox_jvm_gc_collection_seconds_total[5m]) > 0.1` - High GC pressure
 
 ## Scaling

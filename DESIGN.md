@@ -159,7 +159,8 @@ entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
 `metrics/AppMetrics` is a server's Prometheus registry, which llm4s's `PrometheusMetrics` reports the
 model calls to as well. It belongs to the `RagboxApp`, so one JVM can run several. A scrape reads
 memory only: a background task reads what needs the database. Labels come from fixed sets or the
-configuration, never from a request, and collection names are limited. The metrics are documented in
+configuration, never from a request, and collection names are limited. `RAGService` counts queries,
+`IngestionService` its runs and the pools report through Hikari's tracker. The metrics are documented in
 `docs/api/health.md`; `MetricsStackSpec` compares that list with `/metrics`.
 
 ## RAG pipeline

@@ -118,7 +118,7 @@ Only served when `METRICS_ENABLED=true` (default `false`; `404` otherwise).
 
 With `METRICS_PORT` set, the same metrics are also served on that port, at `/metrics`, **without
 sign-in**; every other path there is `404`. It is for a scraper inside your network: never expose the
-port, as it shows collection names, model names, the version and how much the server is used.
+port, as it shows the names of collections, ingestion sources and models, the version and how much the server is used.
 
 The response is Prometheus text format (`text/plain`). Names and labels are a stable interface.
 
@@ -140,6 +140,21 @@ The response is Prometheus text format (`text/plain`). Names and labels are a st
 | `ragbox_http_requests_total{route,method,status}` | counter | Requests answered |
 | `ragbox_http_request_duration_seconds{route,method}` | histogram | Time until the response is ready; for a streamed answer, until its stream ends |
 | `ragbox_http_requests_in_progress{route,method}` | gauge | Requests being answered, open streams included |
+| `ragbox_queries_total{kind,outcome}` | counter | Queries, by how they ended |
+| `ragbox_queries_keyword_only_total` | counter | Queries answered from keyword matches alone, because embedding the question failed |
+| `ragbox_query_stage_duration_seconds{stage}` | histogram | Time an answered query or a search spent in each stage |
+| `ragbox_ingestion_runs_total{source,outcome}` | counter | Ingestion runs, by how they ended |
+| `ragbox_ingestion_last_success_timestamp_seconds{source}` | gauge | When this server last completed a run of the source (Unix time) |
+| `ragbox_ingestion_last_run_duration_seconds{source}` | gauge | Duration of the last run, successful or not |
+| `ragbox_ingestion_documents_total{source,result}` | counter | Documents of completed runs: `added`, `updated`, `unchanged`, `deleted` or `failed` |
+| `ragbox_ingestion_removals_held_back{source}` | gauge | Documents the last completed run kept because of the source's removal limit |
+| `ragbox_db_pool_active_connections{pool}` | gauge | Database connections in use |
+| `ragbox_db_pool_idle_connections{pool}` | gauge | Database connections open and not in use |
+| `ragbox_db_pool_max_connections{pool}` | gauge | Most connections the pool opens |
+| `ragbox_db_pool_waiting_requests{pool}` | gauge | Requests waiting for a connection |
+| `ragbox_db_pool_wait_seconds{pool}` | histogram | Time to get a connection, timeouts included |
+| `ragbox_db_pool_timeouts_total{pool}` | counter | Requests that got no connection in time |
+| `ragbox_rejected_credentials_total{credential}` | counter | Requests refused (401) because their credential is wrong, expired or revoked |
 | `ragbox_jvm_memory_used_bytes{area}` | gauge | JVM memory in use (`heap`, `nonheap`) |
 | `ragbox_jvm_memory_max_bytes{area}` | gauge | JVM memory limit (`heap`) |
 | `ragbox_jvm_memory_committed_bytes{area}` | gauge | JVM memory reserved (`heap`, `nonheap`) |
@@ -172,6 +187,37 @@ A series with labels appears when there is something to report: `llm4s_*` with t
   later, and is in progress until it ends or the server notices that the client is gone. A WebSocket
   (`/ws`, status 101) is timed and in progress for its handshake only.
 - **`provider`** and **`model`** are the configured ones.
+- **Queries.** `kind` is `query`, `search` or `chat`, streamed or not. `outcome` is `ok`, `no_results`
+  (nothing relevant was found), `error`, or `cancelled` (the client of a streamed answer left before it
+  was complete). A request that is refused as invalid is not a query.
+- **`stage`** is `rewrite`, `embedding`, `search`, `rerank` or `answer`, for those that ran, as llm4s
+  measured them for the query log. A query that failed or was cancelled has no stage durations.
+- **Ingestion.** `source` is the name of a configured source, or `api:directory` or `api:url` for all
+  runs requested with `POST /api/v1/ingest/directory` or `/url`. `outcome` is `ok`, `error` or
+  `cancelled`. As in the API, a run is `ok` when it reached its end, even if documents failed: watch
+  `result="failed"` too. The documents of a run that did not reach its end are not counted.
+  Documents sent with `/api/v1/documents` and `/api/v1/sync` are not runs.
+- **Each server reports only the runs it made itself since it started.** After a restart the
+  counters of a configured source are 0, and its last success is missing until its first successful run.
+  With several servers, take the latest: `max by (source) (ragbox_ingestion_last_success_timestamp_seconds)`.
+- **`pool`** is `ragbox-pool`, which everything shares, or `ragbox-document-lock`, whose connections each
+  hold the lock of a document being written. The gauges can be a second old.
+- **`credential`** is `api_key` (or an unknown kind of token), `access_token`, `login_token` (from the
+  password login) or `session` (OIDC). A request without a credential is not counted.
+
+### Refused requests {#refused-requests}
+
+The HTTP metrics already count the other refusals, so they have no metrics of their own:
+
+| Question | Query |
+|----------|-------|
+| Failed password logins | `rate(ragbox_http_requests_total{route="/api/v1/auth/login",status="401"}[5m])` |
+| Failed OIDC logins | `rate(ragbox_http_requests_total{route="/api/v1/oauth/callback",status=~"4..\|5.."}[5m])` |
+| Refused permissions | `sum by (route) (rate(ragbox_http_requests_total{status="403"}[5m]))` |
+| Rate-limited requests | `sum by (route) (rate(ragbox_http_requests_total{status="429"}[5m]))` |
+
+A failed login counts the same whether or not the user exists. On the login route, 429 is mostly the
+limit on failed logins, but the general rate limit, if enabled, applies there too.
 
 Example scrape config:
 

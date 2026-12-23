@@ -7,6 +7,7 @@ import fs2.Stream
 import org.llm4s.llmconnect.model.{CompletionOptions, Message, StreamedChunk}
 import org.llm4s.rag.{RAG, RAGAnswerResult, RAGConfig, RAGQueryOptions, RAGSearchResult, RerankingStrategy}
 import org.llm4s.rag.permissions.{CollectionPattern, UserAuthorization}
+import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
 import org.llm4s.ragbox.service.RagPipelines.blockingResult
@@ -23,8 +24,15 @@ import org.llm4s.vectorstore.FusionStrategy
  * called, then each piece of the answer as the provider sends it. When nothing is retrieved, llm4s
  * gives its fixed "nothing relevant" answer without calling the model.
  */
-final class QueryService(pipelines: RagPipelines) {
+final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = None) {
   import QueryService._
+
+  /** Run `call`, an llm4s call on this thread, and return what it traced too, with its stage durations recorded. */
+  private def collect[A](call: => A): (A, QueryMetricsTracing.Collected) = {
+    val traced = pipelines.metricsTracing.collect(call)
+    metrics.foreach(_.queryStages(traced._2.stageDurations))
+    traced
+  }
 
   /**
    * Search for relevant chunks (no LLM answer generation), among what `auth` may read in the
@@ -38,7 +46,7 @@ final class QueryService(pipelines: RagPipelines) {
   /** Run `call`, a search on `r`, collecting what llm4s traced. */
   private def searchOn(r: RAG, call: => Result[Seq[RAGSearchResult]]): IO[SearchResponse] =
     blockingResult {
-      val (result, collected) = pipelines.metricsTracing.collect(call)
+      val (result, collected) = collect(call)
       result.map(found => SearchResponse(
         results = found.map(toContextItem(r.config, _)),
         count = found.size,
@@ -137,7 +145,7 @@ final class QueryService(pipelines: RagPipelines) {
     pipelines.requireLlm *> pipelines.withOverrides(ask.overrides) { r =>
       def call() = {
         val started = System.nanoTime()
-        val (result, collected) = pipelines.metricsTracing.collect(llm4sAnswer(r, ask, sink))
+        val (result, collected) = collect(llm4sAnswer(r, ask, sink))
         (result, collected, System.nanoTime() - started)
       }
       (if (sink.isDefined) IO.interruptible(call()) else IO.blocking(call())).flatMap { case (result, collected, nanos) =>

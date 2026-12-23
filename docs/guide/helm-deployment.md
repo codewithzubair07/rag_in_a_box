@@ -122,7 +122,7 @@ config:
 It serves `/metrics` without sign-in and nothing else, and the chart points the `prometheus.io/*` pod
 annotations at it (without the port, they are set only with `requireAuth: false`). The port is not
 in the Service or the ingress. Keep it inside the cluster, with a NetworkPolicy if other workloads
-should not read it: the metrics show collection names.
+should not read it: the metrics show the names of collections and ingestion sources.
 
 ### Using an External Database
 

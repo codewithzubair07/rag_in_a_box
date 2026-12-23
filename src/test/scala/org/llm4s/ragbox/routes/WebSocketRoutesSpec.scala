@@ -162,7 +162,7 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
     } yield text(frames.last) should include("\"documentCount\":-1")).unsafeRunSync()
   }
 
-  private val expired: Either[AuthFailure, Principal] = Left(AuthFailure.Invalid("Token expired"))
+  private val expired: Either[AuthFailure, Principal] = Left(AuthFailure.Invalid("Token expired", "login_token"))
 
   /** The `documentCount` of a statistics message, or the code of a close frame. */
   private def number(frame: WebSocketFrame): Option[Int] = frame match {
