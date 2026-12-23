@@ -60,7 +60,8 @@ GET /health/ready
 
 The service is ready when the database answers a query **and** the llm4s RAG pipeline could be
 built (`database` and `rag_instance` are `ok`). `api_keys` is informational: `warning` when no
-provider API key is configured.
+provider API key is configured. With [workload identity](/guide/configuration#llm-workload-identity)
+for the LLM there is also `llm_identity`, which must be `ok` too: the token file can be read.
 
 ```json
 {

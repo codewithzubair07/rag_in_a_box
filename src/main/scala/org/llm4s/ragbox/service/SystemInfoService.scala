@@ -2,6 +2,7 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.syntax.all._
+import org.llm4s.llmconnect.auth.IdentityTokenProvider
 import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentRegistry
@@ -16,6 +17,12 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
 
   private val startTime: Long = System.currentTimeMillis()
 
+  /** How the answer LLM's provider is signed in to; never a credential. */
+  private def llmAuthMethod: String =
+    if (config.llm.workloadIdentity.isDefined) "workload_identity"
+    else if (config.apiKeys.getKey(config.llm.providerId).isDefined) "api_key"
+    else "none"
+
   /** Current configuration. */
   def configInfo: IO[ConfigResponse] = pipelines.ready.map { connected =>
     val current = pipelines.current
@@ -25,7 +32,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         model = config.embedding.model,
         dimensions = config.embedding.dimensions
       ),
-      llm = LLMConfigInfo(model = config.llm.model, temperature = current.llmTemperature),
+      llm = LLMConfigInfo(model = config.llm.model, temperature = current.llmTemperature, authMethod = llmAuthMethod),
       rag = RAGConfigInfo(
         chunkingStrategy = current.chunkingStrategy,
         chunkSize = current.chunkSize,
@@ -61,6 +68,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
       llm = VisibilityLLMConfig(
         model = config.llm.model,
         temperature = current.llmTemperature,
+        authMethod = llmAuthMethod,
         changeability = ChangeabilityInfo.hot,
         modelChangeability = ChangeabilityInfo.restart
       ),
@@ -94,10 +102,11 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
 
   /**
    * Available providers: every LLM and embedding provider registered with llm4s's
-   * `ProviderRegistry`. A provider counts as configured when it needs no API key or ragbox has
-   * one for it. Models come from the provider's live model lister when it has one and is
-   * configured (cached for [[RAGService.ModelListTtlMillis]]), otherwise from llm4s's bundled model
-   * metadata and the embedding descriptors' model tables.
+   * `ProviderRegistry`. A provider counts as configured when ragbox has the API key and base URL
+   * it needs; for the answer LLM's, workload identity replaces the key. Models come from the
+   * provider's live model lister when it has one and is configured (cached for
+   * [[RAGService.ModelListTtlMillis]]), otherwise from llm4s's bundled model metadata and the
+   * embedding descriptors' model tables.
    */
   def providers: IO[ProvidersResponse] =
     for {
@@ -129,8 +138,15 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
   private def llmProviderInfo(id: String): IO[ProviderInfo] = {
     val providerId = org.llm4s.types.ProviderModelTypes.ProviderId(id)
     val descriptor = pipelines.providerRegistry.find(providerId)
-    val apiKey = config.apiKeys.getKey(id)
-    val configured = descriptor.exists(d => !d.configSpec.requiresApiKey || apiKey.isDefined)
+    val isActive = config.llm.providerId == id
+    val auth = if (isActive) config.llm.workloadIdentity else None
+    val apiKey = if (auth.isDefined) None else config.apiKeys.getKey(id)
+    val baseUrl = (if (isActive) config.llm.baseUrl else None)
+      .map(org.llm4s.types.ProviderModelTypes.BaseUrl(_))
+      .orElse(descriptor.flatMap(_.configSpec.defaultBaseUrl))
+    val configured = descriptor.map(_.configSpec).exists { spec =>
+      (!spec.requiresApiKey || apiKey.isDefined || auth.isDefined) && (!spec.requiresBaseUrl || baseUrl.isDefined)
+    }
     val bundled = bundledModels(id, org.llm4s.model.ModelMode.Chat)
     val listed: IO[Option[Seq[String]]] = descriptor.flatMap(_.modelLister).filter(_ => configured) match {
       case None => IO.pure(None)
@@ -140,14 +156,12 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         } match {
           case Some((_, models)) => IO.pure(Some(models))
           case None =>
-            val isActive = config.llm.providerId == id
             val section = org.llm4s.config.NamedProviderConfig(
               provider = providerId,
               model = org.llm4s.types.ProviderModelTypes.ModelName(if (isActive) config.llm.modelName else ""),
-              baseUrl = (if (isActive) config.llm.baseUrl else None)
-                .map(org.llm4s.types.ProviderModelTypes.BaseUrl(_))
-                .orElse(descriptor.flatMap(_.configSpec.defaultBaseUrl)),
-              apiKey = apiKey.map(k => org.llm4s.types.ProviderModelTypes.ApiKey(k.reveal))
+              baseUrl = baseUrl,
+              apiKey = apiKey.map(k => org.llm4s.types.ProviderModelTypes.ApiKey(k.reveal)),
+              auth = auth
             )
             IO.interruptible {
               val http = org.llm4s.http.Llm4sHttpClient.create(org.llm4s.http.HttpClientOptions(connectTimeout = Some(3.seconds)))
@@ -191,8 +205,9 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
 
   /**
    * Readiness: the database answers a real query and the pipeline can be built (an earlier failed
-   * build is retried, so readiness recovers on its own). The failure reasons are logged; the
-   * response only says which check failed, as it is public.
+   * build is retried, so readiness recovers on its own). With workload identity for the answer LLM,
+   * its token file can be read too: a sidecar may write it after the server starts. The failure
+   * reasons are logged; the response only says which check failed, as it is public.
    */
   def readinessCheck: IO[ReadinessResponse] = {
     def check(name: String, failure: String)(io: IO[?]): IO[CheckStatus] =
@@ -203,14 +218,19 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
       }
 
     val apiKeyCheck =
-      if (config.apiKeys.hasAnyKey) CheckStatus("ok") else CheckStatus("warning", Some("No API keys configured"))
+      if (config.apiKeys.hasAnyKey || config.llm.workloadIdentity.isDefined) CheckStatus("ok") else CheckStatus("warning", Some("No API keys configured"))
 
     for {
       db <- check("database", "Database unreachable")(documentRegistry.count())
       rag <- check("rag_instance", "RAG pipeline not available")(pipelines.rag)
+      identity <- config.llm.workloadIdentity.traverse { auth =>
+        check("llm_identity", "LLM identity token file cannot be read (LLM_AUTH_IDENTITY_TOKEN_FILE)")(
+          RagPipelines.blockingResult(IdentityTokenProvider.from(auth.identityToken).current())
+        )
+      }
     } yield ReadinessResponse(
-      ready = rag.status == "ok" && db.status == "ok",
-      checks = Map("database" -> db, "rag_instance" -> rag, "api_keys" -> apiKeyCheck)
+      ready = (Seq(rag, db) ++ identity).forall(_.status == "ok"),
+      checks = Map("database" -> db, "rag_instance" -> rag, "api_keys" -> apiKeyCheck) ++ identity.map("llm_identity" -> _)
     )
   }
 }

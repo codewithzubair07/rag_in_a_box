@@ -15,9 +15,9 @@ import org.llm4s.rag.transform.LLMQueryRewriter
 import org.llm4s.reliability.{ReliabilityConfig, ReliableClient}
 import org.llm4s.reranker.{CohereReranker, RerankProviderConfig}
 import org.llm4s.trace.Tracing
-import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName}
+import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName, ProviderId}
 import org.llm4s.types.Result
-import org.llm4s.ragbox.config.{AppConfig, QueryTransformSettings, RerankingSettings}
+import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, LLMConfig, QueryTransformSettings, RerankingSettings}
 
 /**
  * How ragbox assembles its llm4s pipeline from [[AppConfig]]: every provider is resolved through
@@ -43,23 +43,57 @@ object Llm4sPipeline {
     metrics: MetricsCollector = MetricsCollector.noop
   )(using ModelRegistryService): Result[(LLMClient, ProviderConfig)] = {
     val id = registry.canonicalId(config.llm.providerId)
-    val apiKey = config.apiKeys.getKey(id.asString)
+    val section = llmSection(config, id)
     for {
       descriptor <- registry.resolve(id)
       _ <- Either.cond(
-        !descriptor.configSpec.requiresApiKey || apiKey.isDefined,
+        !descriptor.configSpec.requiresApiKey || section.apiKey.isDefined || section.auth.isDefined,
         (),
         ConfigurationError(s"LLM provider '${id.asString}' needs an API key, and none is configured")
-      )
-      section = NamedProviderConfig(
-        provider = id,
-        model = ModelName(config.llm.modelName),
-        baseUrl = config.llm.baseUrl.map(BaseUrl(_)),
-        apiKey = apiKey.map(key => ApiKey(key.reveal))
       )
       providerConfig <- descriptor.buildConfig(section, ProviderConfigContext.of(id.asString))
       client <- descriptor.build(providerConfig, ProviderBuildContext.of(LlmClientOptions(metrics)))
     } yield (ReliableClient(client, id.asString, ReliabilityConfig.default).withMetrics(metrics), providerConfig)
+  }
+
+  /** The answer LLM's settings as llm4s takes them. With workload identity, no API key is passed. */
+  private def llmSection(config: AppConfig, id: ProviderId): NamedProviderConfig = {
+    val auth = config.llm.workloadIdentity
+    NamedProviderConfig(
+      provider = id,
+      model = ModelName(config.llm.modelName),
+      baseUrl = config.llm.baseUrl.map(BaseUrl(_)),
+      apiKey = if (auth.isDefined) None else config.apiKeys.getKey(id.asString).map(key => ApiKey(key.reveal)),
+      auth = auth
+    )
+  }
+
+  /**
+   * What is wrong with the answer LLM's workload identity settings, naming their environment
+   * variables; empty without any. Whether the token file can be read is not checked: a sidecar may
+   * still have to write it, so that is part of readiness.
+   */
+  def llmAuthErrors(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): List[String] = {
+    val id = registry.canonicalId(config.llm.providerId)
+    val tokenFile = LLMConfig.authEnvVar(LLMConfig.TokenFileKey)
+    if (config.llm.auth.isEmpty) Nil
+    else registry.resolve(id).fold(e => List(s"LLM_MODEL: ${e.message}"), { descriptor =>
+      val keys = LLMConfig.TokenFileKey +: descriptor.configSpec.authExtras.map(_.name)
+      val unused = config.llm.auth.keySet.diff(keys.toSet).toList.sorted.map(LLMConfig.authEnvVar)
+      if (keys.sizeIs == 1) List(s"LLM_AUTH_* is set, but LLM provider '${id.asString}' does not support workload identity")
+      else if (unused.nonEmpty) unused.map(name => s"$name is set, but LLM provider '${id.asString}' does not use it")
+      else if (config.llm.workloadIdentity.isEmpty) List(s"$tokenFile must be set when another LLM_AUTH_* setting is")
+      // llm4s, too, refuses both. A key that the embeddings use is not the LLM's
+      else if (config.apiKeys.getKey(id.asString).isDefined && registry.canonicalEmbeddingId(config.embedding.providerId) != id)
+        List(s"${ApiKeysConfig.envVarFor(id.asString)} and $tokenFile are both set; the LLM uses only one of them, remove the other")
+      else descriptor.buildConfig(llmSection(config, id), ProviderConfigContext.of(id.asString)).left.toOption.toList.map { error =>
+        // llm4s names its own configuration paths, which ragbox does not use
+        val path = s"llm4s.providers.${id.asString}"
+        keys.foldLeft(error.message.replace(s"$path.baseUrl", "LLM_BASE_URL")) { (message, key) =>
+          message.replace(s"$path.auth.$key", LLMConfig.authEnvVar(key))
+        }
+      }
+    })
   }
 
   /**

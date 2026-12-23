@@ -122,6 +122,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 |----------|---------|-------------|
 | `LLM_MODEL` | `openai/gpt-4o` | LLM model (format: provider/model, any llm4s provider) |
 | `LLM_BASE_URL` | - | Provider endpoint when not the default (e.g. a remote Ollama) |
+| `LLM_AUTH_*` | - | [Workload identity](/guide/configuration#llm-workload-identity) for the LLM instead of an API key |
 | `LLM_TEMPERATURE` | `0.1` | Temperature answers are generated at (`/query` and chat) |
 | `EMBEDDING_PROVIDER` | `openai` | Embedding provider (openai, voyage, ollama) |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |

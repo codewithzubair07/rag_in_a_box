@@ -49,6 +49,7 @@ lazy val root = (project in file("."))
       // LLM4s - RAG framework plus the LLM / embedding providers ragbox can be configured with
       "org.llm4s" %% "llm4s-rag" % llm4sVersion,
       "org.llm4s" %% "llm4s-openai" % llm4sVersion,
+      "org.llm4s" %% "llm4s-openai-compatible" % llm4sVersion,
       "org.llm4s" %% "llm4s-anthropic" % llm4sVersion,
       "org.llm4s" %% "llm4s-voyage" % llm4sVersion,
       "org.llm4s" %% "llm4s-ollama" % llm4sVersion,
@@ -90,6 +91,8 @@ lazy val root = (project in file("."))
       "com.auth0" % "jwks-rsa" % "0.24.3",
 
       // Testing
+      // A fake token endpoint for the LLM's workload identity
+      "org.llm4s" %% "llm4s-provider-testkit" % llm4sVersion % Test,
       "org.scalatest" %% "scalatest" % "3.2.20" % Test,
       "org.typelevel" %% "cats-effect-testing-scalatest" % "1.8.0" % Test,
       // TestControl: a virtual clock for the ingestion scheduler tests

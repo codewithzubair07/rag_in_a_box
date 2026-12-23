@@ -14,7 +14,7 @@ import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
 import cats.effect.unsafe.implicits.global
 import org.postgresql.ds.PGSimpleDataSource
 import org.llm4s.ragbox.service.RAGService
-import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.llmconnect.spi.{ProviderDescriptor, ProviderRegistry}
 import org.llm4s.security.Secret
 import org.scalatest.TestSuite
 import org.testcontainers.containers.wait.strategy.Wait
@@ -164,15 +164,18 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
 
   /**
    * A RAGService wired as `Main` wires it: over a [[RuntimeConfigManager]] (runtime settings
-   * restored from `db`) and a [[PgCollectionConfigRegistry]].
+   * restored from `db`) and a [[PgCollectionConfigRegistry]]. `provider` is an LLM provider of
+   * llm4s's own to register, for `configure` to name.
    */
   def liveService(
     db: DatabaseConfig,
     embeddings: FakeEmbeddings = FakeEmbeddings(),
     llm: Option[FakeLLM] = None,
     configure: AppConfig => AppConfig = identity,
-    metrics: Option[AppMetrics] = None
+    metrics: Option[AppMetrics] = None,
+    provider: Option[ProviderDescriptor] = None
   ): Resource[IO, LiveService] = {
+    val registry = provider.foldLeft(registryFor(embeddings, llm))(_ withProvider _)
     val config = configure(testConfig(db, llm))
     for {
       ds <- pool(db, metrics = metrics)
@@ -180,7 +183,7 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
       collections <- Resource.eval(PgCollectionConfigRegistry(ds))
       index <- searchIndex(ds, db)
       service <- Resource.make(
-        RAGService.create(config, ds, index, registryFor(embeddings, llm), Some(runtime), Some(collections), metrics = metrics)
+        RAGService.create(config, ds, index, registry, Some(runtime), Some(collections), metrics = metrics)
       )(_.close())
     } yield LiveService(service, runtime, collections, ds)
   }

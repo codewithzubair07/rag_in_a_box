@@ -117,7 +117,7 @@ index, auth, analytics) uses the same effective connection settings.
 
 Configure the language model for answer generation. The provider is resolved through
 llm4s's `ProviderRegistry`, so any llm4s provider on the classpath can be named; ragbox
-ships with OpenAI, Anthropic and Ollama. If the LLM cannot be built (unknown provider,
+ships with OpenAI, Anthropic, Ollama and llm4s's OpenAI-compatible providers. If the LLM cannot be built (unknown provider,
 missing API key), the server logs the llm4s error and runs without answer generation:
 search still works, answers fail with a configuration error.
 
@@ -153,6 +153,56 @@ LLM_MODEL=anthropic/claude-sonnet-4-5
 LLM_MODEL=ollama/llama3.1
 LLM_BASE_URL=http://localhost:11434
 ```
+
+### Workload Identity {#llm-workload-identity}
+
+Instead of an API key, the LLM can sign in with the identity of the workload: a token in a file,
+such as a SPIFFE JWT-SVID or a Kubernetes service account token. llm4s exchanges it for a
+short-lived access token, and reads the file again for each exchange, so a renewed token is used
+without a restart. Something else has to write the file and keep it fresh, such as `spiffe-helper`
+or the kubelet.
+
+**The server is not free of static keys yet.** This is for the answer LLM only: a hosted embedding
+provider still needs its own API key, until
+[llm4s/llm4s#4295](https://github.com/llm4s/llm4s/issues/4295).
+
+| Variable | Provider | Description |
+|----------|----------|-------------|
+| `LLM_AUTH_IDENTITY_TOKEN_FILE` | all | The file with the identity token (use an absolute path) |
+| `LLM_AUTH_TOKEN_URL` | `openai-compatible` (required) | The RFC 8693 token endpoint |
+| `LLM_AUTH_CLIENT_ID` | `openai-compatible`, `openai` | Client id sent with the exchange, if needed |
+| `LLM_AUTH_SCOPE` | `openai-compatible` | Scope to ask for, if needed |
+| `LLM_AUTH_AUDIENCE` | `openai-compatible` | Audience to ask for, if needed |
+| `LLM_AUTH_IDENTITY_PROVIDER_ID` | `openai` (required) | OpenAI workload identity provider |
+| `LLM_AUTH_SERVICE_ACCOUNT_ID` | `openai` (required), `anthropic` | Service account to act as |
+| `LLM_AUTH_FEDERATION_RULE_ID` | `anthropic` (required) | Anthropic federation rule |
+| `LLM_AUTH_ORGANIZATION_ID` | `anthropic` (required) | Anthropic organization |
+| `LLM_AUTH_WORKSPACE_ID` | `anthropic` | Anthropic workspace |
+
+They are the keys of llm4s's `auth` block. Databricks, for example:
+
+```bash
+LLM_MODEL=openai-compatible/<serving endpoint name>
+LLM_BASE_URL=https://<workspace>.cloud.databricks.com/serving-endpoints
+LLM_AUTH_IDENTITY_TOKEN_FILE=/var/run/secrets/llm/token
+LLM_AUTH_TOKEN_URL=https://<workspace>.cloud.databricks.com/oidc/v1/token
+LLM_AUTH_CLIENT_ID=<service principal UUID>
+LLM_AUTH_SCOPE=all-apis
+```
+
+- The access token goes to `LLM_BASE_URL`: it and `LLM_AUTH_TOKEN_URL` must belong to the same trusted
+  service. Both must be `https` (`http` only for a loopback address). With `openai` and `anthropic`,
+  `LLM_BASE_URL` can only be the vendor's own API.
+- The server does not start with a setting missing, wrong or not used by the provider, nor with an API
+  key for the LLM's provider as well. The exception is a key that the embeddings use: with OpenAI for
+  both, `OPENAI_API_KEY` is for the embeddings and the LLM uses its identity.
+- The server starts without the token file, but is [not ready](/api/health#ready) until it can read it.
+- A token that the provider refuses shows only when a question is asked: the answer fails, and the
+  server log says why.
+
+On Kubernetes, see [Helm Deployment](helm-deployment.md#llm-workload-identity).
+
+### Listing Providers
 
 `GET /api/v1/config/providers` lists every registered provider, whether ragbox has what it
 needs to use it, and its models - live from the provider's model-listing API when it has one

@@ -27,7 +27,9 @@ curl -s http://localhost:8080/health/ready | jq
 ```
 
 The endpoint answers `503` while not ready. Only the `database` and `rag_instance` checks
-decide readiness; `api_keys` is informational (`warning` when no provider key is set).
+decide readiness, and `llm_identity` with workload identity for the LLM (`error`: the file
+`LLM_AUTH_IDENTITY_TOKEN_FILE` is not there, is empty or cannot be read; the server log says which).
+`api_keys` is informational (`warning` when no provider key is set).
 
 Response example:
 ```json

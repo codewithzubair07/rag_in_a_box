@@ -62,7 +62,7 @@ Providers are not hard-coded. `Llm4sPipeline` resolves the provider named in con
 (`LLM_MODEL=<provider>/<model>`, `EMBEDDING_PROVIDER`) through llm4s's `ProviderRegistry`, which
 discovers provider modules on the classpath with `ServiceLoader`
 (`META-INF/services/org.llm4s.llmconnect.spi.Llm4sProviderModule`). ragbox ships the
-`llm4s-openai`, `llm4s-anthropic`, `llm4s-voyage` and `llm4s-ollama` modules.
+`llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-voyage` and `llm4s-ollama` modules.
 
 To add a provider:
 
