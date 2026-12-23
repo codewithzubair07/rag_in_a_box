@@ -7,9 +7,10 @@ import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.model.CollectionStats
 
-import java.sql.{Connection, ResultSet, Timestamp}
+import java.sql.{Connection, PreparedStatement, ResultSet, Timestamp}
 import java.time.Instant
 import javax.sql.DataSource
+import scala.concurrent.duration.FiniteDuration
 import scala.util.Using
 
 /**
@@ -19,7 +20,7 @@ import scala.util.Using
  * across application restarts.
  */
 class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
-  import PgDocumentRegistry.{EntryColumns, ReadableBy}
+  import PgDocumentRegistry.{nothingIndexed, EntryColumns, FirstDelaySeconds, ReadableBy, Registered}
 
   override def get(documentId: String): IO[Option[DocumentEntry]] = ConnectionPool.withConnection(dataSource) { connection =>
     val sql =
@@ -35,55 +36,142 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  override def put(entry: DocumentEntry, text: Option[String]): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
-    val (textColumns, textValues, textUpdates) =
-      if (text.isEmpty) ("", "", "")
-      else (
-        ", full_text, text_hash, revision",
-        ", ?, ?, nextval('document_revision_seq')",
-        ", full_text = EXCLUDED.full_text, text_hash = EXCLUDED.text_hash, revision = EXCLUDED.revision"
-      )
-    val sql =
-      s"""INSERT INTO document_registry (document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id$textColumns)
-        |VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?$textValues)
-        |ON CONFLICT (document_id) DO UPDATE SET
-        |    content_hash = EXCLUDED.content_hash,
-        |    chunk_count = EXCLUDED.chunk_count,
-        |    metadata = EXCLUDED.metadata,
-        |    collection = EXCLUDED.collection,
-        |    updated_at = EXCLUDED.updated_at,
-        |    readable_by = EXCLUDED.readable_by,
-        |    source_id = EXCLUDED.source_id$textUpdates""".stripMargin
-    val stmt = connection.prepareStatement(sql)
-    try {
-      stmt.setString(1, entry.documentId)
-      stmt.setString(2, entry.contentHash)
-      stmt.setInt(3, entry.chunkCount)
-      stmt.setString(4, entry.metadata.asJson.noSpaces)
-      stmt.setString(5, entry.collection.orNull)
-      stmt.setTimestamp(6, Timestamp.from(entry.indexedAt))
-      stmt.setTimestamp(7, Timestamp.from(entry.updatedAt))
-      stmt.setArray(8, connection.createArrayOf("integer", entry.readableBy.toSeq.sorted.map(Int.box).toArray))
-      stmt.setString(9, entry.sourceId.orNull)
-      text.foreach { t =>
-        // PostgreSQL text cannot hold NUL. A document with one at the edge of a chunk is indexed, as the default chunker trims it
-        stmt.setString(10, t.replace("\u0000", ""))
-        stmt.setString(11, entry.contentHash)
-      }
+  override def put(entry: DocumentEntry): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+    Using.resource(connection.prepareStatement(upsert("", "", "chunk_count = EXCLUDED.chunk_count"))) { stmt =>
+      setEntry(connection, stmt, entry)
       stmt.executeUpdate()
-    } finally {
-      stmt.close()
     }
   }
 
-  override def remove(documentId: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
-    val sql = "DELETE FROM document_registry WHERE document_id = ?"
-    val stmt = connection.prepareStatement(sql)
-    try {
+  /** Insert or update an entry (see [[setEntry]]), with more columns and `updates`. */
+  private def upsert(columns: String, values: String, updates: String): String =
+    s"""INSERT INTO document_registry (document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id$columns)
+      |VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?$values)
+      |ON CONFLICT (document_id) DO UPDATE SET
+      |    content_hash = EXCLUDED.content_hash,
+      |    metadata = EXCLUDED.metadata,
+      |    collection = EXCLUDED.collection,
+      |    updated_at = EXCLUDED.updated_at,
+      |    readable_by = EXCLUDED.readable_by,
+      |    source_id = EXCLUDED.source_id,
+      |    $updates""".stripMargin
+
+  private def setEntry(connection: Connection, stmt: PreparedStatement, entry: DocumentEntry): Unit = {
+    stmt.setString(1, entry.documentId)
+    stmt.setString(2, entry.contentHash)
+    stmt.setInt(3, entry.chunkCount)
+    stmt.setString(4, entry.metadata.asJson.noSpaces)
+    stmt.setString(5, entry.collection.orNull)
+    stmt.setTimestamp(6, Timestamp.from(entry.indexedAt))
+    stmt.setTimestamp(7, Timestamp.from(entry.updatedAt))
+    stmt.setArray(8, connection.createArrayOf("integer", entry.readableBy.toSeq.sorted.map(Int.box).toArray))
+    stmt.setString(9, entry.sourceId.orNull)
+  }
+
+  /** One statement, and so one transaction, as are those below that change both tables. */
+  override def store(entry: DocumentEntry, text: String, indexed: Boolean): IO[StoredDocument] = {
+    // PostgreSQL text cannot hold NUL
+    val stored = text.replace("\u0000", "")
+    ConnectionPool.withConnection(dataSource) { connection =>
+      Using.resource(connection.prepareStatement(
+        s"""WITH stored AS (${upsert(
+            ", full_text, text_hash, revision", ", ?, ?, nextval('document_revision_seq')",
+            "full_text = EXCLUDED.full_text, text_hash = EXCLUDED.text_hash, revision = EXCLUDED.revision"
+          )} RETURNING document_id, revision
+          |)
+          |INSERT INTO document_index AS i (document_id, indexed_revision, waiting_since, next_attempt_at)
+          |SELECT document_id, ${if (indexed) "revision, NULL, NULL" else s"($Registered), now(), now()"} FROM stored
+          |ON CONFLICT (document_id) DO UPDATE SET
+          |    indexed_revision = ${if (indexed) "EXCLUDED.indexed_revision" else "i.indexed_revision"},
+          |    waiting_since = ${if (indexed) "NULL" else "COALESCE(i.waiting_since, now())"},
+          |    next_attempt_at = EXCLUDED.next_attempt_at, attempts = 0, last_error = NULL
+          |RETURNING (SELECT revision FROM stored)""".stripMargin
+      )) { stmt =>
+        setEntry(connection, stmt, entry)
+        stmt.setString(10, stored)
+        stmt.setString(11, entry.contentHash)
+        Using.resource(stmt.executeQuery()) { rs =>
+          rs.next()
+          StoredDocument(entry.copy(revision = Some(rs.getLong(1))), stored)
+        }
+      }
+    }
+  }
+
+  override def stored(documentId: String): IO[Option[StoredDocument]] = ConnectionPool.withConnection(dataSource) { connection =>
+    Using.resource(connection.prepareStatement(
+      s"SELECT $EntryColumns, full_text FROM document_registry WHERE document_id = ? AND text_hash = content_hash"
+    )) { stmt =>
       stmt.setString(1, documentId)
+      Using.resource(stmt.executeQuery())(rs => Option.when(rs.next())(StoredDocument(rowToEntry(rs), rs.getString("full_text"))))
+    }
+  }
+
+  override def indexed(documentId: String, revision: Long, chunks: Int): IO[Boolean] = update(
+    """WITH current AS (
+      |  UPDATE document_registry SET chunk_count = ? WHERE document_id = ? AND revision = ? RETURNING document_id, revision
+      |)
+      |UPDATE document_index i SET indexed_revision = c.revision, waiting_since = NULL, next_attempt_at = NULL, attempts = 0, last_error = NULL
+      |FROM current c WHERE i.document_id = c.document_id""".stripMargin,
+    chunks, documentId, revision
+  ).map(_ == 1)
+
+  override def indexingFailed(documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] = update(
+    s"""WITH uncounted AS (UPDATE document_registry SET chunk_count = 0 WHERE $nothingIndexed AND document_id = ?)
+       |INSERT INTO document_index AS i (document_id, waiting_since, next_attempt_at, attempts, last_error)
+       |VALUES (?, now(), now() + interval '$FirstDelaySeconds seconds', 1, ?)
+       |ON CONFLICT (document_id) DO UPDATE SET
+       |    indexed_revision = CASE WHEN $nothingIndexed THEN NULL ELSE i.indexed_revision END,
+       |    waiting_since = COALESCE(i.waiting_since, now()),
+       |    next_attempt_at = now() + LEAST($FirstDelaySeconds * 2 ^ LEAST(i.attempts, 20), ?) * interval '1 second',
+       |    attempts = i.attempts + 1, last_error = EXCLUDED.last_error""".stripMargin,
+    documentId, documentId, error, maxDelay.toSeconds
+  ).void
+
+  override def due(limit: Int, documentId: Option[String]): IO[Seq[String]] = ConnectionPool.withConnection(dataSource) { connection =>
+    Using.resource(connection.prepareStatement(
+      "SELECT document_id FROM document_index WHERE waiting_since IS NOT NULL AND next_attempt_at <= now()" +
+        documentId.fold("")(_ => " AND document_id = ?") + " ORDER BY next_attempt_at LIMIT ?"
+    )) { stmt =>
+      (documentId.toSeq :+ Int.box(limit)).zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
+      Using.resource(stmt.executeQuery())(rs => Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toVector)
+    }
+  }
+
+  override def backlog(): IO[IndexBacklog] = ConnectionPool.withConnection(dataSource) { connection =>
+    Using.resource(connection.createStatement()) { stmt =>
+      Using.resource(stmt.executeQuery(
+        """SELECT count(*), min(waiting_since),
+          |  (SELECT count(*) FROM document_registry WHERE text_hash IS DISTINCT FROM content_hash)
+          |FROM document_index WHERE waiting_since IS NOT NULL""".stripMargin
+      )) { rs =>
+        rs.next()
+        IndexBacklog(rs.getInt(1), Option(rs.getTimestamp(2)).map(_.toInstant), rs.getInt(3))
+      }
+    }
+  }
+
+  override def remove(documentId: String): IO[Unit] = update(delete(" WHERE document_id = ?", "VALUES (?, now(), now())"), documentId, documentId).void
+
+  override def clear(): IO[Unit] = update(delete("", "SELECT document_id, now(), now() FROM deleted")).void
+
+  /** Delete entries, and leave the vectors and chunks of `documents` (id and two times) to be deleted. */
+  private def delete(which: String, documents: String): String =
+    s"""WITH deleted AS (DELETE FROM document_registry$which RETURNING document_id)
+       |INSERT INTO document_index AS i (document_id, waiting_since, next_attempt_at) $documents
+       |ON CONFLICT (document_id) DO UPDATE SET
+       |    indexed_revision = NULL, waiting_since = COALESCE(i.waiting_since, now()), next_attempt_at = now(), last_error = NULL""".stripMargin
+
+  override def removed(documentId: Option[String]): IO[Unit] = update(
+    "DELETE FROM document_index i WHERE NOT EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = i.document_id)" +
+      documentId.fold("")(_ => " AND document_id = ?"),
+    documentId.toSeq*
+  ).void
+
+  private def update(sql: String, values: Any*): IO[Int] = ConnectionPool.withConnection(dataSource) { connection =>
+    Using.resource(connection.prepareStatement(sql)) { stmt =>
+      values.zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
       stmt.executeUpdate()
-    } finally {
-      stmt.close()
     }
   }
 
@@ -197,7 +285,8 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
 
   /**
    * Which of the chunks `chunkIds` of the vector table `vectors` a search by `auth` may return: those whose document is
-   * registered, in the collection the chunk is in, and readable to `auth` ([[DocumentEntry.readableTo]]).
+   * registered, in the collection the chunk is in, and readable to `auth` ([[DocumentEntry.readableTo]]), and has
+   * been indexed since its id was last deleted.
    * Not an `IO`, as llm4s's search, which this is part of, is a blocking call.
    */
   def searchable(vectors: String, auth: UserAuthorization, chunkIds: Seq[String]): Set[String] =
@@ -206,7 +295,8 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
         s"""SELECT v.id
           |FROM $vectors v
           |JOIN llm4s_collections c ON c.id = v.collection_id
-          |JOIN (SELECT document_id, COALESCE(collection, 'default') AS collection FROM document_registry WHERE $ReadableBy) r
+          |JOIN (SELECT document_id, COALESCE(collection, 'default') AS collection FROM document_registry
+          |  WHERE $ReadableBy AND NOT ${nothingIndexed("document_registry.document_id")}) r
           |  ON r.document_id = v.metadata->>'docId' AND r.collection = c.path
           |WHERE v.id = ANY(?)""".stripMargin
       )) { stmt =>
@@ -398,29 +488,6 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  override def removeText(documentId: Option[String], contentHash: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
-    val stmt = connection.prepareStatement(
-      "UPDATE document_registry SET content_hash = ?, full_text = NULL, text_hash = NULL, revision = NULL" +
-        documentId.fold("")(_ => " WHERE document_id = ?")
-    )
-    try {
-      stmt.setString(1, contentHash)
-      documentId.foreach(stmt.setString(2, _))
-      stmt.executeUpdate()
-    } finally {
-      stmt.close()
-    }
-  }
-
-  override def clear(): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
-    val stmt = connection.createStatement()
-    try {
-      stmt.execute("DELETE FROM document_registry")
-    } finally {
-      stmt.close()
-    }
-  }
-
   /** Computed in SQL, so entries that are kept or out of scope are never loaded into memory. */
   override def findOrphans(
     keepIds: Set[String],
@@ -527,7 +594,10 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
         .map(_.getArray.asInstanceOf[Array[java.lang.Integer]].map(_.intValue).toSet)
         .getOrElse(Set.empty),
       sourceId = Option(rs.getString("source_id")),
-      textStored = rs.getBoolean("text_stored")
+      textStored = rs.getBoolean("text_stored"),
+      revision = Option(rs.getObject("revision")).map(_ => rs.getLong("revision")),
+      waitingSince = Option(rs.getTimestamp("waiting_since")).map(_.toInstant),
+      indexingError = Option(rs.getString("last_error"))
     )
   }
 }
@@ -537,7 +607,22 @@ object PgDocumentRegistry {
   /** What is read into a [[DocumentEntry]] by `rowToEntry`: never the text itself, which can be large. */
   private val EntryColumns =
     "document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id, " +
-      "COALESCE(text_hash = content_hash, FALSE) AS text_stored"
+      "COALESCE(text_hash = content_hash, FALSE) AS text_stored, revision, " +
+      Seq("waiting_since", "last_error").map(column => // Not a join: these are read for the rows of a page only
+        s"(SELECT $column FROM document_index i WHERE i.document_id = document_registry.document_id) AS $column").mkString(", ")
+
+  /**
+   * SQL: 0 as the indexed revision of the document `stored`, if it was registered before this statement: by an earlier
+   * version, which recorded none.
+   */
+  private val Registered = "SELECT 0 FROM document_registry r WHERE r.document_id = stored.document_id"
+
+  /** SQL: whether the vectors a document may have are not its own, but those of a deleted one with the same id. */
+  private[ragbox] def nothingIndexed(id: String): String =
+    s"EXISTS (SELECT 1 FROM document_index i WHERE i.document_id = $id AND i.waiting_since IS NOT NULL AND i.indexed_revision IS NULL)"
+
+  /** After the first failure to index a document. */
+  private val FirstDelaySeconds = 30
 
   /** [[DocumentEntry.readableTo]] in SQL; its parameters are `auth.isAdmin` and the ids of `auth`. */
   private val ReadableBy = "(? OR readable_by = '{}' OR readable_by && ?)"

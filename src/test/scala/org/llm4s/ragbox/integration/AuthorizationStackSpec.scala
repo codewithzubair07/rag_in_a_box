@@ -449,7 +449,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       aliceRetries <- f.status(as(f.alice)(put(path, solar("shared", "user:alice"))))
     } yield {
       bobBefore shouldBe Status.Ok
-      update shouldBe Status.InternalServerError
+      update shouldBe Status.Accepted
       bobFinds should not contain "shared-by-two"
       (bobGets, bobChanges, bobDeletes) shouldBe (Status.NotFound, Status.Forbidden, Status.Forbidden)
       (aliceGets, aliceRetries) shouldBe (Status.Ok, Status.Ok)

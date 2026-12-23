@@ -126,7 +126,7 @@ final class RagboxApp private (
         logger.info(s"Query log entries older than $days day(s) are deleted daily")
     }
 
-    startScheduler *> sessionCleanup *> queryLogCleanup *>
+    startScheduler *> sessionCleanup *> queryLogCleanup *> supervisor.supervise(ragService.indexWaiting()) *>
       metrics.traverse_(m => supervisor.supervise(m.refreshPeriodically(ragService)))
   }
 }
@@ -231,7 +231,7 @@ object RagboxApp {
         AuthRoutes.routes(authService, userRegistry),
         TokenRoutes.routes(tokenRegistry),
         PrincipalRoutes.routes(ragService.principals),
-        CollectionPermissionRoutes.routes(ragService.collections, ragService.principals)
+        CollectionPermissionRoutes.routes(ragService.collections, ragService.principals, ragService.getDocumentRegistry.countByCollection)
       ) ++ appMetrics.filter(_ => config.metrics.requireAuth).map(MetricsRoutes.authedRoutes)
       ).reduce(_ <+> _)
 

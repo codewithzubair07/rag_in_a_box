@@ -427,6 +427,7 @@ class IngestionService(
               ("db_id" -> docId)
             val id = s"${config.name}:$docId"
             ragService.upsertSourceDocument(config.name, id, content, metadata).attempt.flatMap {
+              case Right(response) if !response.indexed => recordFailure(config.name, state, id, response.message).flatMap(loop)
               case Right(response) => loop(state.record(response.action))
               case Left(e) => recordFailure(config.name, state, id, String.valueOf(e.getMessage)).flatMap(loop)
             }
@@ -482,6 +483,7 @@ class IngestionService(
                 sourceId, doc.id, doc.content, doc.metadata,
                 outdated = _.values.exists(value => secrets.strip(value) != value)
               ).attempt.flatMap {
+                case Right(response) if !response.indexed => recordFailure(sourceName, state.seen(doc.id), doc.id, response.message).flatMap(loop)
                 case Right(response) => loop(state.seen(doc.id).stored(doc.id).record(response.action))
                 // Not ingested, but still at the source: keep its previous version
                 case Left(e) => recordFailure(sourceName, state.seen(doc.id), doc.id, String.valueOf(e.getMessage)).flatMap(loop)

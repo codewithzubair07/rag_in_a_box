@@ -349,10 +349,13 @@
     "createdAt" : "2024-01-01T00:00:00Z",
     "filename" : "guide.md",
     "id" : "doc-1",
+    "indexed" : false,
+    "indexingError" : "NetworkError",
     "metadata" : {
       "author" : "alice"
     },
-    "updatedAt" : "2024-01-01T00:00:00Z"
+    "updatedAt" : "2024-01-01T00:00:00Z",
+    "waitingSince" : "2024-01-01T00:00:00Z"
   },
   "DocumentListResponse" : {
     "documents" : [
@@ -362,10 +365,13 @@
         "createdAt" : "2024-01-01T00:00:00Z",
         "filename" : "guide.md",
         "id" : "doc-1",
+        "indexed" : false,
+        "indexingError" : "NetworkError",
         "metadata" : {
           "author" : "alice"
         },
-        "updatedAt" : "2024-01-01T00:00:00Z"
+        "updatedAt" : "2024-01-01T00:00:00Z",
+        "waitingSince" : "2024-01-01T00:00:00Z"
       }
     ],
     "hasMore" : false,
@@ -376,6 +382,7 @@
   "DocumentUploadResponse" : {
     "chunks" : 3,
     "documentId" : "doc-1",
+    "indexed" : true,
     "message" : "Successfully ingested"
   },
   "EffectiveCollectionConfig" : {

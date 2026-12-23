@@ -31,18 +31,24 @@ final case class DocumentUploadRequest(
 
 /**
  * Response after uploading a document.
+ *
+ * @param indexed Whether it is searchable. If not, it is stored, and the server goes on trying (status 202)
  */
 final case class DocumentUploadResponse(
   documentId: String,
   chunks: Int,
-  message: String
+  message: String,
+  indexed: Boolean = true
 ) derives Codec.AsObject
 
 /**
  * Document information for listing and detail views.
  *
  * @param collection Collection the document belongs to (if any)
- * @param updatedAt  When the document was last re-indexed
+ * @param updatedAt  When the document was last stored
+ * @param indexed    Whether searches find this version
+ * @param waitingSince Since when it is not indexed
+ * @param indexingError Why it could not be indexed the last time, for administrators only
  */
 final case class DocumentInfo(
   id: String,
@@ -51,7 +57,10 @@ final case class DocumentInfo(
   metadata: Map[String, String],
   createdAt: Option[Instant],
   collection: Option[String] = None,
-  updatedAt: Option[Instant] = None
+  updatedAt: Option[Instant] = None,
+  indexed: Boolean = true,
+  waitingSince: Option[Instant] = None,
+  indexingError: Option[String] = None
 ) derives Codec.AsObject
 
 /**
@@ -107,12 +116,15 @@ final case class DocumentUpsertRequest(
 
 /**
  * Response after upserting a document.
+ *
+ * @param indexed Whether it is searchable. If not, it is stored, and the server goes on trying (status 202)
  */
 final case class DocumentUpsertResponse(
   documentId: String,
   chunks: Int,
   action: String,  // "created", "updated", "unchanged"
-  message: String
+  message: String,
+  indexed: Boolean = true
 ) derives Codec.AsObject
 
 /**

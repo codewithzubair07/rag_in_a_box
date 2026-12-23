@@ -66,12 +66,12 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
       .flatMap(found => IO.sleep(20.millis).whenA(found.isEmpty).as(found.nonEmpty))
       .iterateUntil(identity).void.timeout(30.seconds)
 
-  /** Delay the final registry entry of a write of `content`, the last thing it writes. */
+  /** Delay the record that `content` is indexed, the last thing a write of it does. */
   private def delayEntry(db: DatabaseConfig, content: String, seconds: Double): IO[Unit] =
     execute(
       db,
       s"CREATE FUNCTION delay_entry() RETURNS trigger AS 'BEGIN PERFORM pg_sleep($seconds); RETURN NEW; END' LANGUAGE plpgsql",
-      s"CREATE TRIGGER delay_entry BEFORE INSERT ON document_registry FOR EACH ROW " +
+      s"CREATE TRIGGER delay_entry BEFORE UPDATE OF chunk_count ON document_registry FOR EACH ROW " +
         s"WHEN (NEW.content_hash = '${DocumentIngestion.contentHash(content)}') EXECUTE FUNCTION delay_entry()"
     )
 
@@ -89,7 +89,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
         val fast = "The fast writer describes pears only."
 
         write("warm-up", "one", "Warm up.", alice).unsafeRunSync()
-        // Delay the slow writer's final entry: without the lock the other write happens inside the delay
+        // Delay the slow writer's last step: without the lock the other write happens inside the delay
         delayEntry(db, slow, 0.4).unsafeRunSync()
         (for {
           first <- write("doc", "one", slow, alice).start
@@ -191,7 +191,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
         _ <- service.upsertWithPermissions(RAGService.DefaultCollection, "old", "Wind turbines harvest breezes.")
         _ <- delayEntry(db, text, 1)
         write <- service.upsertWithPermissions(RAGService.DefaultCollection, "new", text).start
-        // Everything of the document is written but its final entry
+        // Everything of the document is written but that it is indexed
         _ <- awaitSession(db, "wait_event = 'PgSleep'")
         _ <- service.clearAll
         _ <- write.joinWithNever

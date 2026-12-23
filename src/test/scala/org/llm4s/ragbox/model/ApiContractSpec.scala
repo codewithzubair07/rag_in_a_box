@@ -126,7 +126,8 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
   // --- Documents ------------------------------------------------------------
   private val documentInfo = DocumentInfo(
     id = "doc-1", filename = "guide.md", chunkCount = 3, metadata = Map("author" -> "alice"),
-    createdAt = Some(t0), collection = Some("docs"), updatedAt = Some(t0)
+    createdAt = Some(t0), collection = Some("docs"), updatedAt = Some(t0),
+    indexed = false, waitingSince = Some(t0), indexingError = Some("NetworkError")
   )
   private val chunkMetadata = ChunkMetadataInfo(Seq("Intro"), isCodeBlock = false, Some("scala"), Some(0), Some(12))
   private val chunkInfo = ChunkInfo(

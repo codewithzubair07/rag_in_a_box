@@ -113,6 +113,11 @@ object CollectionPermissionRoutes {
       case None => IO.raiseError(NotFoundError(s"Collection not found: ${path.value}"))
     }
 
+  /** A 400 if documents belong to the collection at `path`, indexed or not. */
+  private def requireEmpty(path: CollectionPath, documentsIn: String => IO[Int]): IO[Unit] =
+    documentsIn(path.value).flatMap(count =>
+      IO.raiseWhen(count > 0)(InvalidRequestError(s"Collection '${path.value}' contains $count document(s)")))
+
   private def parsePath(path: String): IO[CollectionPath] =
     IO.fromEither(CollectionPath.create(path).left.map(e => InvalidRequestError(s"Invalid collection path '$path': ${e.message}")))
 
@@ -126,7 +131,12 @@ object CollectionPermissionRoutes {
   // Creating and deleting collections and changing their permissions is admin-only; reads are
   // filtered. The per-collection chunking config endpoints belong to CollectionConfigRoutes,
   // which applies its own rule (the read-only preview is open to any authenticated user).
-  def routes(collectionStore: CollectionStore, principalStore: PrincipalStore): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(req =>
+  // `documentsIn` counts a collection's documents: llm4s sees only those that are indexed.
+  def routes(
+    collectionStore: CollectionStore,
+    principalStore: PrincipalStore,
+    documentsIn: String => IO[Int] = _ => IO.pure(0)
+  ): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(req =>
     Authz.mutating(req) && Authz.under("/api/v1/collections")(req) &&
       !CollectionRoute.isConfig(req.pathInfo) && !CollectionRoute.isConfigPreview(req.pathInfo)
   )(AuthedRoutes.of[Principal, IO] {
@@ -138,6 +148,7 @@ object CollectionPermissionRoutes {
         path <- parsePath(body.path)
         existing <- store(collectionStore.get(path))
         _ <- IO.raiseWhen(existing.isDefined)(ConflictError(s"Collection '${path.value}' already exists"))
+        _ <- path.parent.traverse_(requireEmpty(_, documentsIn))
         queryableBy <- RAGService.resolvePrincipals(body.queryableBy.getOrElse(Nil), principalStore)
         created <- store(collectionStore.create(CollectionConfig(
           path = path,
@@ -190,7 +201,7 @@ object CollectionPermissionRoutes {
 
     // DELETE /api/v1/collections/{path} - Delete collection (404 if it does not exist)
     case DELETE -> "api" /: "v1" /: "collections" /: CollectionRoute.Bare(pathStr) as _ =>
-      parsePath(pathStr).flatMap(path => requireCollection(collectionStore, path) *> store(collectionStore.delete(path))) *>
+      parsePath(pathStr).flatMap(path => requireCollection(collectionStore, path) *> requireEmpty(path, documentsIn) *> store(collectionStore.delete(path))) *>
         NoContent()
 
     // GET /api/v1/collections/{path}/stats - Get collection statistics

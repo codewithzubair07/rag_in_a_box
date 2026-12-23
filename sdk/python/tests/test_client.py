@@ -124,6 +124,16 @@ def test_upsert_sends_hash_and_skips_unchanged(client):
 
 
 @responses.activate
+def test_a_document_that_is_only_stored_is_no_error_and_can_be_sent_again(client):
+    doc = Document(id="d", content="text")
+    body = {"documentId": "d", "chunks": 0, "action": "created", "message": "Stored", "indexed": False}
+    responses.put(f"{BASE}/api/v1/documents/d", status=202, json=body)
+    responses.put(f"{BASE}/api/v1/documents/d", status=200, json={**body, "chunks": 1, "action": "unchanged", "indexed": True})
+    assert [client.upsert(doc).indexed for _ in range(3)] == [False, True, True]
+    assert len(responses.calls) == 2
+
+
+@responses.activate
 def test_list_documents_passes_paging_and_filters(client):
     responses.get(
         f"{BASE}/api/v1/documents",

@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
+import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.registry.DocumentEntry
 import org.llm4s.ragbox.service.{InvalidRequestError, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture}
@@ -13,8 +14,8 @@ import org.scalatest.matchers.should.Matchers
 import scala.util.Using
 
 /**
- * An update that fails keeps the version that was indexed, and a retry always ends with the
- * stores and the registry agreeing (issue #76).
+ * An update that is stored but cannot be indexed is accepted, and a retry always ends with the
+ * stores and the registry agreeing (issues #76, #182). [[IndexLaterSpec]] has what happens without a retry.
  */
 class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
@@ -24,7 +25,29 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   private final case class Fixture(service: RAGService, embeddings: FakeEmbeddings, db: DatabaseConfig) {
 
-    def upsert(text: String): String = service.upsertWithPermissions(RAGService.DefaultCollection, "doc", text, Map("filename" -> "doc.txt")).unsafeRunSync().action
+    def write(text: String): DocumentUpsertResponse =
+      service.upsertWithPermissions(RAGService.DefaultCollection, "doc", text, Map("filename" -> "doc.txt")).unsafeRunSync()
+
+    def upsert(text: String): String = {
+      val response = write(text)
+      response.indexed shouldBe true
+      response.action
+    }
+
+    /** Write `text`, which is stored but cannot be indexed. */
+    def onlyStored(text: String): Unit = {
+      val response = write(text)
+      (response.indexed, response.chunks) shouldBe (false, 0)
+      response.message should include("not searchable yet")
+      registeredAs(text)
+      entry.flatMap(_.waitingSince) should not be empty
+      ()
+    }
+
+    def registeredAs(text: String): Unit = {
+      entry.map(_.contentHash) shouldBe Some(org.llm4s.ragbox.service.DocumentIngestion.contentHash(text))
+      ()
+    }
 
     def failingToEmbed[A](f: => A): A = {
       embeddings.failing = true
@@ -56,7 +79,8 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       found(text) shouldBe Seq(text)
       vectorRows shouldBe Seq(text)
       chunks shouldBe Seq(text)
-      entry.map(_.contentHash) shouldBe Some(org.llm4s.ragbox.service.DocumentIngestion.contentHash(text))
+      registeredAs(text)
+      entry.map(e => (e.waitingSince, e.indexingError)) shouldBe Some((None, None))
       ()
     }
   }
@@ -70,50 +94,50 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     ragService(db, embeddings).use(s => IO(test(Fixture(s, embeddings, db)))).void.unsafeRunSync()
   }
 
-  "An upsert" should "keep the old version when embedding the new one fails" in withContainers { pg =>
+  "An upsert" should "store the new version when embedding fails, and find the old one until it is indexed" in withContainers { pg =>
     withFixture(freshDatabase(pg)) { f =>
       f.upsert(oldText) shouldBe "created"
-      val before = f.entry
 
-      a[RuntimeException] should be thrownBy f.failingToEmbed(f.upsert(newText))
+      f.failingToEmbed(f.onlyStored(newText))
+      f.found(oldText) shouldBe Seq(oldText)
+      f.failingToEmbed(f.onlyStored(newText))
 
-      f.holdsOnly(oldText)
-      f.entry shouldBe before
-      f.upsert(oldText) shouldBe "unchanged"
-    }
-  }
-
-  it should "index the new version when it is retried after a failed embedding" in withContainers { pg =>
-    withFixture(freshDatabase(pg)) { f =>
-      f.upsert(oldText)
-      a[RuntimeException] should be thrownBy f.failingToEmbed(f.upsert(newText))
-
-      f.upsert(newText) shouldBe "updated"
+      f.upsert(newText) shouldBe "unchanged"
       f.holdsOnly(newText)
     }
   }
 
+  it should "go back to the old version after a failed embedding" in withContainers { pg =>
+    withFixture(freshDatabase(pg)) { f =>
+      f.upsert(oldText)
+      f.failingToEmbed(f.onlyStored(newText))
+
+      f.upsert(oldText) shouldBe "updated"
+      f.holdsOnly(oldText)
+    }
+  }
+
   it should "repair a document whose update stopped after its vectors were written" in withContainers { pg =>
-    for (retry <- Seq(oldText, newText)) withFixture(freshDatabase(pg)) { f =>
+    for ((retry, action) <- Seq(oldText -> "updated", newText -> "unchanged")) withFixture(freshDatabase(pg)) { f =>
       f.upsert(oldText)
 
-      // The vectors are written, then the chunk store fails, and with it the registry write
+      // The vectors are written, then the chunk store fails
       f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
-      an[Exception] should be thrownBy f.upsert(newText)
+      f.onlyStored(newText)
       f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
       f.vectorRows shouldBe Seq(newText)
 
-      f.upsert(retry) shouldBe "updated"
+      f.upsert(retry) shouldBe action
       f.holdsOnly(retry)
     }
   }
 
-  it should "keep the old version, and accept it again, when writing the vectors fails" in withContainers { pg =>
+  it should "find the old version, and accept it again, when writing the vectors fails" in withContainers { pg =>
     withFixture(freshDatabase(pg)) { f =>
       f.upsert(oldText)
 
       f.execute(s"ALTER TABLE ${f.db.tableName} ADD CONSTRAINT no_wind CHECK (content NOT LIKE '%wind%')")
-      a[RuntimeException] should be thrownBy f.upsert(newText)
+      f.onlyStored(newText)
       f.execute(s"ALTER TABLE ${f.db.tableName} DROP CONSTRAINT no_wind")
 
       f.found(oldText) shouldBe Seq(oldText)
@@ -124,20 +148,20 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   }
 
   for ((name, delete) <- Seq[(String, RAGService => IO[Unit])]("a delete" -> (_.deleteDocument("doc")), "deleting every document" -> (_.clearAll)))
-    it should s"index the same text again after $name stopped part way" in withContainers { pg =>
+    it should s"index the same text again after $name left its vectors" in withContainers { pg =>
       withFixture(freshDatabase(pg)) { f =>
         f.upsert(oldText)
 
-        // The vectors are deleted, then the chunk store fails
         f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
-        an[Exception] should be thrownBy delete(f.service).unsafeRunSync()
+        delete(f.service).unsafeRunSync()
         f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
-        f.vectorRows shouldBe empty
+        f.vectorRows shouldBe Seq(oldText)
+        (f.entry, f.found(oldText), f.chunks) shouldBe (None, Nil, Nil)
 
-        f.upsert(oldText) shouldBe "updated"
+        f.upsert(oldText) shouldBe "created"
         f.holdsOnly(oldText)
         delete(f.service).unsafeRunSync()
-        f.entry shouldBe None
+        (f.entry, f.vectorRows) shouldBe (None, Nil)
       }
     }
 
@@ -153,7 +177,7 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }
   }
 
-  "A move to another collection" should "keep the document where it was when it fails, and leave one copy when it succeeds" in withContainers { pg =>
+  "A move to another collection" should "take effect also when indexing fails, and leave one copy when it succeeds" in withContainers { pg =>
     val db = freshDatabase(pg)
     val embeddings = FakeEmbeddings()
     ragService(db, embeddings).use { service =>
@@ -164,16 +188,15 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         def moveTo(collection: String) = service.upsertWithPermissions(collection, "doc", oldText).unsafeRunSync().action
         moveTo("old") shouldBe "created"
         val before = f.entry
-
-        a[RuntimeException] should be thrownBy f.failingToEmbed(moveTo("new"))
-        f.found(oldText, "old") shouldBe Seq(oldText)
-        f.found(oldText, "new") shouldBe empty
+        an[InvalidRequestError] should be thrownBy moveTo("missing")
         f.entry shouldBe before
-
-        a[RuntimeException] should be thrownBy moveTo("missing")
         f.found(oldText, "old") shouldBe Seq(oldText)
 
-        moveTo("new") shouldBe "updated"
+        f.failingToEmbed(moveTo("new")) shouldBe "updated"
+        f.found(oldText) shouldBe empty
+        (f.vectorRows, f.chunks, f.entry.map(_.chunkCount)) shouldBe (Nil, Nil, Some(0))
+
+        moveTo("new") shouldBe "unchanged"
         f.found(oldText, "old") shouldBe empty
         f.found(oldText, "new") shouldBe Seq(oldText)
         f.holdsOnly(oldText)
@@ -187,114 +210,17 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
-  // ------------------------------------------------------------ access while an update is unfinished (#102)
-
-  private val Moving = Some("(moving)")
-
-  /**
-   * An update of "doc" from `before` (None: a new document) to `after`, each a collection and its
-   * readers, and the registry's (collection, readers) if it stops half-way.
-   */
-  private final case class Change(
-    name: String,
-    before: Option[(String, Set[String])],
-    after: (String, Set[String]),
-    unfinished: (Option[String], Set[String])
-  )
-
-  private val changes = Seq(
-    Change("dropping a reader", Some("old" -> Set("alice", "bob")), "old" -> Set("alice"), Some("old") -> Set("alice")),
-    Change("adding a reader", Some("old" -> Set("alice")), "old" -> Set("alice", "bob"), Some("old") -> Set("alice")),
-    Change("opening to the collection", Some("old" -> Set("alice")), "old" -> Set(), Some("old") -> Set("alice")),
-    Change("closing to one reader", Some("old" -> Set()), "old" -> Set("alice"), Some("old") -> Set("alice")),
-    Change("replacing every reader", Some("old" -> Set("alice")), "old" -> Set("bob"), Some("old") -> Set("nobody")),
-    Change("changing only the content", Some("old" -> Set("alice")), "old" -> Set("alice"), Some("old") -> Set("alice")),
-    Change("moving", Some("old" -> Set()), "new" -> Set(), Moving -> Set()),
-    Change("moving from the default collection", Some("default" -> Set()), "new" -> Set("bob"), Moving -> Set("bob")),
-    Change("moving to the default collection", Some("old" -> Set("alice")), "default" -> Set(), Moving -> Set("alice")),
-    Change("a new document", None, "new" -> Set("alice"), Some("new") -> Set("alice"))
-  )
-
-  for (change <- changes; vectorsWritten <- Seq(false, true))
-    s"An update that stops ${if (vectorsWritten) "after" else "before"} its vectors are written" should
-      s"leave the registry no wider than the old or the new access, and be repaired at startup: ${change.name}" in withContainers { pg =>
-        val db = freshDatabase(pg)
-
-        def withService(test: (Fixture, Set[String] => Set[PrincipalId]) => Unit): Unit = {
-          val embeddings = FakeEmbeddings()
-          ragService(db, embeddings).use(service => IO {
-            def ids(names: Set[String]): Set[PrincipalId] =
-              names.map(n => service.principals.getOrCreate(ExternalPrincipal.User(n)).fold(e => fail(e.message), identity))
-            test(Fixture(service, embeddings, db), ids)
-          }).unsafeRunSync()
-        }
-        def upsert(f: Fixture, ids: Set[String] => Set[PrincipalId], to: (String, Set[String]), text: String): String =
-          f.service.upsertWithPermissions(to._1, "doc", text, Map("title" -> text), ids(to._2)).unsafeRunSync().action
-        def registered(collection: String): Option[String] = Option.when(collection != RAGService.DefaultCollection)(collection)
-
-        withService { (f, ids) =>
-          Seq("old", "new").foreach(createCollection(f.service, _))
-          change.before.foreach(upsert(f, ids, _, oldText) shouldBe "created")
-          val before = f.entry
-
-          // From here on nothing changes an unfinished entry: as if the server had died
-          f.execute(
-            """CREATE FUNCTION stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped'; END $$;
-              |CREATE TRIGGER stop_registry BEFORE UPDATE OR DELETE ON document_registry
-              |  FOR EACH ROW WHEN (OLD.content_hash = 'incomplete') EXECUTE FUNCTION stop()""".stripMargin)
-          if (!vectorsWritten)
-            f.execute(s"CREATE TRIGGER stop_vectors BEFORE INSERT ON ${db.tableName} FOR EACH ROW EXECUTE FUNCTION stop()")
-          an[Exception] should be thrownBy upsert(f, ids, change.after, newText)
-          f.execute("DROP FUNCTION stop() CASCADE")
-          f.vectorRows shouldBe (if (vectorsWritten) Seq(newText) else change.before.toSeq.map(_ => oldText))
-
-          val (collection, readers) = change.unfinished
-          val unfinished = f.entry.get
-          unfinished.contentHash shouldBe "incomplete"
-          unfinished.collection shouldBe collection
-          unfinished.readableBy shouldBe (if (readers == Set("nobody")) Set(0) else ids(readers).map(_.value))
-          unfinished.sourceId shouldBe before.flatMap(_.sourceId)
-        }
-
-        // A restart makes the entry describe the vectors again
-        withService { (f, ids) =>
-          val indexed = if (vectorsWritten) Some(change.after -> newText) else change.before.map(_ -> oldText)
-          f.entry.map(e => (e.collection, e.readableBy, e.metadata.get("title"), e.metadata.get("collection"), e.chunkCount)) shouldBe
-            indexed.map { case ((c, r), text) => (registered(c), ids(r).map(_.value), Some(text), registered(c), 1) }
-
-          upsert(f, ids, change.after, newText) shouldBe (if (indexed.isDefined) "updated" else "created")
-          f.vectorRows shouldBe Seq(newText)
-          f.chunks shouldBe Seq(newText)
-          f.entry.map(e => (e.collection, e.readableBy)) shouldBe Some(registered(change.after._1) -> ids(change.after._2).map(_.value))
-          upsert(f, ids, change.after, newText) shouldBe "unchanged"
-        }
-      }
-
-  "A refused write" should "leave a document's access as it was, and register no document that is not indexed" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    val embeddings = FakeEmbeddings()
-    ragService(db, embeddings).use { service =>
-      IO {
-        val f = Fixture(service, embeddings, db)
-        createCollection(service, "old")
-        val alice = service.principals.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
-        def put(id: String, collection: String) =
-          service.upsertWithPermissions(collection, id, oldText, Map("title" -> "solar"), Set(alice)).unsafeRunSync().action
-        put("doc", "old") shouldBe "created"
-        val before = f.entry.get
-
-        an[InvalidRequestError] should be thrownBy put("doc", "missing")
-        f.entry shouldBe Some(before)
-
-        // Refused by the database, once the registry entry is written
-        createCollection(service, "new")
-        f.execute(s"ALTER TABLE ${db.tableName} ADD CONSTRAINT no_solar CHECK (content NOT LIKE '%solar%') NOT VALID")
-        a[RuntimeException] should be thrownBy put("doc", "new")
-        f.entry shouldBe Some(before.copy(contentHash = "incomplete", textStored = false))
-
-        a[RuntimeException] should be thrownBy put("new-doc", "new")
-        service.getDocumentRegistry.listEntries().unsafeRunSync().map(_.documentId) shouldBe Seq("doc")
-      }
-    }.unsafeRunSync()
+  "A refused write" should "change nothing, and register no document" in withContainers { pg =>
+    withFixture(freshDatabase(pg)) { f =>
+      f.upsert(oldText)
+      val before = f.entry
+      createCollection(f.service, "parent")
+      createCollection(f.service, "parent/child")
+      for (id <- Seq("doc", "new-doc"); collection <- Seq("missing", "parent", "bad path!"))
+        an[InvalidRequestError] should be thrownBy f.service.upsertWithPermissions(collection, id, newText).unsafeRunSync()
+      f.entry shouldBe before
+      f.service.getDocumentRegistry.listEntries().unsafeRunSync().map(_.documentId) shouldBe Seq("doc")
+      f.holdsOnly(oldText)
+    }
   }
 }

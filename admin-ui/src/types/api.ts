@@ -25,6 +25,9 @@ export interface Document {
   createdAt?: string | null
   collection?: string | null
   updatedAt?: string | null
+  indexed: boolean
+  waitingSince?: string | null
+  indexingError?: string | null
 }
 
 /** Scala `DocumentListResponse`. `total` counts all matches, not just this page. */
@@ -41,6 +44,7 @@ export interface DocumentUploadResponse {
   documentId: string
   chunks: number
   message: string
+  indexed: boolean
 }
 
 /** Scala `ChunkMetadataInfo`. */

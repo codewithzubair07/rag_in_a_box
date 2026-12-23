@@ -165,6 +165,9 @@ for doc in docs:
     print(f"{doc.id}: {result.action}")  # "unchanged" for all
 ```
 
+`result.indexed` is `False` if the server stored the document but could not index it yet, for example because the
+embedding provider is down. The server goes on trying, so you do not have to send it again.
+
 ## Sync and Prune
 
 After upserting all documents, you can prune orphaned documents. Pruning is scoped to one

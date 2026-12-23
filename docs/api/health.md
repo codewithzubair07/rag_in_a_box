@@ -130,12 +130,15 @@ The response is Prometheus text format (`text/plain`). Names and labels are a st
 | `ragbox_healthy` | gauge | 1 when the last read of the index's size worked |
 | `ragbox_ready` | gauge | Readiness (1/0) |
 | `ragbox_component_status{component}` | gauge | Readiness check results (1 = ok) |
-| `ragbox_documents_total` | gauge | Documents in the index |
+| `ragbox_documents_total` | gauge | Documents, indexed or waiting |
 | `ragbox_chunks_total` | gauge | Chunks in the index |
 | `ragbox_vectors_total` | gauge | Vectors in the index |
 | `ragbox_collections_total` | gauge | Collections with documents |
 | `ragbox_collection_documents{collection}` | gauge | Documents, for each collection |
 | `ragbox_collection_chunks{collection}` | gauge | Chunks, for each collection |
+| `ragbox_documents_waiting` | gauge | Documents that are stored but not indexed yet, and deleted ones whose vectors are not removed yet |
+| `ragbox_documents_oldest_waiting_seconds` | gauge | How long the oldest of them waits; 0 if none does |
+| `ragbox_documents_without_text` | gauge | Documents an earlier version wrote, whose text is not stored: they cannot be indexed again until they are sent again |
 | `ragbox_stats_available` | gauge | 0 when the index's size could not be read; the last counts then stay |
 | `ragbox_stats_last_refresh_timestamp_seconds` | gauge | When the index's size was last read (Unix time) |
 | `ragbox_http_requests_total{route,method,status}` | counter | Requests answered |
@@ -180,6 +183,9 @@ A series with labels appears when there is something to report: `llm4s_*` with t
 - **Read in the background.** A scrape runs no count queries. Each server reads the index's size and
   its readiness every 30 seconds; until the first time, shortly after the start, those metrics are
   missing. If they stop being read, `ragbox_stats_last_refresh_timestamp_seconds` stops too.
+- **Waiting documents.** One that waits for a few seconds is normal. If the oldest waits longer, the embedding provider or the
+  database is failing: `GET /api/v1/documents/{id}` tells administrators why (`indexingError`), and the log has it too.
+  Suggested alert: `max(ragbox_documents_oldest_waiting_seconds) > 900`. Every server counts the same documents, so do not add them up.
 - **`collection`** has the 100 collections with the most documents. The others are added up as
   `(other)`, which cannot be a collection's name.
 - **`route`** is the route's template, such as `/api/v1/documents/{id}`, never the path itself. A

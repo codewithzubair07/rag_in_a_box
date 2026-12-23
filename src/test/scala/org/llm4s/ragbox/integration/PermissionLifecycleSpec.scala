@@ -210,7 +210,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
     }.unsafeRunSync()
     // What the migration that added the column left: no readers, though the vectors have them
     connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(
-      _.executeUpdate("UPDATE document_registry SET readable_by = '{}'")
+      _.execute("UPDATE document_registry SET readable_by = '{}'; DELETE FROM document_index")
     ))).unsafeRunSync()
 
     ragService(db).use(_.getDocumentEntries(Seq("restricted", "open"))).unsafeRunSync()

@@ -3,7 +3,7 @@ package org.llm4s.ragbox.service
 import cats.effect.IO
 import cats.syntax.all._
 import org.llm4s.chunking.{ChunkerFactory, DocumentChunker}
-import org.llm4s.error.EmbeddingError
+import org.llm4s.error.{EmbeddingError, LLMError}
 import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.EmbeddingRequest
@@ -237,9 +237,12 @@ final class RagPipelines(
 
 object RagPipelines {
 
+  /** An error that llm4s returned. */
+  final class Llm4sFailure(val error: LLMError) extends RuntimeException(error.message)
+
   /** Run a synchronous llm4s call on the blocking pool and lift its `Result`. */
   def blockingResult[A](call: => Result[A]): IO[A] =
-    IO.blocking(call).flatMap(result => IO.fromEither(result.left.map(e => new RuntimeException(e.message))))
+    IO.blocking(call).flatMap(result => IO.fromEither(result.left.map(new Llm4sFailure(_))))
 
   private val logger = org.slf4j.LoggerFactory.getLogger(classOf[RAGService])
 }

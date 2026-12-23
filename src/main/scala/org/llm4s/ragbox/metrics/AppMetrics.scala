@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.metrics
 
 import cats.effect.IO
+import cats.syntax.all._
 import com.zaxxer.hikari.metrics.{IMetricsTracker, MetricsTrackerFactory, PoolStats}
 import io.prometheus.metrics.core.metrics.{Counter, CounterWithCallback, Gauge, GaugeWithCallback, Histogram}
 import io.prometheus.metrics.expositionformats.PrometheusTextFormatWriter
@@ -9,6 +10,7 @@ import org.llm4s.metrics.{MetricsCollector, PrometheusMetrics}
 import org.llm4s.ragbox.BuildInfo
 import org.llm4s.ragbox.ingestion.IngestionResult
 import org.llm4s.ragbox.model.{CollectionStats, ReadinessResponse, StatsResponse}
+import org.llm4s.ragbox.registry.IndexBacklog
 import org.llm4s.ragbox.service.RAGService
 import org.slf4j.LoggerFactory
 
@@ -172,11 +174,11 @@ final class AppMetrics {
     for {
       ready <- ragService.readinessCheck.attempt
       _ <- IO { readiness = Some(ready) }
-      stats <- ragService.getStats.attempt
+      stats <- (ragService.getStats, ragService.getDocumentRegistry.backlog()).tupled.attempt
       now <- IO.realTime
       _ <- IO {
         stats match {
-          case Right(s) => corpus = Some(Corpus(s, limited(s.collections), now))
+          case Right((s, backlog)) => corpus = Some(Corpus(s, limited(s.collections), backlog, now))
           case Left(e) => logger.warn(s"Could not read the index's size for the metrics, keeping the last counts: ${e.getMessage}")
         }
         corpusRead = Some(stats.isRight)
@@ -218,6 +220,15 @@ final class AppMetrics {
   )
   gauge("ragbox_collection_chunks", "Chunks per collection", "collection")(
     corpus.toSeq.flatMap(_.collections.map(c => Seq(c.name) -> c.chunkCount.toDouble))
+  )
+  gauge("ragbox_documents_waiting", "Documents stored or deleted whose index entries are not up to date yet")(
+    corpus.map(c => Nil -> c.backlog.waiting.toDouble)
+  )
+  gauge("ragbox_documents_oldest_waiting_seconds", "How long the oldest of them waits, 0 if none does")(
+    corpus.map(c => Nil -> c.backlog.since.fold(0.0)(since => math.max(0L, c.readAt.toMillis - since.toEpochMilli) / 1000.0))
+  )
+  gauge("ragbox_documents_without_text", "Documents that cannot be indexed again until they are sent again, as their text is not stored")(
+    corpus.map(c => Nil -> c.backlog.withoutText.toDouble)
   )
   gauge("ragbox_stats_last_refresh_timestamp_seconds", "When the document, chunk and vector counts were last read")(
     corpus.map(c => Nil -> c.readAt.toMillis / 1000.0)
@@ -303,7 +314,7 @@ object AppMetrics {
 
   private val LatencyBuckets = Seq[Double](0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 
-  private final case class Corpus(stats: StatsResponse, collections: Seq[CollectionStats], readAt: FiniteDuration)
+  private final case class Corpus(stats: StatsResponse, collections: Seq[CollectionStats], backlog: IndexBacklog, readAt: FiniteDuration)
 
   /** The [[MaxCollections]] collections with the most documents, and the sum of the rest. */
   private[metrics] def limited(collections: Seq[CollectionStats]): Seq[CollectionStats] = {
