@@ -43,7 +43,11 @@ RAG in a Box includes pre-configured settings for major identity providers:
 | Azure AD | `azure` | Microsoft Entra ID (formerly Azure AD) |
 | Okta | `okta` | Okta Identity Cloud |
 | Keycloak | `keycloak` | Self-hosted Keycloak |
-| Custom | `custom` | Any OIDC-compliant provider |
+| Custom | `custom` | Any OIDC-compliant provider that signs ID tokens with RS256 |
+
+The provider must sign its ID tokens with **RS256**. Tokens signed with another algorithm, such as
+`ES256`, `PS256` or `HS256`, are refused, so nobody can sign in. If your provider lets you choose the
+algorithm, choose RS256 for this client.
 
 ---
 
@@ -195,7 +199,8 @@ The issuer, endpoints and JWKS are then those of `https://<OAUTH_OKTA_DOMAIN>/oa
 
 ### Custom OIDC Provider
 
-For any OIDC-compliant provider not listed above:
+For any OIDC-compliant provider not listed above, if it signs ID tokens with
+[RS256](#supported-providers):
 
 ```bash
 export AUTH_MODE=oauth
