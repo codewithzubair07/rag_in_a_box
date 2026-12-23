@@ -71,7 +71,7 @@ is planned, the [ROADMAP](ROADMAP.md) and [DESIGN-NEXT.md](DESIGN-NEXT.md); for 
 7. The Ember server starts listening; before it, with `METRICS_PORT`, a second one that serves only
    `/metrics`, without sign-in.
 8. Background tasks start under a `Supervisor`: startup ingestion if configured, the ingestion
-   schedule, OAuth session cleanup and, for metrics, reading the index's size and the readiness.
+   schedule, indexing the documents that wait, OAuth session cleanup and, for metrics, reading the index's size and the readiness.
    None of them holds up the others or readiness.
 
 On shutdown the server stops first: it accepts no new connections and waits up to
@@ -162,7 +162,9 @@ registered in the collection the chunk is in, and `readableTo` admits the caller
 
 - One query for each index search (a hybrid search has two), by primary keys. If it fails, the whole search fails.
 - An access token searches as an administrator within its collections, so its limit is the collection check.
-- During an update only readers of both versions find the document, and during a move nobody does.
+- Until a new version is indexed, only readers of both versions find the old one, and after a move nobody does.
+- A document whose id was deleted before is left out until it is indexed, as the vectors can still be the deleted one's
+  (`document_index.indexed_revision` is null).
 - No registry entry means deleted. At startup `DocumentIngestion.registerUnregistered` registers what early
   versions indexed without an entry, and logs the documents whose entry names another collection than their vectors are in.
 - Dropped chunks are counted in `ragbox_search_chunks_dropped_total`. They are not replaced by others, so a search can
@@ -209,15 +211,13 @@ metrics), `StatsService` (statistics, chunks, sync status) and `SystemInfoServic
 readiness, config views, providers). Methods such as `answer`, `searchAs`, `chatAs` and `upsertAs`
 take the caller's principal and turn it into the authorization everything they read is filtered by.
 
-- **Ingest**: chunk the document once, with the chunking its collection resolves to
+- **Ingest**: store the document in the **`DocumentRegistry`** (text, metadata, collection, readers, source, hash and
+  a new revision, in one transaction), then index it from what is stored: chunk it once, with the chunking its collection resolves to
   (`CollectionConfigRegistry.getEffective`: file-type override → collection config → runtime
-  settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument`), then record its
-  chunks in the **`ChunkStore`** (for visibility) and the document with its content hash in the
-  **`DocumentRegistry`**, together with its full text (see [Persistence](#persistence)). Unchanged
-  content is skipped. An update deletes nothing before the new
-  version is embedded, so when embedding fails the old version stays searchable. While the stores
-  change, the registered hash is `incomplete`, so an update that stops part way is indexed again by
-  the next upsert.
+  settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument`), record them
+  in the **`ChunkStore`** (for visibility), and record that this revision is indexed. Unchanged
+  content is skipped. If indexing fails, the answer is 202, and the document waits (see
+  [Documents that wait](#documents-that-wait)).
 - **Query**: `RAG.queryWithPermissionsAndAnswer` through a pooled pipeline, with the call's own
   top-K and completion options (the temperature), inside `QueryMetricsTracing.collect`, which
   attributes llm4s trace events (stage durations, embedding usage, completion usage, cost) to the
@@ -283,6 +283,7 @@ retires the old pipeline in the pool.
 | Table | Owner component |
 |---|---|
 | `document_registry`, `sync_status` | `PgDocumentRegistry` (content hashes, full texts, owning source, sync time) |
+| `document_index` | `PgDocumentRegistry` (which revision is indexed, and what waits) |
 | `chunk_registry` | `PgChunkStore` |
 | `runtime_config`, `config_history` | `RuntimeConfigManager` |
 | `collection_configs` | `PgCollectionConfigRegistry` |
@@ -295,16 +296,50 @@ retires the old pipeline in the pool.
 **The text of each document** is in `document_registry.full_text`, with a `revision` from a database
 sequence. Searches still use only the chunks; no endpoint returns the text.
 
-- It is written in the last step of an ingest, in the same statement as the content hash. So a failed
-  embedding changes nothing, and a write that stops later leaves the old text and the hash
-  `incomplete`.
-- `text_hash` is the content hash that the text was stored for. **The text is that of the indexed version
+- It is written in the first step of an ingest, in the same statement as the rest of the document. Only indexing reads it.
+- `text_hash` is the content hash that the text was stored for. **The text is that of the registered version
   only if `text_hash = content_hash`.** A server from before texts were stored writes the
   one but not the other, so its writes make the old text invalid.
 - An unchanged document without a valid text gets it, and is not embedded again.
-- A delete removes the text first. `PgDocumentRegistry` never selects the text.
-- `MAX_DOCUMENT_TEXT_MB` limits it, checked before anything is embedded.
+- A delete removes the text first.
+- `MAX_DOCUMENT_TEXT_MB` limits it, checked before anything is stored.
 - PostgreSQL cannot store the character U+0000, so it is left out.
+
+### Documents that wait
+
+`document_index` has one row for each document, written in the same transaction as the document. `waiting_since` is set
+while there is something to do:
+
+| Registry entry | `waiting_since` | Meaning |
+|---|---|---|
+| yes | null | Indexed |
+| yes | set | Stored, not indexed: the vectors and chunks are missing, or those of an older version |
+| no | set | Deleted, vectors or chunks are left |
+| yes | no row | Last written by an earlier version of ragbox; there is nothing to do |
+
+A write that stops anywhere leaves one of these states, never a mix of access. The registry entry is the document from the first
+step on, for the document endpoints and for the [check of what searches find](#authorization). When an attempt fails, vectors that
+are in another collection or admit someone the entry does not are deleted.
+
+**`DocumentIngestion.indexWaiting`** runs on every server and finishes what is due:
+
+- One document at a time, under its `DocumentLock`. It only tries the lock, so servers share the work and never wait
+  for each other or hold up a request. Under the lock it checks again that there is something to do.
+- Each failure doubles the time until that document's next attempt: from 30 seconds to 10 minutes, or to 6 hours if the document
+  itself was refused.
+- A failure that is not due to the document ends the round, and pauses the server's rounds for 10 seconds, doubling
+  up to 5 minutes. So an outage with thousands of waiting documents costs one call at a time.
+- `last_error` has only the kind of error and its status, as messages can quote a document or a key.
+
+**If a server loses the lock** (its connection dropped) while another writes the same document, it finds another revision
+before it writes the vectors, and stops. If the other write came after that check, it finds that when it records the
+revision, in the same statement as the comparison, and the document waits again. So an older version can be in the
+vectors only until that next attempt, and only for those whom the registry entry admits. It stays only if the
+server also dies between these two statements.
+
+**Rows of earlier versions** are repaired at startup from their vectors, as before: entries without readers, those of
+interrupted writes (hash `incomplete`, collection `(moving)`), and vectors without an entry or a collection. A document with
+a row in `document_index` is never touched by this, as its vectors can be older than its entry.
 
 ## Evaluation
 

@@ -96,13 +96,14 @@ curl -X PUT "http://localhost:8080/api/v1/documents/confluence-page-123" \
   }'
 ```
 
-Response (`201 Created` for a new document, `200 OK` otherwise):
+Response (`201 Created` for a new document, `202 Accepted` if it is stored but not searchable yet, `200 OK` otherwise):
 ```json
 {
   "documentId": "confluence-page-123",
   "chunks": 5,
   "action": "unchanged",
-  "message": "Document unchanged (hash match)"
+  "message": "Document unchanged (hash match)",
+  "indexed": true
 }
 ```
 
@@ -114,9 +115,9 @@ The `contentHash` parameter enables efficient change detection:
 - If omitted, RAG in a Box computes one (hex SHA-256 of the content). The value is stored as
   given, so use one format consistently (the examples use `sha256:<hex>`)
 
-If an update fails, the previous version stays searchable unless the failure came after the new
-one was written. Send the document again: a document whose update stopped part way has the hash
-`incomplete`, so any upsert indexes it again.
+Treat `202` as success. The server has stored the document and
+[indexes it later](/api/documents#not-indexed), for example when the embedding provider works again. From then on its hash
+counts as the stored one, so the next sync finds it unchanged. Send a document again only after an error status.
 
 `source` names your ingester (default `api`): the prune below only removes documents of that
 source. Use the same `source` on every upsert and on `POST /sync`, and one per ingester. It may

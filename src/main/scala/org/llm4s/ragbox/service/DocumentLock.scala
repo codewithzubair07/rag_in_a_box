@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.service
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.effect.std.{Mutex, Semaphore}
 import cats.syntax.all._
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
@@ -22,9 +22,12 @@ type DocumentCheck = Option[DocumentEntry] => IO[Unit]
 object DocumentCheck {
   val none: DocumentCheck = _ => IO.unit
 
-  /** Stop if the entry is no longer the one that was `picked`. */
-  def unchanged(picked: DocumentEntry): DocumentCheck = current =>
-    IO.raiseWhen(current.exists(_ != picked))(ConflictError(s"Document '${picked.documentId}' changed meanwhile"))
+  /** Stop if the document is no longer the one that was `picked`; that it was indexed meanwhile does not matter. */
+  def unchanged(picked: DocumentEntry): DocumentCheck = current => {
+    def sameIndex(e: DocumentEntry) =
+      e.copy(chunkCount = picked.chunkCount, waitingSince = picked.waitingSince, indexingError = picked.indexingError)
+    IO.raiseWhen(current.exists(sameIndex(_) != picked))(ConflictError(s"Document '${picked.documentId}' changed meanwhile"))
+  }
 
   /** Stop if the document now belongs to another source, or to none. */
   def ownedBy(sourceId: String): DocumentCheck = current =>
@@ -43,7 +46,7 @@ object DocumentCheck {
  * ([[withAllLocked]], issue #130). Servers from before that do not take part in it.
  *
  * If the lock's connection drops during a write, PostgreSQL releases the lock and the write carries
- * on without it.
+ * on without it. See `DocumentIngestion` for what keeps an older version from replacing a newer one then.
  *
  * The lock is not reentrant: take it once, at the outermost write, and call the
  * unlocked steps inside (see `DocumentIngestion`).
@@ -52,6 +55,9 @@ trait DocumentLock {
 
   /** Run `work` while holding the lock of `documentId`, waiting for any other writer of it. */
   def withLock[A](documentId: String)(work: IO[A]): IO[A]
+
+  /** Run `work` while holding the lock of `documentId` if nobody else has it, otherwise not at all (`None`). */
+  def tryLock[A](documentId: String)(work: IO[A]): IO[Option[A]]
 
   /** Run `work` while no document is written: after the writes in progress, and before any that come later. */
   def withAllLocked[A](work: IO[A]): IO[A]
@@ -65,6 +71,7 @@ object DocumentLock {
   /** No coordination, for a single writer (and tests of other things). */
   val none: DocumentLock = new DocumentLock {
     def withLock[A](documentId: String)(work: IO[A]): IO[A] = work
+    def tryLock[A](documentId: String)(work: IO[A]): IO[Option[A]] = work.map(Some(_))
     def withAllLocked[A](work: IO[A]): IO[A] = work
   }
 
@@ -102,6 +109,17 @@ object DocumentLock {
                 .surround(work)
             )
           )
+
+        // Not through the queue in this process: writers that wait there hold no lock
+        def tryLock[A](documentId: String)(work: IO[A]): IO[Option[A]] =
+          Resource.make(running.tryAcquire)(IO.whenA(_)(running.release)).use {
+            case false => IO.none
+            case true => AdvisoryLock.tryAll(connections, Seq(key(documentId))).use {
+              case Left(_) => IO.none
+              case Right(conn) =>
+                AdvisoryLock.waitOnShared(connections, conn, AllDocuments, AllDocumentsGate, retryInterval).surround(work).map(Some(_))
+            }
+          }
 
         def withAllLocked[A](work: IO[A]): IO[A] =
           running.permit.surround(

@@ -38,7 +38,7 @@ GET /api/v1/sync/documents
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `include` | string | Comma-separated extra fields: `hash`, `updatedAt`. Without it only `id`, `collection` and `source` are returned. The hash is `incomplete` for a document whose last update stopped part way: upsert it again |
+| `include` | string | Comma-separated extra fields: `hash`, `updatedAt`. Without it only `id`, `collection` and `source` are returned. The hash is that of the stored version, [indexed or not](/api/documents#not-indexed). It is `incomplete` for a document whose last update by an earlier version of the server stopped part way: upsert it again |
 | `since` | ISO-8601 | Only documents updated after this instant, e.g. `2024-01-15T00:00:00Z` (a malformed value is a `400`) |
 | `source` | string | Only the documents this [sync source](#prune) owns, e.g. `confluence` (an invalid name is a `400`) |
 | `page` | integer | 1-based page (default 1) |

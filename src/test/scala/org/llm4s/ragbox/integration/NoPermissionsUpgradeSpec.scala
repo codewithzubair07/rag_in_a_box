@@ -26,8 +26,10 @@ class NoPermissionsUpgradeSpec extends AnyFlatSpec with Matchers with PgVectorFi
 
   private val text = "Photovoltaic solar panels convert sunlight into electricity for rooftops."
 
+  /** Make the database what an earlier version left: it recorded nothing in `document_index`. */
   private def sql(db: DatabaseConfig)(statements: String*): Unit =
-    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(stmt => statements.foreach(stmt.execute)))).unsafeRunSync()
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(stmt =>
+      (statements :+ "DELETE FROM document_index").foreach(stmt.execute)))).unsafeRunSync()
 
   private def strings(db: DatabaseConfig)(query: String): List[String] =
     connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { stmt =>

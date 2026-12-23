@@ -121,14 +121,15 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
         embeddings.failing = true
         run(service, after.copy(urls = urls(newSecret))) shouldBe (0, 0, 0, 0, 2)
         embeddings.failing = false
-        owned(service, "pages") shouldBe old
+        // The new documents are stored, but not indexed
+        owned(service, "pages") shouldBe old ++ newIds
         assertAccess(service, old ++ found(service, "glaciers icebergs", memberAuth).filter(id => others.exists(_._2 == id)))
 
         // Each page replaces its own old documents: only /b is fetched here
-        run(service, after.copy(urls = Seq(urls(oldSecret).head, urls(newSecret)(1)))) shouldBe (1, 0, 0, 2, 1)
-        owned(service, "pages") shouldBe Set(urls(oldSecret).head, urls(newSecret).head, s"${site.url}/b")
+        run(service, after.copy(urls = Seq(urls(oldSecret).head, urls(newSecret)(1)))) shouldBe (0, 0, 1, 2, 1)
+        owned(service, "pages") shouldBe Set(urls(oldSecret).head, urls(newSecret).head) ++ newIds
 
-        run(service, after.copy(urls = urls(newSecret))) shouldBe (1, 0, 1, 2, 0)
+        run(service, after.copy(urls = urls(newSecret))) shouldBe (0, 0, 2, 2, 0)
         owned(service, "pages") shouldBe newIds
         others.foreach { case (source, id) => owned(service, source) shouldBe Set(id) }
         others.foreach { case (_, id) => service.deleteDocument(id).unsafeRunSync() }

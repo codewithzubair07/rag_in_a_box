@@ -107,6 +107,8 @@ class UpsertResult:
     chunks: int
     action: str  # "created", "updated", "unchanged"
     message: str
+    #: False if the document is stored but not searchable yet; the server goes on trying, so do not send it again
+    indexed: bool = True
 
 
 @dataclass
@@ -451,7 +453,8 @@ class RagBoxClient:
             readable_by: Optional principals allowed to read it
 
         Returns:
-            ``{"documentId", "chunks", "message"}``
+            ``{"documentId", "chunks", "message", "indexed"}``; ``indexed`` is False if the document is stored but
+            not searchable yet. The server goes on trying, so do not send it again.
         """
         data: Dict[str, Any] = {"content": content}
         if filename:
@@ -488,7 +491,8 @@ class RagBoxClient:
             readable_by: Optional principals allowed to read it
 
         Returns:
-            ``{"documentId", "chunks", "message"}``
+            ``{"documentId", "chunks", "message", "indexed"}``; ``indexed`` is False if the document is stored but
+            not searchable yet. The server goes on trying, so do not send it again.
         """
         if isinstance(file, (str, Path)):
             path = Path(file)
@@ -556,13 +560,20 @@ class RagBoxClient:
         result = response.json()
 
         # Update local cache
-        self._pushed_docs[doc.id] = content_hash
+        # An older server does not send it
+        indexed = result.get("indexed", True)
+        # Sent again, a document that is not indexed yet is tried at once
+        if indexed:
+            self._pushed_docs[doc.id] = content_hash
+        else:
+            self._pushed_docs.pop(doc.id, None)
 
         return UpsertResult(
             document_id=result["documentId"],
             chunks=result["chunks"],
             action=result["action"],
-            message=result["message"]
+            message=result["message"],
+            indexed=indexed,
         )
 
     def upsert_batch(self, docs: Sequence[Document]) -> List[UpsertResult]:
@@ -574,7 +585,8 @@ class RagBoxClient:
         Get a document's metadata (``GET /api/v1/documents/{id}``).
 
         Returns:
-            ``{"id", "filename", "chunkCount", "metadata", "createdAt", "collection"?, "updatedAt"?}``
+            ``{"id", "filename", "chunkCount", "metadata", "createdAt", "collection"?, "updatedAt"?,
+            "indexed", "waitingSince"?, "indexingError"?}``
         """
         response = self._request("GET", f"/api/v1/documents/{quote(document_id, safe='')}")
         return response.json()

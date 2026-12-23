@@ -261,6 +261,28 @@ kubectl logs -l app.kubernetes.io/component=api -n ragbox
    SELECT COUNT(*) FROM rag_embeddings;
    ```
 
+### My document is not found
+
+Ask for the document by its id, as an administrator:
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" http://localhost:8080/api/v1/documents/my-doc-001
+```
+
+- **`404`**: it was never accepted, or it was deleted. Send it again.
+- **`"indexed": false`**: it is stored, but not searchable yet. `waitingSince` says since when, and `indexingError` why the last
+  attempt failed. The server tries again by itself, at least every 10 minutes (every 6 hours if the provider refused this
+  document). To try at once, send the same document again. Typical reasons:
+  - `EmbeddingError (401)` or `(429)`: the embedding provider's key or its limits
+  - `NetworkError`, `TimeoutError`: the provider cannot be reached
+  - `EmbeddingError (400)`: the provider refuses the text. Often another chunk size helps; then send the document again
+  - `the text of this version is not stored`: a server of an earlier version stopped while it wrote the document. Send it again
+- **`"indexed": true` with `"chunkCount": 0`**: its text has nothing to index.
+- **`"indexed": true`**: check who asks. The caller must be allowed to query its `collection`, and be in its `readableBy` if
+  that names anyone. Otherwise the question does not match it well: raise `topK`, or lower the similarity threshold.
+
+How many documents wait: `ragbox_documents_waiting` in the [metrics](/api/health#metrics).
+
 ### Queries are slow
 
 **Symptoms:**
@@ -324,10 +346,8 @@ curl -X POST http://localhost:8080/api/v1/documents \
    directory ingestion is disabled), or the URL's host is not in `INGEST_URL_ALLOWED_HOSTS` or
    resolves to a private address (`INGEST_URL_ALLOW_PRIVATE_NETWORKS`).
 
-5. **Embedding API error:**
-   - Check API key validity
-   - Check provider rate limits
-   - View logs for specific error
+5. **Accepted (202), `"indexed": false`:** this is no error. The document is stored, but the embedding provider or the
+   database failed. The server tries again: see [My document is not found](#my-document-is-not-found).
 
 ### Documents gone from a source are still found
 

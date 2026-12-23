@@ -19,6 +19,7 @@ import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, Doc
 import org.llm4s.ragbox.store.{ChunkStore, PgChunkStore}
 
 import javax.sql.DataSource
+import scala.concurrent.duration._
 
 /**
  * ragbox's RAG operations, the one service the routes use. It is a thin facade over cohesive
@@ -213,6 +214,9 @@ class RAGService(
     documents.deleteDocument(documentId, check)
 
   def clearAll: IO[Unit] = documents.clearAll
+
+  /** Index what waits, forever (see [[DocumentIngestion.indexWaiting]]). */
+  def indexWaiting(poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds): IO[Nothing] = documents.indexWaiting(poll, pause)
 
   def upsertSourceDocument(
     sourceId: String,
@@ -511,7 +515,7 @@ object RAGService {
       )
       _ <- service.documents.registerUnregistered
       restored <- service.documents.restoreReaders
-      _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest, $restored documents in the document registry")))
+      _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest by an earlier version, $restored documents in the document registry")))
       _ <- warmUp(service)
       _ <- VectorIndex.ensure(dataSource, config.database.tableName, Llm4sPipeline.embeddingDimensions(config, providerRegistry))
     } yield service

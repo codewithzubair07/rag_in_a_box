@@ -163,28 +163,14 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     f.stored.revision.get should be > second.revision.get
   }
 
-  it should "leave the text and revision of the indexed version when embedding fails" in withFixture() { f =>
+  it should "store the text also when embedding fails" in withFixture() { f =>
     f.upsert(oldText)
     val before = f.stored
     f.embeddings.failing = true
-    a[RuntimeException] should be thrownBy f.upsert(newText)
-    a[RuntimeException] should be thrownBy f.upsert(newText, "new")
-    f.embeddings.failing = false
-    f.all shouldBe Map("doc" -> before)
-  }
-
-  it should "not pass off the old text as the indexed one when it stops part way" in withFixture() { f =>
-    f.upsert(oldText)
-    val before = f.stored
-    // The vectors are written, then the chunk store fails
-    f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
-    an[Exception] should be thrownBy f.upsert(newText)
-    f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
-    f.stored.current shouldBe false
-    f.stored.revision shouldBe before.revision
-
     f.upsert(newText) shouldBe "updated"
-    (f.stored.text, f.stored.current) shouldBe (Some(newText), true)
+    f.upsert(newText, "new") shouldBe "created"
+    f.all.values.map(s => (s.text, s.current)).toSet shouldBe Set((Some(newText), true))
+    f.stored.revision.get should be > before.revision.get
   }
 
   "A document without a text" should "get it when it is written again unchanged, without being embedded" in withFixture() { f =>
@@ -259,11 +245,10 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     f.upsert(newText, "other")
     val other = f.all("other")
     f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
-    an[Exception] should be thrownBy f.service.deleteDocument("doc").unsafeRunSync()
-    f.stored.text shouldBe None
-    f.all("other") shouldBe other
-    an[Exception] should be thrownBy f.service.clearAll.unsafeRunSync()
-    f.all.values.map(_.text).toSet shouldBe Set(None)
+    f.service.deleteDocument("doc").unsafeRunSync()
+    f.all shouldBe Map("other" -> other)
+    f.service.clearAll.unsafeRunSync()
+    f.all shouldBe empty
   }
 
   "A text over the limit" should "be refused by the API before anything is embedded or written" in withFixture(maxTextMb = 1) { f =>
@@ -295,15 +280,12 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     before.toSet.subsetOf(f.all.toSet) shouldBe true
   }
 
-  "A text with U+0000" should "be stored without it where the document can be indexed" in withFixture() { f =>
-    // The sentence chunker trims it at the edge of a chunk
-    val text = s"\u0000$oldText\n\u0000\u0000"
+  "A text with U+0000" should "be stored and indexed without it" in withFixture() { f =>
+    val text = s"\u0000Nul \u0000within. $oldText\n\u0000\u0000"
     f.upsert(text) shouldBe "created"
-    (f.stored.text, f.stored.current) shouldBe (Some(s"$oldText\n"), true)
+    (f.stored.text, f.stored.current) shouldBe (Some(s"Nul within. $oldText\n"), true)
     f.upsert(text) shouldBe "unchanged"
-    // Within one, the vector table refuses it, as before texts were stored
-    a[RuntimeException] should be thrownBy f.upsert("nul\u0000within", "within")
-    f.all.keySet shouldBe Set("doc")
+    f.service.getDocumentRegistry.backlog().unsafeRunSync().waiting shouldBe 0
   }
 
   "Reads of the registry" should "not need the text" in withFixture() { f =>
@@ -312,6 +294,7 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     f.execute(
       """DO $$ BEGIN
         |  CREATE ROLE no_text LOGIN PASSWORD 'no_text';
+        |  GRANT SELECT ON document_index TO no_text;
         |  EXECUTE (SELECT format('GRANT SELECT (%s) ON document_registry TO no_text', string_agg(quote_ident(column_name), ', '))
         |           FROM information_schema.columns WHERE table_name = 'document_registry' AND column_name <> 'full_text');
         |END $$""".stripMargin)
@@ -325,7 +308,7 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       registry.get("doc"), registry.contains("doc"), registry.listIds(), registry.listEntries(), registry.listEntriesSince(Instant.EPOCH),
       registry.listEntriesPage(None, all, 0, 10), registry.listReadablePage(all, UserAuthorization.Anonymous, None, Some("doc"), 0, 10),
       registry.ingestionTimes(), registry.getMultiple(Seq("doc")), registry.listIdsByCollection("default"), registry.listIdsBySource("api"),
-      registry.listCollections(), registry.count(), registry.countByCollection("default"), registry.countsByCollection(),
+      registry.due(10), registry.backlog(), registry.listCollections(), registry.count(), registry.countByCollection("default"), registry.countsByCollection(),
       registry.readableCounts(UserAuthorization.Anonymous), registry.findOrphans(Set.empty, all, None)
     )
     noException should be thrownBy reads.sequence_.unsafeRunSync()

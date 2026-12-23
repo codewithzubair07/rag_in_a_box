@@ -112,7 +112,8 @@ object DocumentRoutes {
   val DefaultSyncPageSize: Int = 1000
   val MaxSyncPageSize: Int = 10000
 
-  private[routes] def toDocumentInfo(entry: DocumentEntry): DocumentInfo =
+  /** `admin`: only administrators are told why it could not be indexed, which can name internals. */
+  private[routes] def toDocumentInfo(entry: DocumentEntry, admin: Boolean): DocumentInfo =
     DocumentInfo(
       id = entry.documentId,
       filename = entry.metadata.getOrElse("filename", entry.documentId),
@@ -120,7 +121,10 @@ object DocumentRoutes {
       metadata = entry.metadata,
       createdAt = Some(entry.indexedAt),
       collection = entry.collection.orElse(entry.metadata.get("collection")),
-      updatedAt = Some(entry.updatedAt)
+      updatedAt = Some(entry.updatedAt),
+      indexed = entry.waitingSince.isEmpty,
+      waitingSince = entry.waitingSince,
+      indexingError = entry.indexingError.filter(_ => admin)
     )
 
   // Query params for enhanced sync endpoint
@@ -181,7 +185,7 @@ object DocumentRoutes {
 
   /**
    * Ingest a new document under a fresh id, into its collection (or the default one) with its
-   * access list. Responds 201 with the upload response.
+   * access list. Responds 201 with the upload response, or 202 if it is stored but not indexed yet.
    */
   private def createDocument(
     ragService: RAGService,
@@ -196,7 +200,8 @@ object DocumentRoutes {
     val filename = filenameOpt.map(_.trim).filter(_.nonEmpty)
       .getOrElse(s"untitled-${documentId.take(8)}.txt")
     val metadata = userMetadata + ("filename" -> filename)
-    ragService.createDocument(documentId, content, metadata, collection, readableByIds).flatMap(r => Created(r.asJson))
+    ragService.createDocument(documentId, content, metadata, collection, readableByIds).flatMap(r =>
+      if (r.indexed) Created(r.asJson) else Accepted(r.asJson))
   }
 
   /** Entries a (possibly collection-restricted) access token may see. */
@@ -386,7 +391,7 @@ object DocumentRoutes {
             .flatMap(a => ragService.listReadablePage(a.collection, a.auth, collection, search, paging.offset, paging.pageSize))
             .flatMap { result =>
               Ok(DocumentListResponse(
-                documents = result.entries.map(toDocumentInfo),
+                documents = result.entries.map(toDocumentInfo(_, principal.isAdmin)),
                 total = result.total,
                 page = paging.page,
                 pageSize = paging.pageSize,
@@ -413,7 +418,8 @@ object DocumentRoutes {
           case None => writeInto(ragService, principal, body.collection, body.metadata.getOrElse(Map.empty), Seq(id)) { (collection, metadata) =>
             // The document belongs to `source` (default `api`), so that source's sync prunes it
             ragService.upsertAs(id, body.content, metadata, collection, body.readableBy, body.contentHash, Some(source), mayWrite(ragService, principal)).flatMap { upserted =>
-              if (upserted.action == "created") Created(upserted.asJson) else Ok(upserted.asJson)
+              if (!upserted.indexed) Accepted(upserted.asJson)
+              else if (upserted.action == "created") Created(upserted.asJson) else Ok(upserted.asJson)
             }
           }
         }
@@ -425,7 +431,7 @@ object DocumentRoutes {
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
         (ragService.getDocumentEntries(Seq(id)), Access.of(ragService, principal)).flatMapN { (entries, access) =>
           entries.find(access.document) match {
-            case Some(entry) => Ok(toDocumentInfo(entry).asJson)
+            case Some(entry) => Ok(toDocumentInfo(entry, principal.isAdmin).asJson)
             case None => NotFound(ErrorResponse.notFound(s"Document $id not found").asJson)
           }
         }

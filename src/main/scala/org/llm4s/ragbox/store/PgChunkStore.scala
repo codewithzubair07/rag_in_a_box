@@ -113,11 +113,13 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
 
   override def listChunks(page: Int, pageSize: Int): IO[ChunkListResponse] = ConnectionPool.withConnection(dataSource) { connection =>
     val offset = (page - 1).toLong * pageSize
+    // Those of a deleted document can still be there
+    val ofDocuments = "FROM chunk_registry c WHERE EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = c.document_id)"
 
     // Get total count
     val countStmt = connection.createStatement()
     val totalCount = try {
-      val rs = countStmt.executeQuery("SELECT COUNT(*) FROM chunk_registry")
+      val rs = countStmt.executeQuery(s"SELECT COUNT(*) $ofDocuments")
       if (rs.next()) rs.getInt(1) else 0
     } finally {
       countStmt.close()
@@ -125,9 +127,9 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
 
     // Get page of chunks
     val sql =
-      """SELECT id, chunk_id, document_id, chunk_index, content, content_length, metadata,
+      s"""SELECT id, chunk_id, document_id, chunk_index, content, content_length, metadata,
         |       headings, is_code_block, language, start_offset, end_offset
-        |FROM chunk_registry
+        |$ofDocuments
         |ORDER BY document_id, chunk_index
         |LIMIT ? OFFSET ?""".stripMargin
     val stmt = connection.prepareStatement(sql)

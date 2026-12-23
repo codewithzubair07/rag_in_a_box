@@ -490,6 +490,7 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `time() - max by (source) (ragbox_ingestion_last_success_timestamp_seconds) > 86400` - A source without a recent success; set the time to more than its schedule's interval
 - `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has not succeeded since the start, which the alert above cannot see
 - `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
+- `max(ragbox_documents_oldest_waiting_seconds) > 900` - A document is stored but could not be indexed for 15 minutes, for example because the embedding provider is down
 - `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
 - `sum(rate(ragbox_queries_total{outcome="error"}[5m])) / sum(rate(ragbox_queries_total[5m])) > 0.05` - Failing queries
 - `histogram_quantile(0.95, sum by (le) (rate(ragbox_query_stage_duration_seconds_bucket{stage="search"}[5m]))) > 1` - Slow search
@@ -697,6 +698,31 @@ and up to ten ids:
   unchanged.
 - **Deleted by an old version that left its vectors, or never completely indexed:** searches no longer find it. Delete it
   by id to remove the vectors, or send it again.
+
+### A document that cannot be indexed now is accepted {#stored-first}
+
+A document is now stored first, and then indexed from the stored text. If indexing fails, for example because the
+embedding provider is down, the server keeps the document and goes on trying. Your client does not have to send it again.
+
+- **`202 Accepted` is new**, for `POST /api/v1/documents`, `POST /api/v1/documents/upload` and `PUT /api/v1/documents/{id}`.
+  It means: stored, not searchable yet. These requests used to fail with `500`. The body is the usual one, with `"indexed": false`.
+- **Check your clients.** One that takes only `200` and `201` for success reports a failure that is none. One that
+  repeats a `POST` until it gets `201` creates the document again each time; use `PUT` with your own id. Repeating a `PUT` is harmless.
+- **A change of `readableBy` or `collection`, and a delete, take effect at once**, also if indexing fails. Before, a
+  failed update left the document as it was. A document that moved, or that lost readers, is not found until it is indexed.
+- **A run of a source** still counts a document that is only stored as failed.
+- **A collection that documents wait in** cannot be deleted or get sub-collections.
+- **New metrics and an alert:** see [Alerting](#alerting).
+- **The migration** only adds an empty table.
+- **Documents of earlier versions** stay as they are. Those whose last update stopped part way (hash `incomplete`) still
+  have to be sent again: the text of that update was never stored.
+- **Rolling updates work**, and you can go back to the previous version. Until every server is updated:
+  - an old server answers `unchanged` for a document that waits; a new one indexes it
+  - an old server that starts can close a document again that a waiting change opened to more readers; send it again
+  - an old server cannot repair its own interrupted update of a document that a new one wrote: the
+    document keeps its narrower access until it is sent again
+  - after going back, nothing indexes the documents that wait. Before you do, wait until `ragbox_documents_waiting` is 0,
+    or send those documents again with another content hash
 
 ### The text of each document is stored
 

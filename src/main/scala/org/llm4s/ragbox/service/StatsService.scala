@@ -120,13 +120,13 @@ final class StatsService(pipelines: RagPipelines, documentRegistry: DocumentRegi
   def listChunks(page: Int, pageSize: Int): IO[ChunkListResponse] =
     chunkStore.listChunks(page, pageSize)
 
-  /** A document's chunks, if the document or any chunk of it exists. */
+  /** A document's chunks. Those of a deleted document can still be there. */
   def getDocumentChunks(documentId: String): IO[Option[DocumentChunksResponse]] =
-    (documentRegistry.get(documentId), chunkStore.getChunks(documentId)).mapN { (entry, chunks) =>
-      Option.when(chunks.nonEmpty || entry.isDefined)(DocumentChunksResponse(
+    (documentRegistry.get(documentId), chunkStore.getChunks(documentId)).mapN { (registered, chunks) =>
+      registered.map(entry => DocumentChunksResponse(
         documentId = documentId,
-        filename = entry.flatMap(_.metadata.get("filename")),
-        collection = entry.flatMap(_.collection),
+        filename = entry.metadata.get("filename"),
+        collection = entry.collection,
         chunkCount = chunks.size,
         chunks = chunks,
         chunkingConfig = currentChunkConfig
@@ -134,7 +134,7 @@ final class StatsService(pipelines: RagPipelines, documentRegistry: DocumentRegi
     }
 
   def getChunk(documentId: String, index: Int): IO[Option[ChunkInfo]] =
-    chunkStore.getChunk(documentId, index)
+    documentRegistry.contains(documentId).ifM(chunkStore.getChunk(documentId, index), IO.none)
 
   /** The runtime chunking settings, as the visibility API shows them. */
   private def currentChunkConfig: ChunkConfigSnapshot = {

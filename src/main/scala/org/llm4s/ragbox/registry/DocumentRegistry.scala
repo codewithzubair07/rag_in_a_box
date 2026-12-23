@@ -6,30 +6,33 @@ import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.model.CollectionStats
 
 import java.time.Instant
+import scala.concurrent.duration.FiniteDuration
 
 /**
- * Entry representing an indexed document in the registry.
+ * What the registry says about a document, whether or not that version is indexed yet.
  *
  * @param documentId Unique document identifier
  * @param contentHash Hash of the document content (the client's, or a SHA-256) for change detection;
- *                    `DocumentIngestion.IncompleteHash` while an update or a delete is unfinished
- * @param chunkCount Number of chunks created from the document
+ *                    `DocumentIngestion.IncompleteHash` if a write of an earlier version did not finish
+ * @param chunkCount Number of chunks that are indexed, which can be of an older version (see `waitingSince`)
  * @param metadata Document metadata
  * @param collection Optional collection name for grouping documents;
- *                   `DocumentIngestion.MovingCollection` while a move is unfinished
- * @param indexedAt When the document was first indexed
+ *                   `DocumentIngestion.MovingCollection` if a move by an earlier version did not finish
+ * @param indexedAt When the document was first stored
  * @param updatedAt When the document was last updated
- * @param readableBy Principal ids (llm4s `PrincipalId.value`) the document's vectors were
- *                   restricted to when ingested; empty means "inherit from
- *                   the collection", and only 0 (no principal's id) nobody but administrators, while
- *                   an update is unfinished. Decides who may see and change the document (see
+ * @param readableBy Principal ids (llm4s `PrincipalId.value`) who may read the document; empty means "inherit from
+ *                   the collection", and only 0 (no principal's id) nobody but administrators.
+ *                   Decides who may see and change the document (see
  *                   [[readableTo]]), and part of the upsert change check, so an
  *                   access-list-only change is re-applied.
  * @param sourceId The configured ingestion source that owns the document, if any. A source's
  *                 sync removes only documents it owns, so sources never delete each other's
  *                 documents (or ones uploaded through the API).
- * @param textStored Whether the text of the version `contentHash` names is stored. Read only: what
- *                   is stored is decided by the `text` given to [[DocumentRegistry.put]].
+ * @param textStored Whether the text of the version `contentHash` names is stored. This and the following are
+ *                   read only: [[DocumentRegistry.put]] ignores them
+ * @param revision A number that changes with every [[DocumentRegistry.store]]; none for a document without a text
+ * @param waitingSince Since when the document waits to be indexed; none if it is
+ * @param indexingError Why it could not be indexed the last time, in a few words without its text
  */
 final case class DocumentEntry(
   documentId: String,
@@ -41,7 +44,10 @@ final case class DocumentEntry(
   updatedAt: Instant,
   readableBy: Set[Int] = Set.empty,
   sourceId: Option[String] = None,
-  textStored: Boolean = false
+  textStored: Boolean = false,
+  revision: Option[Long] = None,
+  waitingSince: Option[Instant] = None,
+  indexingError: Option[String] = None
 ) {
 
   /**
@@ -52,6 +58,18 @@ final case class DocumentEntry(
   def readableTo(auth: UserAuthorization): Boolean =
     auth.isAdmin || readableBy.isEmpty || auth.asSeq.exists(readableBy.contains)
 }
+
+/** A document with its text, as it is stored: what it is indexed from. */
+final case class StoredDocument(entry: DocumentEntry, text: String)
+
+/**
+ * What is not indexed.
+ *
+ * @param waiting documents that wait to be indexed, or whose vectors wait to be deleted
+ * @param since   since when the oldest of them waits
+ * @param withoutText documents that cannot be indexed from their text, as it is not stored
+ */
+final case class IndexBacklog(waiting: Int, since: Option[Instant], withoutText: Int)
 
 /**
  * A page of document entries and how many match in all.
@@ -99,17 +117,47 @@ trait DocumentRegistry {
   def get(documentId: String): IO[Option[DocumentEntry]]
 
   /**
-   * Put or update a document entry.
-   *
-   * @param text the document's text to store with it, under a new revision; `None` leaves the
-   *             stored text and revision as they are. No read returns the text.
+   * Put or update a document entry, leaving its text, its revision and what is indexed as they are.
    */
-  def put(entry: DocumentEntry, text: Option[String] = None): IO[Unit]
+  def put(entry: DocumentEntry): IO[Unit]
 
   /**
-   * Remove a document entry.
+   * Store a document with its text, under a new revision, in one transaction. From then on it waits to be indexed,
+   * unless its vectors are `indexed` already. The entry's `chunkCount` counts only for a new document.
+   */
+  def store(entry: DocumentEntry, text: String, indexed: Boolean = false): IO[StoredDocument]
+
+  /** A document with its text, if that is the text of its current version. The only read of the text. */
+  def stored(documentId: String): IO[Option[StoredDocument]]
+
+  /**
+   * Record that `revision` is indexed, in `chunks` chunks.
+   *
+   * @return false, with nothing changed, if it is no longer the document's revision
+   */
+  def indexed(documentId: String, revision: Long, chunks: Int): IO[Boolean]
+
+  /**
+   * Record that indexing a document, or deleting its vectors, failed. It is due again after a time that
+   * doubles with every failure, up to `maxDelay`.
+   *
+   * @param nothingIndexed whether its vectors and chunks are gone
+   */
+  def indexingFailed(documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit]
+
+  /** Ids of documents that wait to be indexed, or for their vectors to be deleted, and are due; only `documentId`, if given. */
+  def due(limit: Int, documentId: Option[String] = None): IO[Seq[String]]
+
+  /** What is not indexed. */
+  def backlog(): IO[IndexBacklog]
+
+  /**
+   * Delete a document entry with its text. Its vectors and chunks wait to be deleted, until [[removed]].
    */
   def remove(documentId: String): IO[Unit]
+
+  /** Record that the vectors and chunks of a deleted document, or with `None` of all deleted ones, are gone. */
+  def removed(documentId: Option[String]): IO[Unit]
 
   /**
    * Check if a document exists in the registry.
@@ -230,12 +278,7 @@ trait DocumentRegistry {
     })
 
   /**
-   * Remove the stored text of a document, or with `None` of every document, and set the content hash.
-   */
-  def removeText(documentId: Option[String], contentHash: String): IO[Unit]
-
-  /**
-   * Clear all document entries.
+   * [[remove]] every document.
    */
   def clear(): IO[Unit]
 

@@ -1,10 +1,12 @@
 package org.llm4s.ragbox.testkit
 
 import cats.effect.IO
+import cats.syntax.all._
 import org.llm4s.rag.permissions.UserAuthorization
-import org.llm4s.ragbox.registry.{CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, SyncInfo}
+import org.llm4s.ragbox.registry.{CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, IndexBacklog, StoredDocument, SyncInfo}
 import java.time.Instant
 import scala.collection.mutable
+import scala.concurrent.duration.FiniteDuration
 
 /**
  * In-memory implementation of DocumentRegistry for fast testing.
@@ -19,10 +21,40 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def get(documentId: String): IO[Option[DocumentEntry]] =
     IO.pure(documents.get(documentId))
 
-  override def put(entry: DocumentEntry, text: Option[String]): IO[Unit] = IO {
-    val stored = text.isDefined || documents.get(entry.documentId).exists(e => e.textStored && e.contentHash == entry.contentHash)
-    documents.update(entry.documentId, entry.copy(textStored = stored))
+  private val texts: mutable.Map[String, String] = mutable.Map.empty
+  private var lastRevision = 0L
+
+  override def put(entry: DocumentEntry): IO[Unit] = IO(documents.update(entry.documentId, entry))
+
+  override def store(entry: DocumentEntry, text: String, indexed: Boolean): IO[StoredDocument] = IO {
+    lastRevision += 1
+    val stored = entry.copy(textStored = true, revision = Some(lastRevision), waitingSince = Option.unless(indexed)(Instant.now()))
+    documents.update(entry.documentId, stored)
+    texts.update(entry.documentId, text)
+    StoredDocument(stored, text)
   }
+
+  override def stored(documentId: String): IO[Option[StoredDocument]] =
+    IO((documents.get(documentId), texts.get(documentId)).mapN(StoredDocument(_, _)))
+
+  override def indexed(documentId: String, revision: Long, chunks: Int): IO[Boolean] = IO {
+    val current = documents.get(documentId).filter(_.revision.contains(revision))
+    current.foreach(e => documents.update(documentId, e.copy(chunkCount = chunks, waitingSince = None, indexingError = None)))
+    current.isDefined
+  }
+
+  override def indexingFailed(documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] =
+    IO(documents.updateWith(documentId)(_.map(_.copy(indexingError = Some(error))))).void
+
+  override def due(limit: Int, documentId: Option[String]): IO[Seq[String]] =
+    IO(documents.values.filter(e => e.waitingSince.isDefined && documentId.forall(_ == e.documentId)).map(_.documentId).take(limit).toSeq)
+
+  override def backlog(): IO[IndexBacklog] = IO {
+    val waiting = documents.values.flatMap(_.waitingSince).toSeq
+    IndexBacklog(waiting.size, waiting.minOption, documents.values.count(!_.textStored))
+  }
+
+  override def removed(documentId: Option[String]): IO[Unit] = IO.unit
 
   override def remove(documentId: String): IO[Unit] =
     IO(documents.remove(documentId)).void
@@ -70,10 +102,6 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
 
   override def countByCollection(collection: String): IO[Int] =
     IO.pure(documents.values.count(_.collection.contains(collection)))
-
-  override def removeText(documentId: Option[String], contentHash: String): IO[Unit] =
-    IO(documents.mapValuesInPlace((id, entry) =>
-      if (documentId.forall(_ == id)) entry.copy(contentHash = contentHash, textStored = false) else entry)).void
 
   override def clear(): IO[Unit] =
     IO(documents.clear())

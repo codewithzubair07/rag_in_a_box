@@ -565,6 +565,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentUploadResponse'
+        '202':
+          description: Stored, but not searchable yet. The server goes on trying to index it; do not send it again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUploadResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -646,6 +652,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentUploadResponse'
+        '202':
+          description: Stored, but not searchable yet. The server goes on trying to index it; do not send it again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUploadResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -683,8 +695,8 @@ paths:
       summary: Create or update a document with your own id (idempotent)
       description: |
         Auth: authenticated; access tokens need `documents:write` and access to the collection.
-        The document is re-indexed only if its content hash, its collection or its `readableBy`
-        changed. It belongs to the sync source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
+        The document is indexed again only if its content hash, its collection or its `readableBy`
+        changed, or if it is stored but not indexed yet. It belongs to the sync source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
         ingestion source's name (a configured source, `api:url` or `api:directory:*`) is a 409:
         the two would prune each other's documents. If the document exists and the caller cannot
         read it (by collection and `readableBy`), the answer is a 403.
@@ -703,6 +715,12 @@ paths:
                 $ref: '#/components/schemas/DocumentUpsertResponse'
         '201':
           description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUpsertResponse'
+        '202':
+          description: Stored, but not searchable yet. The server goes on trying to index it; do not send it again
           content:
             application/json:
               schema:
@@ -3194,6 +3212,9 @@ components:
           type: integer
         message:
           type: string
+        indexed:
+          type: boolean
+          description: Whether it is searchable. If not, it is stored, and the server goes on trying
     DocumentInfo:
       type: object
       properties:
@@ -3213,6 +3234,16 @@ components:
         updatedAt:
           type: string
           format: date-time
+        indexed:
+          type: boolean
+          description: Whether searches find this version
+        waitingSince:
+          type: string
+          format: date-time
+          description: Since when it is not indexed
+        indexingError:
+          type: string
+          description: Why it could not be indexed the last time; for administrators only
     DocumentListResponse:
       type: object
       properties:
@@ -3266,6 +3297,9 @@ components:
           enum: [created, updated, unchanged]
         message:
           type: string
+        indexed:
+          type: boolean
+          description: Whether it is searchable. If not, it is stored, and the server goes on trying
     BatchDeleteRequest:
       type: object
       required: [documentIds]

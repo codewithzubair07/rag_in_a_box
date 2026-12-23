@@ -371,16 +371,16 @@ collection restriction.
 ### Moving documents and changing access
 
 Upserting a document with a different `collection` moves it: in one transaction, its vectors are
-written to the new collection and removed from the old one. If the move fails, the document stays
-where it was. Upserting with a different `readableBy` re-applies the access list even when
+written to the new collection and removed from the old one. Upserting with a different `readableBy` re-applies the access list even when
 the content is unchanged.
 
-Until such an update is complete, the document endpoints let in only those whom both the old and
-the new version admit: readers named in both lists (an empty list names everyone in the
-collection), and during a move only administrators and access tokens without a collection
-restriction, who see its collection as `(moving)`. If an update fails, or the server stops during
-one, the document gets the access of the version that is indexed: right after the failure, or at
-the next startup. Send the document again to complete the update.
+The new `collection` and `readableBy` apply from the moment the document is stored, also if it cannot be
+[indexed yet](/api/documents#not-indexed). The document endpoints follow the new version at once. Until it is indexed:
+
+- **Who lost access** finds nothing of the document any more.
+- **Who gained access** sees the document in the list, but does not find it by searching.
+- **Who may read both versions** can still find the old text. If the change took readers away, or moved the
+  document to another collection, nobody finds it until the new version is indexed.
 
 ---
 

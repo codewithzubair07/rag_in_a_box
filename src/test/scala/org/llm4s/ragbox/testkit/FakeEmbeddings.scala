@@ -37,12 +37,15 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   /** While set, an embedding call with a text it matches fails, and others succeed. */
   @volatile var failingOn: String => Boolean = _ => false
 
+  /** The HTTP status failing calls report; None as when the provider is not reached. */
+  @volatile var failingStatus: Option[String] = None
+
   /** Number of texts this instance has embedded. */
   def embeddedCount: Int = embedded.get()
 
   private final class Provider extends EmbeddingProvider {
     override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing || request.input.exists(failingOn)) {
-      Left(EmbeddingError(None, "fake embedding provider down", Descriptor.id))
+      Left(EmbeddingError(failingStatus, "fake embedding provider down", Descriptor.id))
     } else {
       embedded.addAndGet(request.input.size)
       // Reports token usage as a real provider does, so llm4s traces the call (with its duration)
