@@ -120,6 +120,7 @@ object Main extends IOApp {
         else logger.info("Database migrations on start disabled (database.migrate-on-start = false)")
       )
 
+      config <- Resource.eval(RAGService.withIndexTable(config, dbPool))
       searchIndex <- createSearchIndex(config, dbPool)
 
       // Runtime settings (restored from the database) and per-collection chunking configs, which

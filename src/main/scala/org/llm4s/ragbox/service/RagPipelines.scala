@@ -16,8 +16,9 @@ import org.llm4s.rag.embed.EmbeddingBatching
 import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
-import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
+import org.llm4s.ragbox.config.{AppConfig, EmbeddingConfig, RuntimeSettings}
 import org.llm4s.ragbox.model.RuntimeConfig
+import org.llm4s.ragbox.service.ActiveIndex.EmbeddingUnavailable
 import org.llm4s.ragbox.service.Llm4sPipeline.PipelineSettings
 
 import java.util.concurrent.atomic.AtomicReference
@@ -41,6 +42,9 @@ import scala.concurrent.duration._
  * most once per [[RAGService.RetryCooldownMillis]] - instead of the service staying broken until
  * restart.
  *
+ * '''The embedding model''' is that of the index ([[ActiveIndex]]), which is not always the configured one. A pipeline
+ * is built for one model, too.
+ *
  * All llm4s calls are synchronous (embedding and LLM HTTP calls, JDBC), so they run on the
  * blocking pool through [[RagPipelines.blockingResult]], never on the compute pool.
  */
@@ -49,11 +53,10 @@ final class RagPipelines(
   val providerRegistry: ProviderRegistry,
   val searchIndex: SearchIndex,
   runtimeSettings: Option[RuntimeSettings],
-  llmMetrics: MetricsCollector
+  llmMetrics: MetricsCollector,
+  val index: Option[ActiveIndex] = None
 ) {
-  import RagPipelines.blockingResult
-
-  private given ProviderRegistry = providerRegistry
+  import RagPipelines.{blockingResult, PipelineKey}
 
   // Model metadata bundled with llm4s: resolves context windows for LLM configs, prices tokens,
   // and is required (as a given) when building LLM clients and the RAG pipeline.
@@ -93,18 +96,25 @@ final class RagPipelines(
   /** The runtime settings in effect now. */
   def current: RuntimeConfig = settings.current
 
-  /** Build the llm4s pipeline for `pipelineSettings` (blocking: it connects to the stores). */
-  private def buildRag(pipelineSettings: PipelineSettings): IO[RAG] =
+  /** What to embed with: the index's model, or why there is none. */
+  private def embedding: IO[Either[String, EmbeddingConfig]] = index.fold(IO.pure(Right(config.embedding)))(_.embedding)
+
+  private def requireEmbedding: IO[EmbeddingConfig] = embedding.flatMap(_.fold(reason => IO.raiseError(new EmbeddingUnavailable(reason)), IO.pure))
+
+  /** Build the llm4s pipeline for `key` (blocking: it connects to the stores). Without a model it searches by keywords only. */
+  private def buildRag(key: PipelineKey): IO[RAG] =
     IO.blocking {
-      val effective = pipelineSettings.applyTo(config)
+      val (embedding, providers) = key.embedding.fold(Llm4sPipeline.withoutEmbeddings, (_, providerRegistry))
+      val effective = key.settings.applyTo(config).copy(embedding = embedding)
       scala.util.Try(
         for {
           registry <- modelRegistry
           ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex, llmClient, metricsTracing)
           rag <- {
             given ModelRegistryService = registry
+            given ProviderRegistry = providers
             ragConfig.build(
-              Llm4sPipeline.embeddingProviderConfig(config, providerRegistry),
+              Llm4sPipeline.embeddingProviderConfig(effective, providers),
               () => Llm4sPipeline.rerankerConfig(effective)
             )
           }
@@ -113,7 +123,7 @@ final class RagPipelines(
     }.flatMap(result => IO.fromEither(result.left.map(new RuntimeException(_))))
 
   /** Pipelines by the settings they were built with (see the class description). */
-  private val pipelines: PipelinePool[PipelineSettings, RAG] = PipelinePool.unsafeCreate(
+  private val pipelines: PipelinePool[PipelineKey, RAG] = PipelinePool.unsafeCreate(
     build = buildRag,
     dispose = r => IO.blocking(r.close()),
     maxEntries = RAGService.MaxPipelines,
@@ -128,8 +138,12 @@ final class RagPipelines(
       .copy(fusionStrategy = now.fusionStrategy, rrfK = now.rrfK, systemPrompt = now.systemPrompt)
   }
 
-  // The pipeline settings the runtime settings selected last, so the pipeline they replace is retired
-  private val lastCurrentSettings = new AtomicReference[Option[PipelineSettings]](None)
+  // shortcut: an index that takes another model while a question is embedded, and gets documents before that ends, is searched
+  // with the old model's vector once; this ends when each index has a table of its own (#183)
+  private def currentKey: IO[PipelineKey] = embedding.map(PipelineKey(currentPipelineSettings, _))
+
+  // The pipeline that was selected last, so that it is retired when another one is
+  private val lastCurrentKey = new AtomicReference[Option[PipelineKey]](None)
 
   /**
    * Run `f` with the pipeline the current runtime settings select; it stays open until `f`
@@ -137,9 +151,8 @@ final class RagPipelines(
    * previous settings is retired: it takes no new requests and is closed when the ones still
    * using it finish.
    */
-  def withCurrent[B](f: RAG => IO[B]): IO[B] = {
-    val selected = currentPipelineSettings
-    IO(lastCurrentSettings.getAndSet(Some(selected)))
+  def withCurrent[B](f: RAG => IO[B]): IO[B] = currentKey.flatMap { selected =>
+    IO(lastCurrentKey.getAndSet(Some(selected)))
       .flatMap(_.filter(_ != selected).traverse_(pipelines.retire)) *>
       pipelines.use(selected)(f)
   }
@@ -173,7 +186,7 @@ final class RagPipelines(
   /** Run `f` with the pipeline `overrides` select (the current one when they change nothing). */
   def withOverrides[B](overrides: RAGService.SettingsOverride)(f: RAG => IO[B]): IO[B] =
     IO.fromEither(settingsFor(overrides)).flatMap { selected =>
-      if (selected == currentPipelineSettings) withCurrent(f) else pipelines.use(selected)(f)
+      if (selected == currentPipelineSettings) withCurrent(f) else embedding.flatMap(model => pipelines.use(PipelineKey(selected, model))(f))
     }
 
   /**
@@ -183,38 +196,54 @@ final class RagPipelines(
   def rag: IO[RAG] = withCurrent(IO.pure)
 
   /** Whether the pipeline for the current settings has been built (without trying to build it). */
-  def ready: IO[Boolean] = pipelines.isBuilt(currentPipelineSettings)
+  def ready: IO[Boolean] = currentKey.flatMap(pipelines.isBuilt).handleError(_ => false)
 
-  // Chunkers by strategy, once built (the semantic one needs the embedding provider)
-  private val chunkers = TrieMap.empty[ChunkerFactory.Strategy, DocumentChunker]
+  // Chunkers by strategy, once built, and by embedding model, which the semantic one needs
+  private val chunkers = TrieMap.empty[(ChunkerFactory.Strategy, EmbeddingConfig), DocumentChunker]
 
   def chunkerFor(strategyName: String): IO[DocumentChunker] =
     IO.fromEither(Llm4sPipeline.chunkerStrategy(strategyName).left.map(e => new RuntimeException(e.message))).flatMap { strategy =>
-      chunkers.get(strategy) match {
-        case Some(chunker) => IO.pure(chunker)
-        case None =>
-          blockingResult(modelRegistry.flatMap { registry =>
-            given ModelRegistryService = registry
-            Llm4sPipeline.chunker(strategy, config, providerRegistry)
-          }).map(chunker => chunkers.putIfAbsent(strategy, chunker).getOrElse(chunker))
+      (if (strategy == ChunkerFactory.Strategy.Semantic) requireEmbedding else IO.pure(config.embedding)).flatMap { model =>
+        chunkers.get((strategy, model)) match {
+          case Some(chunker) => IO.pure(chunker)
+          case None =>
+            blockingResult(modelRegistry.flatMap { registry =>
+              given ModelRegistryService = registry
+              Llm4sPipeline.chunker(strategy, config.copy(embedding = model), providerRegistry)
+            }).map(chunker => chunkers.putIfAbsent((strategy, model), chunker).getOrElse(chunker))
+        }
       }
     }
 
-  // The embedder, once built
-  private val embedder = new AtomicReference[Option[(EmbeddingClient, EmbeddingModelConfig)]](None)
+  // The embedders, once built
+  private val embedders = TrieMap.empty[EmbeddingConfig, (EmbeddingClient, EmbeddingModelConfig)]
 
   /**
    * Embed a document's chunks as a pipeline does (same provider, model and batching), for
-   * `SearchIndex.moveDocument`, which takes chunks already embedded.
+   * `SearchIndex.moveDocument`, which takes chunks already embedded. Fails if the vectors are not those of the index's
+   * model; that stays its model while the caller holds the document's lock.
    */
   def embed(texts: Seq[String]): IO[Seq[Array[Float]]] =
-    IO(embedder.get).flatMap {
+    for {
+      model <- requireEmbedding
+      vectors <- embedWith(model, texts)
+      _ <- vectors.find(v => model.dimensions.exists(_ != v.length)).traverse_(v => IO.raiseError(new EmbeddingUnavailable(
+        s"${model.provider}/${model.model} returned vectors of ${v.length} dimensions, but those of the index have ${model.dimensions.mkString}. " +
+          "If EMBEDDING_DIMENSIONS is set, check it"
+      )))
+      // Only if the lock was lost
+      now <- requireEmbedding
+      _ <- IO.raiseUnless(now == model)(new EmbeddingUnavailable("the index got another embedding model meanwhile"))
+    } yield vectors
+
+  private def embedWith(embedding: EmbeddingConfig, texts: Seq[String]): IO[Seq[Array[Float]]] =
+    IO(embedders.get(embedding)).flatMap {
       case Some(built) => IO.pure(built)
       case None =>
         blockingResult(modelRegistry.flatMap { registry =>
           given ModelRegistryService = registry
-          Llm4sPipeline.embedder(config, providerRegistry)
-        }).flatTap(built => IO(embedder.set(Some(built))))
+          Llm4sPipeline.embedder(config.copy(embedding = embedding), providerRegistry)
+        }).flatTap(built => IO(embedders.update(embedding, built)))
     }.flatMap { case (client, model) =>
       blockingResult(EmbeddingBatching.default.embedAll(texts) { batch =>
         client.embed(EmbeddingRequest(batch, model)).flatMap { response =>
@@ -224,7 +253,7 @@ final class RagPipelines(
             EmbeddingError(
               None,
               s"Embedding provider returned ${response.embeddings.size} embeddings for ${batch.size} texts",
-              client.providerId.getOrElse(ProviderId(config.embedding.providerId))
+              client.providerId.getOrElse(ProviderId(embedding.providerId))
             )
           )
         }
@@ -236,6 +265,9 @@ final class RagPipelines(
 }
 
 object RagPipelines {
+
+  /** What a pipeline is built for: its settings, and the embedding model or why there is none. */
+  private final case class PipelineKey(settings: PipelineSettings, embedding: Either[String, EmbeddingConfig])
 
   /** An error that llm4s returned. */
   final class Llm4sFailure(val error: LLMError) extends RuntimeException(error.message)

@@ -395,6 +395,9 @@ curl -X DELETE "http://localhost:8080/api/v1/documents?all=true"
 
 **Warning:** This operation is irreversible.
 
+The index is then empty, so the next start takes the configured
+[embedding model](/guide/configuration#changing-embedding-model).
+
 ---
 
 ## List Collections {#collections}

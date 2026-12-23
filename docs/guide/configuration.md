@@ -50,7 +50,7 @@ PostgreSQL with pgvector is required for vector storage.
 | `PG_DATABASE` | `ragdb` | Database name |
 | `PG_USER` | `rag` | Database user |
 | `PG_PASSWORD` | `rag` | Database password |
-| `PG_TABLE_NAME` | `rag_embeddings` | Table for vector embeddings |
+| `PG_TABLE_NAME` | `rag_embeddings` | Table for vector embeddings. Read at the first start only: afterwards the server keeps to that table, and warns if another one is set |
 | `DATABASE_URL` | - | Alternative: full connection URL (overrides the settings above) |
 | `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup (see below) |
@@ -238,6 +238,52 @@ EMBEDDING_PROVIDER=ollama
 EMBEDDING_MODEL=nomic-embed-text
 EMBEDDING_DIMENSIONS=768
 ```
+
+### Changing the embedding model {#changing-embedding-model}
+
+Vectors of different models cannot be compared, so the server remembers which provider, model and dimensions the index was built
+with. **If you configure another model, it is not used yet:** questions and new documents are still embedded with the
+index's model. The server logs a warning, and shows it in
+[`GET /api/v1/visibility/config`](/api/visibility#config) and the [metric](/api/health#metrics) `ragbox_index_matches_configuration`.
+
+{: .warning }
+If you configure another provider, **every question and every new document is still sent to the old one**, as long as the server
+has its key or it needs none. The warning names the provider and its address. If you change the provider for privacy
+reasons, read [how to stop that](#stop-old-provider) first.
+
+The server calls the old provider at the address it was used at: it records `EMBEDDING_BASE_URL` with the index. If you
+configure the same provider with another address, the server uses that one and records it. An address with a login
+(`https://user:password@host`), a query or a fragment is not recorded, as it can hold a secret. The provider is then not called any
+more once you configure another one.
+
+If the old provider is not called, or cannot be, searches use keywords only and new documents wait, although the server reports that it is ready.
+
+An index without vectors follows the configuration at each start, so on a new installation you can try models freely.
+For now, this is also the only way to change the model later:
+
+1. Make sure you can send every document again. The next step deletes their stored texts too.
+2. [Delete all documents](/api/documents#clear).
+3. Set the new model, and restart every server.
+4. Run the sources, and send the other documents again.
+
+Other default [chunking](#chunking) needs none of this: new documents get it, and documents indexed before keep their chunks. The
+server warns about that too. Sending an unchanged document again does not chunk it again.
+
+#### Stop using the old provider {#stop-old-provider}
+
+Either way, searches then use keywords only and new documents wait, until you finish the steps above or configure the old provider again.
+
+- **Remove its key** (such as `OPENAI_API_KEY`) and restart every server.
+- **If the LLM needs the same key, or the provider needs none** (such as Ollama), run this in the database:
+
+  ```sql
+  UPDATE search_indexes SET embedding_base_url_usable = false;
+  ```
+
+  Every server follows at its next question or document, without a restart; a call in progress still ends. You can run it before you
+  configure the new provider: it has no effect while the old one is configured, so nothing is sent to the old one after the
+  change. A server that starts with the old provider configured resets it, so check it once every server runs
+  with the new settings: `embeddingBaseUrlUsable` in [`GET /api/v1/visibility/config`](/api/visibility#config) must be `false`.
 
 ---
 

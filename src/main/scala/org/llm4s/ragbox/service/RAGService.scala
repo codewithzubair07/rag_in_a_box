@@ -15,7 +15,7 @@ import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
 import org.llm4s.ragbox.db.VectorIndex
 import org.llm4s.ragbox.service.Llm4sPipeline.{ChatTurn, PipelineSettings}
 import org.llm4s.ragbox.model._
-import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry}
+import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry, PgIndexRegistry}
 import org.llm4s.ragbox.store.{ChunkStore, PgChunkStore}
 
 import javax.sql.DataSource
@@ -48,6 +48,7 @@ import scala.concurrent.duration._
  * @param documentLock      what keeps writes of one document apart across servers; `create` uses
  *                          PostgreSQL advisory locks
  * @param metrics           where queries and the answer LLM's calls are counted and timed
+ * @param indexRecords      the record of the index, whose embedding model is used; without it, the configured one is
  */
 class RAGService(
   config: AppConfig,
@@ -59,10 +60,12 @@ class RAGService(
   runtimeSettings: Option[RuntimeSettings] = None,
   collectionConfigs: Option[CollectionConfigRegistry] = None,
   documentLock: DocumentLock = DocumentLock.none,
-  metrics: Option[AppMetrics] = None
+  metrics: Option[AppMetrics] = None,
+  indexRecords: Option[PgIndexRegistry] = None
 ) {
 
-  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm))
+  private val index = indexRecords.map(new ActiveIndex(config, providerRegistry, runtimeSettings.getOrElse(RuntimeSettings.fixed(config)), _))
+  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm), index)
   private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
   private val queries = new QueryService(pipelines, metrics)
   private val stats = new StatsService(pipelines, documentRegistry, chunkStore)
@@ -379,6 +382,9 @@ class RAGService(
 
   def getConfigInfo: IO[ConfigResponse] = system.configInfo
 
+  /** The index, and whether its settings are the configured ones; none without its record. */
+  def indexInfo: IO[Option[IndexInfo]] = index.traverse(_.info)
+
   def getDetailedConfig: IO[DetailedConfigResponse] = system.detailedConfig
 
   def getProviders: IO[ProvidersResponse] = system.providers
@@ -506,7 +512,8 @@ object RAGService {
       index <- RagPipelines.blockingResult(VectorIndex.forSearches(
         searchIndex, dataSource, config.database.tableName, registry, count => metrics.foreach(_.searchChunksDropped(count))
       ))
-      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics)
+      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics,
+        Some(new PgIndexRegistry(dataSource, config.database.tableName)))
       // Ingests that name no collection need the default one, and vectors left without a
       // collection by earlier versions are unsearchable until moved into one.
       migrated <- service.ensureDefaultCollection
@@ -516,9 +523,21 @@ object RAGService {
       _ <- service.documents.registerUnregistered
       restored <- service.documents.restoreReaders
       _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest by an earlier version, $restored documents in the document registry")))
+      length <- service.index.flatTraverse(_.open(lock))
       _ <- warmUp(service)
-      _ <- VectorIndex.ensure(dataSource, config.database.tableName, Llm4sPipeline.embeddingDimensions(config, providerRegistry))
+      _ <- VectorIndex.ensure(dataSource, config.database.tableName, length)
     } yield service
+
+  /**
+   * `config` with the vector table of the index, which can only be named before the first start: with another
+   * one, the documents would count as indexed, and not be found.
+   */
+  def withIndexTable(config: AppConfig, dataSource: DataSource): IO[AppConfig] = {
+    val configured = config.database.tableName
+    PgIndexRegistry.vectorTable(dataSource, configured).flatTap(table => IO.whenA(table != configured)(
+      IO(logger.warn(s"PG_TABLE_NAME is '$configured', but the index is in '$table'. That is used, and PG_TABLE_NAME has no effect"))
+    )).map(table => config.copy(database = config.database.copy(tableName = table)))
+  }
 
   /**
    * Build the RAG instance eagerly, so a misconfiguration shows at startup. A failure is logged

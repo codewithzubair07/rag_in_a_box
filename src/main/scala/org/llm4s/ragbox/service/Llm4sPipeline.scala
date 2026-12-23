@@ -2,11 +2,12 @@ package org.llm4s.ragbox.service
 
 import org.llm4s.chunking.{ChunkerFactory, DocumentChunker}
 import org.llm4s.config.NamedProviderConfig
-import org.llm4s.error.ConfigurationError
+import org.llm4s.error.{ConfigurationError, EmbeddingError}
 import org.llm4s.llmconnect.{EmbeddingClient, LLMClient, LlmClientOptions}
 import org.llm4s.llmconnect.config.{EmbeddingModelConfig, EmbeddingProviderConfig, ProviderConfig}
 import org.llm4s.llmconnect.model.{AssistantMessage, Message, UserMessage}
-import org.llm4s.llmconnect.spi.{EmbeddingBuildContext, EmbeddingConfigContext, EmbeddingProviderSection, ProviderBuildContext, ProviderConfigContext, ProviderRegistry}
+import org.llm4s.llmconnect.provider.EmbeddingProvider
+import org.llm4s.llmconnect.spi.{EmbeddingBuildContext, EmbeddingConfigContext, EmbeddingConfigSpec, EmbeddingProviderDescriptor, EmbeddingProviderSection, ProviderBuildContext, ProviderConfigContext, ProviderRegistry}
 import org.llm4s.metrics.MetricsCollector
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RAGConfig
@@ -17,7 +18,7 @@ import org.llm4s.reranker.{CohereReranker, RerankProviderConfig}
 import org.llm4s.trace.Tracing
 import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName, ProviderId}
 import org.llm4s.types.Result
-import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, LLMConfig, QueryTransformSettings, RerankingSettings}
+import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, EmbeddingConfig, LLMConfig, QueryTransformSettings, RerankingSettings}
 
 /**
  * How ragbox assembles its llm4s pipeline from [[AppConfig]]: every provider is resolved through
@@ -111,6 +112,17 @@ object Llm4sPipeline {
       )
       providerConfig <- descriptor.buildConfig(section, EmbeddingConfigContext(Some(ModelName(config.embedding.model))))
     } yield providerConfig
+  }
+
+  /** An embedding provider whose every call fails with `reason`. llm4s then answers hybrid searches from keywords. */
+  def withoutEmbeddings(reason: String): (EmbeddingConfig, ProviderRegistry) = {
+    val none = new EmbeddingProviderDescriptor {
+      override val id: ProviderId = ProviderId("unavailable")
+      override val configSpec: EmbeddingConfigSpec = EmbeddingConfigSpec(defaultBaseUrl = Some(BaseUrl("http://unavailable.invalid")))
+      override def build(config: EmbeddingProviderConfig, context: EmbeddingBuildContext): Result[EmbeddingProvider] =
+        Right(_ => Left(EmbeddingError(None, reason, id)))
+    }
+    (EmbeddingConfig(none.id.asString, "none", None), ProviderRegistry.ofEmbeddings(none))
   }
 
   /** The Cohere reranker config, when Cohere reranking is configured. */

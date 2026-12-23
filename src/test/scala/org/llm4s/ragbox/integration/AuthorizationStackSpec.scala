@@ -12,11 +12,13 @@ import org.http4s.multipart.{Multiparts, Part}
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.auth.AccessTokenRegistry
-import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
+import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, EmbeddingConfig, SecurityConfig}
 import org.llm4s.ragbox.db.AdvisoryLock
 import org.llm4s.ragbox.ingestion.IngestionLock
 import org.llm4s.ragbox.service.DocumentLock
-import org.llm4s.ragbox.testkit.{FakeLLM, LogCapture, PgVectorFixture}
+import org.llm4s.security.Secret
+import org.llm4s.ragbox.routes.RouteTemplates
+import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, LogCapture, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
@@ -56,13 +58,13 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     def status(req: Request[IO]): IO[Status] = app.run(req).map(_.status)
   }
 
-  private def withFixture[A](trusted: Boolean = false, llm: Option[FakeLLM] = None)(test: Fixture => IO[A]): A =
+  private def withFixture[A](trusted: Boolean = false, llm: Option[FakeLLM] = None, configure: AppConfig => AppConfig = identity)(test: Fixture => IO[A]): A =
     withContainers { pg =>
       val db = freshDatabase(pg)
       (for {
         ds <- pool(db)
-        rag <- ragService(db, llm = llm)
-        app <- RagboxApp.resource(testConfig(db, llm).copy(security = security(trusted)), ds, rag)
+        rag <- ragService(db, llm = llm, configure = configure)
+        app <- RagboxApp.resource(configure(testConfig(db, llm)).copy(security = security(trusted)), ds, rag)
       } yield app).use { ragbox =>
         for {
           wsb <- WebSocketBuilder2[IO]
@@ -115,6 +117,29 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
         s shouldBe Status.Ok
         body.hcursor.downField("results").values.toList.flatten.flatMap(_.hcursor.get[String]("documentId").toOption).toSet
       }
+
+  // ------------------------------------------------------------ the embedding provider's address
+
+  private val otherProvider: AppConfig => AppConfig = _.copy(
+    embedding = EmbeddingConfig("keyed", FakeEmbeddings.Model, None), apiKeys = ApiKeysConfig.of("keyed" -> Some(Secret("k")))
+  )
+
+  "The address of the index's embedding provider" should "be shown to administrators only" in withFixture(configure = otherProvider) { f =>
+    def body(r: Request[IO]) = f.app.run(r).flatMap(_.bodyText.compile.string)
+    val paths = RouteTemplates.all.collect { case (Method.GET, path) if path != "/ws" => path.replaceAll("\\{\\w+}", "doc-public") }
+    for {
+      _ <- seed(f)
+      _ <- connect(f.db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.executeUpdate(
+        "UPDATE search_indexes SET embedding_provider = 'openai', embedding_base_url = 'https://gateway.internal/v1'"
+      ))))
+      shown <- body(asAdmin(get("/api/v1/visibility/config")))
+      _ <- IO(shown should include("STILL SENT to openai at https://gateway.internal/v1"))
+      refused <- f.status(as(f.alice)(get("/api/v1/visibility/config")))
+      _ <- IO(refused shouldBe Status.Forbidden)
+      _ <- searchIds(f, as(f.alice))
+      answers <- paths.toList.traverse(path => body(as(f.alice)(get(path))).map(path -> _))
+    } yield answers.filter(_._2.contains("gateway.internal")).map(_._1) shouldBe Nil
+  }
 
   // ------------------------------------------------------------ access lost while waiting
 

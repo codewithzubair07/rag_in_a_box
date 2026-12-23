@@ -199,7 +199,7 @@ object RagboxApp {
         ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics
       )
       chunkingService = ChunkingService(config, runtimeConfigManager)
-      suggestionService = SuggestionService(queryLogRegistry, config, runtimeConfigManager)
+      suggestionService = SuggestionService(queryLogRegistry, config, runtimeConfigManager, ragService.indexInfo)
       experimentRegistry <- Resource.eval(ExperimentRegistry(pool))
       experimentService = ExperimentService(experimentRegistry, pool)
       chatSessionRegistry <- Resource.eval(ChatSessionRegistry(pool))

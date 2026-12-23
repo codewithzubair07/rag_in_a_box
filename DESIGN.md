@@ -63,7 +63,9 @@ is planned, the [ROADMAP](ROADMAP.md) and [DESIGN-NEXT.md](DESIGN-NEXT.md); for 
    `--migrate-only` runs them and exits, for deploy jobs.
 4. Create the llm4s **`PgSearchIndex`** over the same pool, with its tables (collections, principals).
    If that fails, the server does not start: every query depends on them for access control.
-5. Create `RuntimeConfigManager`, `PgCollectionConfigRegistry` and **`RAGService`**.
+   Its vector table is the one the index was first given (`search_indexes.table_name`), at first `PG_TABLE_NAME`.
+5. Create `RuntimeConfigManager`, `PgCollectionConfigRegistry` and **`RAGService`**, which compares the index's settings
+   with the configured ones ([`ActiveIndex`](#activeindex-the-settings-the-index-was-built-with)).
 6. `RagboxApp.resource` builds the rest (registries, services, OIDC components in oauth mode,
    rate limiters) and assembles the routes; `RagboxApp.httpApp` is what Ember serves. Tests
    build the same `RagboxApp` over a Testcontainers database, so they exercise the real stack.
@@ -190,10 +192,35 @@ provider config from `EMBEDDING_PROVIDER`/`EMBEDDING_MODEL`, the Cohere reranker
 query transform, tracing). ragbox never matches on provider names; tests register an in-process
 embedder in the registry.
 
+### `ActiveIndex`: the settings the index was built with
+
+Vectors of two embedding models mean nothing to each other, also if they are equally long. So the embedding model belongs to
+the index, not to the server. `search_indexes` has a row for each index, for now only one: its embedding provider, model and
+dimensions, its provider's address, its default chunking, its vector table and its state. Never a key, nor an address with a login, a query
+or a fragment. Exactly one row is active; the
+database enforces that.
+
+- **At startup**, an index without vectors takes the configured settings, while no document is written (`DocumentLock.withAllLocked`).
+  So the model can change until the first vector is stored, also with documents waiting. If servers start with
+  different models, the last one wins, and all use its model.
+- **Another model is configured** than the index has: questions and new documents are embedded with the index's. If that cannot
+  be used any more, searches use keywords only and documents wait.
+- **Another provider is configured:** the index's is called at the recorded address, and the warning says that it still gets the texts.
+  It is not called if its key is gone, or if the address may not be used (`embedding_base_url_usable`): it could not be recorded, or
+  an administrator stopped it. The server never guesses an address.
+- **The same provider at another address:** the server was moved. The configured address is used, and recorded.
+- **Other default chunking** only makes the index outdated: new documents get the current one.
+- **An index from before V8** has no settings recorded. The first start takes the configured model if any vectors are as long as
+  its own. Otherwise the model stays unknown, as if it could not be used.
+
+The record is read from the database for each search and write, as another server can change it while the index is empty. What
+does not match is logged once, and shown in `GET /api/v1/visibility/config` and the metric
+`ragbox_index_matches_configuration`.
+
 ### `PipelinePool`
 
 An llm4s `RAG` fixes some settings when it is built (fusion, system prompt, reranker, query
-transform). `PipelinePool` keeps one built pipeline per `PipelineSettings` value:
+transform). `PipelinePool` keeps one built pipeline per `PipelineSettings` value and embedding model:
 
 - built on first use, builds serialised, failures not cached (retried after a cooldown, so a
   provider that is down at startup does not break the server until restart);
@@ -284,6 +311,7 @@ retires the old pipeline in the pool.
 |---|---|
 | `document_registry`, `sync_status` | `PgDocumentRegistry` (content hashes, full texts, owning source, sync time) |
 | `document_index` | `PgDocumentRegistry` (which revision is indexed, and what waits) |
+| `search_indexes` | `PgIndexRegistry` (the settings each index was built with, and which one is active) |
 | `chunk_registry` | `PgChunkStore` |
 | `runtime_config`, `config_history` | `RuntimeConfigManager` |
 | `collection_configs` | `PgCollectionConfigRegistry` |
@@ -307,7 +335,7 @@ sequence. Searches still use only the chunks; no endpoint returns the text.
 
 ### Documents that wait
 
-`document_index` has one row for each document, written in the same transaction as the document. `waiting_since` is set
+`document_index` has one row for each document (and index, of which there is one), written in the same transaction as the document. `waiting_since` is set
 while there is something to do:
 
 | Registry entry | `waiting_since` | Meaning |

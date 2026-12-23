@@ -126,6 +126,32 @@ final case class RuntimeConfigurableInfo(
 ) derives Codec.AsObject
 
 /**
+ * The search index and the settings it was built with, which are not always the configured ones.
+ *
+ * @param embeddingProvider the embedding model, which questions and new documents are embedded with; none if it is not known
+ * @param embeddingBaseUrl  where its provider is called while another one is configured; none for the default address, or if
+ *                          it is not recorded
+ * @param embeddingBaseUrlUsable whether it may be called there; not if the address had a login, a query or a fragment
+ * @param chunkingStrategy  the default chunking when its first document was indexed
+ * @param warnings          what does not match, and what to do
+ */
+final case class IndexInfo(
+  id: Int,
+  embeddingProvider: Option[String],
+  embeddingModel: Option[String],
+  embeddingDimensions: Option[Int],
+  embeddingBaseUrl: Option[String],
+  embeddingBaseUrlUsable: Boolean,
+  chunkingStrategy: Option[String],
+  chunkSize: Option[Int],
+  chunkOverlap: Option[Int],
+  createdAt: Instant,
+  embeddingMatches: Boolean,
+  chunkingMatches: Boolean,
+  warnings: Seq[String]
+) derives Codec.AsObject
+
+/**
  * Complete detailed configuration response.
  */
 final case class DetailedConfigResponse(
@@ -133,7 +159,8 @@ final case class DetailedConfigResponse(
   llm: VisibilityLLMConfig,
   rag: DetailedRAGConfigInfo,
   database: VisibilityDatabaseConfig,
-  runtimeConfigurable: RuntimeConfigurableInfo
+  runtimeConfigurable: RuntimeConfigurableInfo,
+  index: Option[IndexInfo] = None
 ) derives Codec.AsObject
 
 // ============================================================

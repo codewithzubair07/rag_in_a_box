@@ -276,12 +276,28 @@ curl -H "Authorization: Bearer $API_KEY" http://localhost:8080/api/v1/documents/
   - `EmbeddingError (401)` or `(429)`: the embedding provider's key or its limits
   - `NetworkError`, `TimeoutError`: the provider cannot be reached
   - `EmbeddingError (400)`: the provider refuses the text. Often another chunk size helps; then send the document again
+  - `the index needs …, which cannot be used` or `it is not known which embedding model …`: see [below](#other-embedding-model)
   - `the text of this version is not stored`: a server of an earlier version stopped while it wrote the document. Send it again
 - **`"indexed": true` with `"chunkCount": 0`**: its text has nothing to index.
 - **`"indexed": true`**: check who asks. The caller must be allowed to query its `collection`, and be in its `readableBy` if
   that names anyone. Otherwise the question does not match it well: raise `topK`, or lower the similarity threshold.
 
 How many documents wait: `ragbox_documents_waiting` in the [metrics](/api/health#metrics).
+
+### The configured embedding model is not used {#other-embedding-model}
+
+The log says `The index was built with …, not with the configured …`. The server keeps to the model the index was built with,
+because vectors of different models cannot be compared. `GET /api/v1/visibility/config` shows both, and what to do.
+
+- **You did not want to change the model:** configure the one the message names, and restart.
+- **It says `STILL SENT to …`:** the old provider still gets every question and new document. See
+  [how to stop that](guide/configuration.md#stop-old-provider).
+- **You want the new model:** follow [Changing the embedding model](guide/configuration.md#changing-embedding-model).
+- **It also says `Searches use keywords only`:** the index's model cannot be called, and the message says why. Usually its
+  key was removed: set it again, and restart. If its address was not recorded or its use was stopped, configure that provider
+  again. Waiting documents are then indexed by themselves.
+- **`an unknown embedding model`:** after an [upgrade](production-deployment.md#index-record), no vector is as long as
+  the configured model's. Configure the model the documents were indexed with, or correct `EMBEDDING_DIMENSIONS`, and restart.
 
 ### Queries are slow
 
