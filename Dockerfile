@@ -36,8 +36,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl gnupg ca-c
 COPY project /app/project
 COPY build.sbt /app/
 
-# Download dependencies (cached layer)
-RUN sbt update
+# Download dependencies (cached layer), and the compiler bridge, which update leaves to the first
+# compile. Retried because downloads fail now and then.
+RUN for i in 1 2 3; do sbt update scalaCompilerBridgeBinaryJar && exit 0; sleep 10; done; exit 1
 
 # Copy source code
 COPY src /app/src
