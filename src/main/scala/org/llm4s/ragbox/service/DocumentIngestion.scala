@@ -170,9 +170,18 @@ final class DocumentIngestion(
    * Change detection uses the persistent registry's content hash, so an unchanged document is
    * not re-embedded - also after a restart. The owner is what lets a source's sync remove only
    * its own documents (see [[listSourceDocumentIds]]).
+   *
+   * @param outdated whether the stored metadata must be replaced: the document is then indexed again
+   *                 even if its content is unchanged
    */
-  def upsertSourceDocument(sourceId: String, documentId: String, content: String, metadata: Map[String, String]): IO[DocumentUpsertResponse] =
-    upsertFrom(Some(sourceId), documentId, content, metadata, None)
+  def upsertSourceDocument(
+    sourceId: String,
+    documentId: String,
+    content: String,
+    metadata: Map[String, String],
+    outdated: Map[String, String] => Boolean = _ => false
+  ): IO[DocumentUpsertResponse] =
+    upsertFrom(Some(sourceId), documentId, content, metadata, None, outdated = outdated)
 
   /** IDs of the documents an ingestion source owns. */
   def listSourceDocumentIds(sourceId: String): IO[Seq[String]] =
@@ -184,7 +193,8 @@ final class DocumentIngestion(
     content: String,
     metadata: Map[String, String],
     providedHash: Option[String],
-    check: DocumentCheck = DocumentCheck.none
+    check: DocumentCheck = DocumentCheck.none,
+    outdated: Map[String, String] => Boolean = _ => false
   ): IO[DocumentUpsertResponse] =
     if (pipelines.hasPermissions)
       upsertWithPermissions(
@@ -194,9 +204,10 @@ final class DocumentIngestion(
         metadata = metadata,
         providedHash = providedHash,
         sourceId = sourceId,
-        check = check
+        check = check,
+        outdated = outdated
       )
-    else upsertWithoutPermissions(documentId, content, metadata, providedHash, sourceId, check)
+    else upsertWithoutPermissions(documentId, content, metadata, providedHash, sourceId, check, outdated)
 
   private def upsertWithoutPermissions(
     documentId: String,
@@ -204,13 +215,14 @@ final class DocumentIngestion(
     metadata: Map[String, String],
     providedHash: Option[String],
     sourceId: Option[String],
-    check: DocumentCheck
+    check: DocumentCheck,
+    outdated: Map[String, String] => Boolean
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
     // The registry is read and written under one lock, so the hash it is compared with is current
     documentLock.withLock(documentId) {
       documentRegistry.get(documentId).flatTap(check).flatMap {
-        case Some(existing) if existing.contentHash == contentHash =>
+        case Some(existing) if existing.contentHash == contentHash && !outdated(existing.metadata) =>
           claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
         case existing =>
           ingestAndRegister(documentId, content, contentHash, metadata, sourceId)
@@ -481,6 +493,7 @@ final class DocumentIngestion(
    * whichever collection holds it (see [[ingestIntoCollection]]).
    *
    * @param sourceId the ingestion source upserting the document, recorded as its owner
+   * @param outdated see [[upsertSourceDocument]]
    */
   def upsertWithPermissions(
     collectionPath: String,
@@ -490,7 +503,8 @@ final class DocumentIngestion(
     readableBy: Set[PrincipalId] = Set.empty,
     providedHash: Option[String] = None,
     sourceId: Option[String] = None,
-    check: DocumentCheck = DocumentCheck.none
+    check: DocumentCheck = DocumentCheck.none,
+    outdated: Map[String, String] => Boolean = _ => false
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
 
@@ -503,7 +517,7 @@ final class DocumentIngestion(
     documentLock.withLock(documentId) {
       (DocumentIngestion.parsePath(collectionPath), documentRegistry.get(documentId).flatTap(check)).flatMapN {
         case (path, Some(existing))
-            if existing.contentHash == contentHash &&
+            if existing.contentHash == contentHash && !outdated(existing.metadata) &&
               existing.collection.getOrElse(DefaultCollection) == path.value &&
               existing.readableBy == readableBy.map(_.value) =>
           // Content, collection and access list unchanged - skip re-indexing

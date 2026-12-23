@@ -220,8 +220,14 @@ class RAGService(
   ): IO[DocumentUpsertResponse] =
     documents.upsertDocument(documentId, content, metadata, providedHash, sourceId, check)
 
-  def upsertSourceDocument(sourceId: String, documentId: String, content: String, metadata: Map[String, String]): IO[DocumentUpsertResponse] =
-    documents.upsertSourceDocument(sourceId, documentId, content, metadata)
+  def upsertSourceDocument(
+    sourceId: String,
+    documentId: String,
+    content: String,
+    metadata: Map[String, String],
+    outdated: Map[String, String] => Boolean = _ => false
+  ): IO[DocumentUpsertResponse] =
+    documents.upsertSourceDocument(sourceId, documentId, content, metadata, outdated)
 
   def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = documents.listSourceDocumentIds(sourceId)
 

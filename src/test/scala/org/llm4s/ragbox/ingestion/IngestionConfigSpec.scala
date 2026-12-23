@@ -413,4 +413,52 @@ class IngestionConfigSpec extends AnyFlatSpec with Matchers {
     // A differently named HOCON directory source alongside INGEST_DIR is fine
     IngestionConfig.withEnv(hoconWithUrlSource, Map("INGEST_DIR" -> "/data")).duplicateSourceNameErrors shouldBe empty
   }
+
+  "secret-query-params" should "be read for url and web sources, and refused when not a list" in {
+    def sources(value: String) = IngestionConfig.fromConfig(ConfigFactory.parseString(
+      s"""ingestion.sources = [
+         |  { type = "url", name = "u", urls = ["https://example.com/"], $value }
+         |  { type = "web", name = "w", seed-urls = ["https://example.com/"], $value }
+         |]""".stripMargin
+    )).sources
+    def names(value: String) = sources(value).collect {
+      case u: UrlSourceConfig => u.secretQueryParams
+      case w: WebCrawlerSourceConfig => w.secretQueryParams
+    }
+    names("""secret-query-params = [" token ", "sig"]""") shouldBe Seq(Seq("token", "sig"), Seq("token", "sig"))
+    names("") shouldBe Seq(Nil, Nil)
+    // Ignoring the mistake would store the secrets
+    val error = the[com.typesafe.config.ConfigException] thrownBy names("""secret-query-params = "token=s3cret"""")
+    error.getMessage should not include "s3cret"
+  }
+
+  it should "fail startup when an entry is not a name, or two documents would get the same id" in {
+    val config = org.llm4s.ragbox.testkit.TestFixtures.testAppConfig
+    def errors(sources: SourceConfig*) = {
+      val all = config.copy(ingestion = IngestionConfig(sources = sources)).validate().filter(_.contains("secret-query-params"))
+      all.foreach(_ should not include "s3cret")
+      all
+    }
+    val page = "https://example.com/page"
+    def pages(name: String, urls: String*) = UrlSourceConfig(name, urls, secretQueryParams = Seq("token"))
+
+    Seq("token=s3cret", "?token", " ").foreach { bad =>
+      errors(pages("u", page).copy(secretQueryParams = Seq("sig", bad))) shouldBe
+        Seq("Ingestion source 'u': secret-query-params takes names of query parameters, such as token, without a value")
+      errors(WebCrawlerSourceConfig("w", Seq(page), secretQueryParams = Seq(bad))) should have size 1
+    }
+
+    errors(pages("u", s"$page?token=s3cret1&key=s3cret", s"$page?token=s3cret2&key=s3cret")) shouldBe Seq(
+      s"Ingestion sources 'u': several URLs become '$page?key=****' without their secret-query-params, " +
+        "so their documents would replace each other; keep one of them"
+    )
+    errors(pages("a", s"$page?token=s3cret"), UrlSourceConfig("b", Seq(page), enabled = false)).head should include("'a', 'b'")
+    // The document of a crawled page has no query in its id
+    errors(pages("a", s"$page?token=s3cret"), WebCrawlerSourceConfig("w", Seq(s"$page?token=s3cret"))) should have size 1
+
+    errors(pages("u", s"$page?token=s3cret&id=1", s"$page?token=s3cret&id=2", s"$page?token=s3cret&id=2")) shouldBe empty
+    // Without the setting nothing is new, also where sources share a URL
+    errors(UrlSourceConfig("a", Seq(page, s"$page?token=1", s"$page?token=2")), UrlSourceConfig("b", Seq(page)),
+      WebCrawlerSourceConfig("w", Seq(page, s"$page?token=1"))) shouldBe empty
+  }
 }

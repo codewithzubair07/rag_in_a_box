@@ -644,6 +644,7 @@ ingestion {
       type = "url"
       name = "external-docs"
       urls = ["https://example.com/doc.html"]
+      # secret-query-params = ["token"]  # not stored with the documents; see below
     }
 
     # Web crawler
@@ -669,6 +670,53 @@ ingestion {
 }
 ```
 
+### Secrets in source URLs {#secret-query-params}
+
+Documents from `url` and `web` sources keep the URL they came from, with its query
+([details](/api/ingestion#sources)). If the query has a secret, name its parameter:
+
+```hocon
+{
+  type = "url"
+  name = "partner-docs"
+  urls = ["https://docs.example.com/page?token=abc&lang=en"]
+  secret-query-params = ["token"]
+}
+```
+
+The full URL is still fetched. The document's id and metadata have
+`https://docs.example.com/page?lang=en`. When the secret changes, the document stays the same one.
+There is no environment variable. Without the setting nothing changes.
+
+**What is left out**
+
+- The name and value of each named parameter, every time it occurs, also after a `#`. Upper and lower
+  case are the same, and so are `token` and `t%6Fken`. The whole name must match: `token` does not match `mytoken`.
+- The value ends at the next `&` or `#`. A `;` or a second `?` does not end it.
+- Another parameter as a whole, if its encoded value contains a URL with a named parameter
+  (`next=https%3A%2F%2F...%3Ftoken%3Dabc`), or is encoded more than five times.
+- This applies to the id and to every metadata value, such as the title of a page. The rest of the URL stays
+  as written. The text of a page is not changed, nor is a secret in the path of a URL.
+
+**Existing documents.** The next run stores the documents without the secret, and embeds them again once:
+those of a `url` source whose id changes, and those of a `web` source with the secret in their metadata. An old
+document of a `url` source is removed only after the one that replaces it is stored, so the run
+reports it as both added and deleted. If a page cannot be fetched, its old document stays until a later run.
+Give all replicas the same configuration: one without the setting stores the old ids again.
+
+These keep the secret, so delete them yourself (`DELETE /api/v1/documents`, with their `documentIds`):
+
+- documents of URLs that are no longer in the source, and of pages beyond `max-pages` of a `web` source;
+- documents of another source, or ingested with `POST /api/v1/ingest/url`.
+
+Chat history and query logs are not changed either. They can contain the old URL, so change the secret if
+others must not know it.
+
+**Startup checks.** The server does not start if an entry is not just a name, or if URLs of the
+configured sources would get the same document id, such as `page?token=a` and `page?token=b`. Do not name a
+parameter that selects the page. Pages found by a crawl are not checked: a `web` source stores
+`https://docs.example.com/page` under that id, so do not let it crawl a page that a `url` source also has.
+
 ### Ingestion policy (allowed directories and URLs)
 
 The one-shot endpoints `POST /api/v1/ingest/directory` and `POST /api/v1/ingest/url` take a
@@ -691,7 +739,7 @@ file extensions such as `*.md`; patterns containing `/`, `\` or `..` are refused
 **URLs.** Only `http` and `https` are accepted, without embedded credentials: a URL such as
 `https://user:password@host/` is refused, because the loaders do not send the login. Where a refused
 or configured URL is logged or listed, its login, query values and fragment are shown as `****`; the
-documents [keep the full URL](/api/ingestion#sources). The host is
+documents keep the full URL, except for [`secret-query-params`](#secret-query-params). The host is
 resolved and every address must be public: loopback, private (RFC 1918, IPv6 ULA `fc00::/7`),
 link-local (including the cloud metadata endpoints `169.254.169.254` and `fd00:ec2::254`),
 unspecified, multicast, CGNAT `100.64.0.0/10`, reserved ranges and IPv6 forms embedding such an
@@ -715,7 +763,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 - **Each source syncs only its own documents.** ragbox records which source ingested each
   document. When a directory, web or S3 source no longer lists a document, that source's next
   run removes it. Other sources' documents, and documents uploaded through the API, are never
-  removed. URL and database sources add and update documents but never remove them.
+  removed. URL and database sources add and update documents but never remove them, except that a URL
+  source replaces documents when [`secret-query-params`](#secret-query-params) changes their ids.
 - **A web source removes nothing when its crawl reaches `max-pages`.** Pages beyond the limit may
   still exist, so the run logs a warning and keeps every indexed page. Every page requested counts
   towards the limit, including those that are skipped (`robots.txt`, content type, a redirect to

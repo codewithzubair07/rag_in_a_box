@@ -202,7 +202,8 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       sourceId: String,
       documentId: String,
       content: String,
-      metadata: Map[String, String]
+      metadata: Map[String, String],
+      outdated: Map[String, String] => Boolean
     ): IO[DocumentUpsertResponse] =
       IO(ids.add(documentId)) *> onUpsert.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
   }
