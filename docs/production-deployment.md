@@ -519,6 +519,14 @@ See [troubleshooting.md](troubleshooting.md) for common issues and solutions.
 
 ## Upgrading
 
+### Large clean-ups at a source need approval
+
+A run of a directory, web or S3 source used to remove every document the source no longer lists. It now
+removes none of them when the source lists nothing, or when more than 20% of its documents (and at least
+10) would go. An administrator approves such a removal with **Review removal** on the Ingestion page or
+`POST /api/v1/ingest/run/{source}?maxRemovals=N`. To keep the old behaviour, set `removal-limit = false` on the
+source. See [Limit on removals](guide/configuration.md#removal-limit).
+
 ### Directory ingestion through the API
 
 The directory ingestion API now uses the normalised absolute path as the source ID.

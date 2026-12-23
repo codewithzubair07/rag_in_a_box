@@ -405,6 +405,9 @@ export interface IngestResult {
   documentsFailed: number
   durationMs: number
   error?: string
+  /** Documents the source no longer lists, kept by its removal limit (0 normally) */
+  removalsHeldBack: number
+  removalsHeldBackReason?: string
 }
 
 export interface IngestionStatus {

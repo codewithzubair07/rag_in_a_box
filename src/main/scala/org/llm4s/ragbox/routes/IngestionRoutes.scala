@@ -22,6 +22,10 @@ import org.llm4s.ragbox.model._
  */
 object IngestionRoutes {
 
+  private object MaxRemovals extends Params.Validating[Int]("maxRemovals")(using
+    QueryParamDecoder[Int].emap(n => Either.cond(n >= 0, n, ParseFailure("Negative number", "Expected 0 or more")))
+  )
+
   // Every ingestion endpoint is admin-only: they read server files, fetch URLs or run the configured sources.
   def routes(ingestionService: IngestionService): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(Authz.under("/api/v1/ingest"))(AuthedRoutes.of[Principal, IO] {
 
@@ -47,12 +51,14 @@ object IngestionRoutes {
     case POST -> Root / "api" / "v1" / "ingest" / "run" as _ =>
       ingestionService.runAll().flatMap(results => Ok(results.map(toIngestResponse).asJson)).recoverWith(rejected)
 
-    // POST /api/v1/ingest/run/:source - Run specific source
-    case POST -> Root / "api" / "v1" / "ingest" / "run" / sourceName as _ =>
-      ingestionService.runSource(sourceName).flatMap {
-        case Some(result) => resultResponse(result)
-        case None => NotFound(ErrorResponse.notFound(s"Source '$sourceName' not found").asJson)
-      }.recoverWith(rejected)
+    // POST /api/v1/ingest/run/:source - Run specific source; ?maxRemovals=N approves up to N removals in this run
+    case POST -> Root / "api" / "v1" / "ingest" / "run" / sourceName :? MaxRemovals(maxRemovals) as _ =>
+      Params.withValid(Params.opt(maxRemovals)) { approved =>
+        ingestionService.runSource(sourceName, approved).flatMap {
+          case Some(result) => resultResponse(result)
+          case None => NotFound(ErrorResponse.notFound(s"Source '$sourceName' not found").asJson)
+        }.recoverWith(rejected)
+      }
 
     // GET /api/v1/ingest/status - Get ingestion status
     case GET -> Root / "api" / "v1" / "ingest" / "status" as principal =>
@@ -101,7 +107,9 @@ object IngestionRoutes {
       documentsUnchanged = result.documentsUnchanged,
       documentsFailed = result.documentsFailed,
       durationMs = result.duration,
-      error = result.error
+      error = result.error,
+      removalsHeldBack = result.removalsHeldBack,
+      removalsHeldBackReason = result.removalsHeldBackReason
     )
 
   private def toSourceInfo(source: org.llm4s.ragbox.ingestion.SourceConfig): SourceInfo = source match {

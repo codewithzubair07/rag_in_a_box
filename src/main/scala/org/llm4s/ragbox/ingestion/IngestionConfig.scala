@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.ingestion
 
-import com.typesafe.config.Config
+import com.typesafe.config.{Config, ConfigException}
 import org.llm4s.rag.loader.internal.UrlNormalizer
 import org.llm4s.security.Secret
 
@@ -18,7 +18,15 @@ sealed trait SourceConfig {
 }
 
 /**
+ * When a run of a source holds back its removals: when the source lists no documents, or no longer lists
+ * more than `percent` of the documents it had, and at least `min`.
+ */
+final case class RemovalLimit(percent: Int = 20, min: Int = 10)
+
+/**
  * Directory source configuration.
+ *
+ * @param removalLimit When a run removes nothing, although documents are no longer listed; None for no limit
  */
 final case class DirectorySourceConfig(
   name: String,
@@ -27,7 +35,8 @@ final case class DirectorySourceConfig(
   recursive: Boolean = true,
   maxDepth: Int = 10,
   metadata: Map[String, String] = Map.empty,
-  enabled: Boolean = true
+  enabled: Boolean = true,
+  removalLimit: Option[RemovalLimit] = Some(RemovalLimit())
 ) extends SourceConfig {
 
   /**
@@ -116,6 +125,7 @@ object DatabaseSourceConfig {
  * @param metadata Additional metadata to attach to all documents
  * @param enabled Whether this source is enabled
  * @param secretQueryParams Query parameters left out of document ids and metadata (see [[SecretQueryParams]])
+ * @param removalLimit When a run removes nothing, although documents are no longer listed; None for no limit
  */
 final case class WebCrawlerSourceConfig(
   name: String,
@@ -130,7 +140,8 @@ final case class WebCrawlerSourceConfig(
   sameDomainOnly: Boolean = true,
   metadata: Map[String, String] = Map.empty,
   enabled: Boolean = true,
-  secretQueryParams: Seq[String] = Seq.empty
+  secretQueryParams: Seq[String] = Seq.empty,
+  removalLimit: Option[RemovalLimit] = Some(RemovalLimit())
 ) extends SourceConfig
 
 /**
@@ -148,6 +159,7 @@ final case class WebCrawlerSourceConfig(
  * @param patterns File patterns to include (glob syntax, e.g., "*.md", "*.pdf", "*.docx")
  * @param metadata Additional metadata to attach to all documents
  * @param enabled Whether this source is enabled
+ * @param removalLimit When a run removes nothing, although documents are no longer listed; None for no limit
  */
 final case class S3SourceConfig(
   name: String,
@@ -158,7 +170,8 @@ final case class S3SourceConfig(
   secretAccessKey: Option[Secret] = None,
   patterns: Set[String] = Set("*.md", "*.txt", "*.pdf", "*.docx", "*.json", "*.xml", "*.html", "*.csv"),
   metadata: Map[String, String] = Map.empty,
-  enabled: Boolean = true
+  enabled: Boolean = true,
+  removalLimit: Option[RemovalLimit] = Some(RemovalLimit())
 ) extends SourceConfig {
 
   /**
@@ -252,6 +265,19 @@ final case class IngestionConfig(
     }
     badNames ++ sameId
   }
+
+  /** One error per removal limit setting of a source (enabled or not) that is out of range. */
+  def removalLimitErrors: Seq[String] =
+    sources.collect {
+      case dir: DirectorySourceConfig => dir.name -> dir.removalLimit
+      case web: WebCrawlerSourceConfig => web.name -> web.removalLimit
+      case s3: S3SourceConfig => s3.name -> s3.removalLimit
+    }.flatMap { case (source, limit) =>
+      limit.toSeq.flatMap { l =>
+        Option.when(l.percent < 0 || l.percent > 100)(s"removal-limit-percent must be between 0 and 100 (got ${l.percent})") ++
+          Option.when(l.min < 1)(s"removal-limit-min must be at least 1 (got ${l.min})")
+      }.map(error => s"Ingestion source '$source': $error")
+    }
 
   /** Sources a run ingests from. */
   def activeSources: Seq[SourceConfig] = if (enabled) sources.filter(_.enabled) else Seq.empty
@@ -369,6 +395,17 @@ object IngestionConfig {
     def secretQueryParams: Seq[String] =
       if (config.hasPath("secret-query-params")) config.getStringList("secret-query-params").asScala.toSeq.map(_.trim)
       else Seq.empty
+    // Nor these: ignoring a mistake here could remove documents
+    def removalLimit: Option[RemovalLimit] = {
+      def whole(path: String, default: Int): Int =
+        if (!config.hasPath(path)) default
+        else if (config.getDouble(path).isWhole) config.getInt(path)
+        else throw new ConfigException.BadValue(config.getValue(path).origin, path, "must be a whole number")
+      Option.when(!config.hasPath("removal-limit") || config.getBoolean("removal-limit"))(RemovalLimit(
+        percent = whole("removal-limit-percent", RemovalLimit().percent),
+        min = whole("removal-limit-min", RemovalLimit().min)
+      ))
+    }
 
     sourceType match {
       case "directory" =>
@@ -385,7 +422,8 @@ object IngestionConfig {
           recursive = recursive,
           maxDepth = maxDepth,
           metadata = metadata,
-          enabled = enabled
+          enabled = enabled,
+          removalLimit = removalLimit
         ))
 
       case "url" =>
@@ -455,7 +493,8 @@ object IngestionConfig {
             sameDomainOnly = sameDomainOnly,
             metadata = metadata,
             enabled = enabled,
-            secretQueryParams = secretQueryParams
+            secretQueryParams = secretQueryParams,
+            removalLimit = removalLimit
           ))
         } else {
           None
@@ -480,7 +519,8 @@ object IngestionConfig {
             secretAccessKey = secretAccessKey,
             patterns = patterns,
             metadata = metadata,
-            enabled = enabled
+            enabled = enabled,
+            removalLimit = removalLimit
           ))
         } else {
           None

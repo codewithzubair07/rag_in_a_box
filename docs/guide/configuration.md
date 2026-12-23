@@ -637,6 +637,7 @@ ingestion {
       path = "/data/docs"
       patterns = ["*.md", "*.txt", "*.pdf"]
       recursive = true
+      # removal-limit-percent = 20  # see "Limit on removals" below
     }
 
     # URL source
@@ -722,6 +723,43 @@ configured sources would get the same document id, such as `page?token=a` and `p
 parameter that selects the page. Pages found by a crawl are not checked: a `web` source stores
 `https://docs.example.com/page` under that id, so do not let it crawl a page that a `url` source also has.
 
+### Limit on removals {#removal-limit}
+
+A volume that is not mounted or a wrong S3 prefix looks like a source whose documents are gone.
+So a run of a directory, web or S3 source removes **nothing** when:
+
+- the source lists no documents at all, however few it had; or
+- it no longer lists more than 20% of the documents it had before the run, and at least 10.
+
+The run still adds and updates documents, and does not count as failed. Its result has the number of
+documents kept (`removalsHeldBack`) and the reason, the log has a warning, and the admin UI shows both.
+Every later run holds them back again, until the source lists the documents again or you approve the removal.
+
+**Approving a removal.** Check the source first. Then use **Review removal** on the Ingestion page, or:
+
+```bash
+curl -X POST "http://localhost:8080/api/v1/ingest/run/local-docs?maxRemovals=120" \
+  -H "X-API-Key: $API_KEY"
+```
+
+This lists the source again and removes up to 120 documents, in this run only. If there are more, it
+removes none. See [Run One Source](/api/ingestion#run-source).
+
+**Settings** of each directory, web or S3 source in `application.conf`:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `removal-limit-percent` | `20` | Hold back when more than this share of the documents would go (0 to 100, a whole number). With `100` only an empty listing is held back |
+| `removal-limit-min` | `10` | Fewer removals than this are not held back, except for an empty listing (at least 1) |
+| `removal-limit` | `true` | `false` switches the limit off, for an empty listing too |
+
+The server does not start with an invalid value. There are no environment variables: the `INGEST_DIR`
+source has the defaults. To change them, unset `INGEST_DIR` and configure a directory source named
+`env-directory` with the same path; it keeps its documents.
+
+The limit does not apply to `POST /api/v1/ingest/directory`, nor to the documents a client prunes with
+`POST /api/v1/sync`.
+
 ### Ingestion policy (allowed directories and URLs)
 
 The one-shot endpoints `POST /api/v1/ingest/directory` and `POST /api/v1/ingest/url` take a
@@ -767,7 +805,7 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 
 - **Each source syncs only its own documents.** ragbox records which source ingested each
   document. When a directory, web or S3 source no longer lists a document, that source's next
-  run removes it. Other sources' documents, and documents uploaded through the API, are never
+  run removes it, up to a [limit](#removal-limit). Other sources' documents, and documents uploaded through the API, are never
   removed. URL and database sources add and update documents but never remove them, except that a URL
   source replaces documents when [`secret-query-params`](#secret-query-params) changes their ids.
 - **A web source removes nothing when its crawl reaches `max-pages`.** Pages beyond the limit may
@@ -776,8 +814,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   a page already crawled) or fail. To have removed pages cleaned up, set `max-pages` above the
   size of the site. A crawl with a failed page also removes nothing.
 - **`max-depth` limits what a web source covers.** A page that can no longer be reached within
-  `max-depth` links of a seed URL is treated as no longer listed, and removed, even if it still
-  exists.
+  `max-depth` links of a seed URL is treated as no longer listed, and removed (up to the
+  [limit](#removal-limit)), even if it still exists.
 - **Database sources read their query in batches** of 500 rows, in one transaction that stays open
   until the last row is ingested. If the source database sets
   `idle_in_transaction_session_timeout`, allow for the time it takes to embed a batch. A query

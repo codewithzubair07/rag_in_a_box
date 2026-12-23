@@ -92,7 +92,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   it should "remove vectors of a document deleted at its source from search results" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val alpha = sourceDir("a1.txt" -> alphaText)
+    val alpha = sourceDir("a1.txt" -> alphaText, "a2.txt" -> alphaText2)
     val beta = sourceDir("b1.txt" -> betaText)
     val config = ingestionConfig("alpha" -> alpha, "beta" -> beta)
     def search(service: RAGService, query: String) =
@@ -153,7 +153,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   it should "not remove documents uploaded through the API" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val alpha = sourceDir("a1.txt" -> alphaText)
+    val alpha = sourceDir("a1.txt" -> alphaText, "a2.txt" -> alphaText2)
     plainService(db).use { service =>
       IO {
         service.upsertDocument("api-doc", betaText, Map.empty, None).unsafeRunSync()
@@ -162,7 +162,49 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         Files.delete(alpha.resolve("a1.txt"))
         ingestion.runAll().unsafeRunSync().map(_.documentsDeleted) shouldBe Seq(1)
 
-        service.getDocumentRegistry.listIds().unsafeRunSync() shouldBe Seq("api-doc")
+        service.getDocumentRegistry.listIds().unsafeRunSync().toSet shouldBe ownedBy(service, "alpha") + "api-doc"
+        ownedBy(service, "alpha") should have size 1
+      }
+    }.unsafeRunSync()
+  }
+
+  it should "hold back the removals of an empty or short listing until they are approved, and touch no other source" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val alpha = sourceDir((1 to 12).map(n => s"a$n.txt" -> s"Alpha document $n about glaciers.")*)
+    val beta = sourceDir((1 to 60).map(n => s"b$n.txt" -> s"Beta document $n about volcanoes.")*)
+    plainService(db).use { service =>
+      IO {
+        val ingestion = IngestionService(service, ingestionConfig("alpha" -> alpha, "beta" -> beta))
+        def run(maxRemovals: Option[Int] = None) = {
+          val result = ingestion.runSource("alpha", maxRemovals).unsafeRunSync().get
+          (counts(result), result.removalsHeldBack)
+        }
+        def statusHeldBack = ingestion.getStatus.unsafeRunSync().lastResults.map(r => r.sourceName -> r.removalsHeldBack)
+        ingestion.runAll().unsafeRunSync()
+        val betaIds = ownedBy(service, "beta")
+
+        // 10 of alpha's 12 are gone, though that is few of all 72. The new and the changed file still go in
+        (1 to 10).foreach(n => Files.delete(alpha.resolve(s"a$n.txt")))
+        Files.writeString(alpha.resolve("a11.txt"), alphaText)
+        Files.writeString(alpha.resolve("new.txt"), alphaText2)
+        run() shouldBe ((1, 1, 1, 0, None), 10)
+        ownedBy(service, "alpha") should have size 13
+        // The status has the run of this one source too
+        statusHeldBack shouldBe Seq("alpha" -> 10, "beta" -> 0)
+
+        run(Some(9)) shouldBe ((0, 0, 3, 0, None), 10)
+        run(Some(10)) shouldBe ((0, 0, 3, 10, None), 0)
+        ownedBy(service, "alpha") should have size 3
+        statusHeldBack shouldBe Seq("alpha" -> 0, "beta" -> 0)
+
+        // The approval was for that run only
+        Seq("a11.txt", "a12.txt", "new.txt").foreach(f => Files.delete(alpha.resolve(f)))
+        run() shouldBe ((0, 0, 0, 0, None), 3)
+        ownedBy(service, "alpha") should have size 3
+        run(Some(3)) shouldBe ((0, 0, 0, 3, None), 0)
+        ownedBy(service, "alpha") shouldBe empty
+
+        ownedBy(service, "beta") shouldBe betaIds
       }
     }.unsafeRunSync()
   }

@@ -506,7 +506,9 @@ final case class IngestResponse(
   documentsUnchanged: Int,
   documentsFailed: Int,
   durationMs: Long,
-  error: Option[String] = None
+  error: Option[String] = None,
+  removalsHeldBack: Int,
+  removalsHeldBackReason: Option[String] = None
 ) derives Codec.AsObject
 
 /**
