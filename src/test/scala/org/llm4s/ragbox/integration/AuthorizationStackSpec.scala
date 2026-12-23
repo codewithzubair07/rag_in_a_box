@@ -644,6 +644,25 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
   private def allWritten(collection: String, inMetadata: Option[String]) =
     List("create", "upload", "upsert").map((_, Status.Created, Some((collection, inMetadata))))
 
+  "A collection field that names no collection for documents" should "be a 400 that says so, and write nothing" in withFixture() { f =>
+    def refused(collection: String, r: Request[IO] => Request[IO]) =
+      writes(Some(collection), None).flatMap(_.traverse { case (_, request) => f.run(r(request)) })
+        .map(_.map { case (status, body) => status -> body.hcursor.get[String]("message").toOption.get }.distinct)
+    for {
+      _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "parent".asJson, "isLeaf" -> false.asJson)))).map(_ shouldBe Status.Created)
+      missing <- refused("missing", asAdmin)
+      parent <- refused("parent", asAdmin)
+      // Not told whether it exists
+      bob <- refused("missing", as(f.bob))
+      documents <- f.run(asAdmin(get("/api/v1/documents")))
+    } yield {
+      missing shouldBe List(Status.BadRequest -> "Collection not found: missing")
+      parent shouldBe List(Status.BadRequest -> "Collection 'parent' cannot hold documents: it is not a leaf")
+      bob.map(_._1) shouldBe List(Status.Forbidden)
+      documents._2.hcursor.get[Int]("total") shouldBe Right(0)
+    }
+  }
+
   List(true, false).foreach { permissions =>
     val mode = if (permissions) "in permission mode" else "without permission mode"
 

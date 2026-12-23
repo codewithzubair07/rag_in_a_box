@@ -363,6 +363,16 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
+  override def setAllHashes(contentHash: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+    val stmt = connection.prepareStatement("UPDATE document_registry SET content_hash = ?")
+    try {
+      stmt.setString(1, contentHash)
+      stmt.executeUpdate()
+    } finally {
+      stmt.close()
+    }
+  }
+
   override def clear(): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
     val stmt = connection.createStatement()
     try {

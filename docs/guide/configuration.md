@@ -712,6 +712,11 @@ These keep the secret, so delete them yourself (`DELETE /api/v1/documents`, with
 Chat history and query logs are not changed either. They can contain the old URL, so change the secret if
 others must not know it.
 
+**Turning it off again.** The next run stores the documents of a `url` source under their old ids, with the
+secret, and embeds them. Those stored without the secret stay, as duplicates that searches also find: delete
+them yourself (`DELETE /api/v1/documents`, with their `documentIds`). The same happens when you remove one
+of several names.
+
 **Startup checks.** The server does not start if an entry is not just a name, or if URLs of the
 configured sources would get the same document id, such as `page?token=a` and `page?token=b`. Do not name a
 parameter that selects the page. Pages found by a crawl are not checked: a `web` source stores
@@ -783,6 +788,9 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 - **Unchanged documents are not re-embedded,** including after a restart. Content hashes are
   kept in PostgreSQL. Documents deleted at a source while the server was down are removed on
   that source's next run.
+- **New `metadata` in a source's configuration reaches only new and changed documents.** In permission
+  mode another `collection` moves the unchanged ones too, which embeds them again; without permission
+  mode they stay where they are.
 - **A document that fails to update keeps its indexed version** when it cannot be read or
   embedded. The source's next run tries it again.
 - **Source names must stay stable.** A source's `name` identifies its documents. If you rename

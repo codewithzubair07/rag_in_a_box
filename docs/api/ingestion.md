@@ -42,7 +42,8 @@ Every ingestion answers with one or more results:
 }
 ```
 
-A result with an `error` is returned with status `500`.
+A result with an `error` is returned with status `500`. The server log says why documents failed, for the
+first 100 of a run.
 
 ---
 
@@ -81,7 +82,9 @@ POST /api/v1/ingest/url
 { "urls": ["https://docs.example.com/guide.html"], "metadata": { "collection": "guides", "team": "docs" } }
 ```
 
-The metadata key `collection` sets the collection of the documents.
+The metadata key `collection` sets the collection of the documents; without it they go to the default
+one. An unchanged page that is in another collection is moved, which embeds it again. For any other
+unchanged page, new metadata is not stored.
 
 URLs must be `http`/`https`. When `INGEST_URL_ALLOWED_HOSTS` is set (comma-separated;
 `*.example.com` matches subdomains) only those hosts are allowed. Private, loopback and
@@ -167,7 +170,7 @@ Secrets in the listed URLs are shown as `****`, here and in the status:
   `https://docs.example.com/page?token=****&lang=****`. When it is not clear where a secret ends,
   more is hidden: with a port and an `@` in the query, only `https://****` is left.
 
-The log and the `400` for a refused URL hide the same parts. The full URL is still what is fetched.
+The log (also where it says why a document failed) and the `400` for a refused URL hide the same parts. The full URL is still what is fetched.
 
 **Documents keep the full URL.** The id and metadata of a document from a `url` source or from
 `POST /api/v1/ingest/url`, and the `url` metadata of one from a `web` source, contain the URL with its

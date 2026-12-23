@@ -33,11 +33,13 @@ jobs:
       # The repository holds no jars, so put the runtime ones (not the test ones) where the scan finds
       # them. The poms beside them say what each jar is; without them the scan asks Maven Central,
       # which limits how often a runner may ask.
+      # scalaCompilerBridgeBinaryJar: the sbt cache is saved by the first job that finishes. This one
+      # compiles nothing, so the other jobs would miss the compiler bridge and download it every time.
       - name: Stage the runtime jars
         run: |
           set -euo pipefail
           mkdir -p target/runtime-jars
-          sbt -batch "export Runtime/managedClasspath" | grep '^/' | tr ':' '\n' > /tmp/jars.txt
+          sbt -batch scalaCompilerBridgeBinaryJar "export Runtime/managedClasspath" | grep '^/' | tr ':' '\n' > /tmp/jars.txt
           sed 's/\.jar$/.pom/' /tmp/jars.txt | cat /tmp/jars.txt - | xargs cp -t target/runtime-jars
 
       - name: Run dependency check

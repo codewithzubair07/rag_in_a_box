@@ -75,7 +75,8 @@ The document goes to `collection` or, when that is missing, to the collection it
 under the key `collection`; with neither, to the default collection. If the two differ, the
 `collection` field wins. The caller must be allowed to use that collection (`403` otherwise), and
 the stored metadata names it. In permission mode, when only the metadata names a collection and that
-one does not exist or cannot hold documents, the document goes to the default collection.
+one does not exist or cannot hold documents, the document goes to the default collection. When the
+`collection` field names such a collection, the answer is `400`.
 
 ---
 
@@ -176,7 +177,9 @@ curl -X PUT http://localhost:8080/api/v1/documents/my-doc-001 \
 **Action Values:**
 - `created` - New document indexed
 - `updated` - Existing document re-indexed
-- `unchanged` - Content hash matched, no update needed (`contentHash` if given, otherwise a hash of `content`)
+- `unchanged` - Content hash (`contentHash` if given, otherwise a hash of `content`), collection and, in
+  permission mode, `readableBy` are the same, so nothing was indexed. Other metadata in the request was
+  not stored: it is only replaced when the document is indexed again
 
 ---
 

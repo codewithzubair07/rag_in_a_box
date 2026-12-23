@@ -69,6 +69,9 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def countByCollection(collection: String): IO[Int] =
     IO.pure(documents.values.count(_.collection.contains(collection)))
 
+  override def setAllHashes(contentHash: String): IO[Unit] =
+    IO(documents.mapValuesInPlace((_, entry) => entry.copy(contentHash = contentHash))).void
+
   override def clear(): IO[Unit] =
     IO(documents.clear())
 

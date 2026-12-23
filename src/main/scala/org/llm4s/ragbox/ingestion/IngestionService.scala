@@ -5,7 +5,7 @@ import cats.syntax.all._
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.s3.S3Loader
-import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
+import org.llm4s.ragbox.service.{DocumentCheck, DocumentIngestion, RAGService}
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 
@@ -282,7 +282,6 @@ class IngestionService(
 
   private def refusals(refused: Seq[(String, String)], documentIds: Boolean): DocumentLoader =
     FixedResultsLoader(refused.map { case (url, reason) =>
-      logger.warn(s"Ingestion policy refused URL '${UrlPolicy.maskSecrets(url)}': $reason")
       val error = NetworkError(s"Refused by ingestion policy: $reason", None, "ingestion-policy")
       // Naming the document keeps its previously ingested version
       if (documentIds) LoadResult.failure(url, error, documentId = url) else LoadResult.failure(url, error)
@@ -387,11 +386,13 @@ class IngestionService(
               ("source" -> config.name) +
               ("source_type" -> "database") +
               ("db_id" -> docId)
-            ragService.upsertSourceDocument(config.name, s"${config.name}:$docId", content, metadata).attempt.flatMap {
+            val id = s"${config.name}:$docId"
+            ragService.upsertSourceDocument(config.name, id, content, metadata).attempt.flatMap {
               case Right(response) => loop(state.record(response.action))
-              case Left(_) => loop(state.fail)
+              case Left(e) => recordFailure(config.name, state, id, String.valueOf(e.getMessage)).flatMap(loop)
             }
-          case Some(_) => loop(state.fail)
+          case Some((docId, _)) =>
+            recordFailure(config.name, state, s"${config.name}:${docId.mkString}", "the row has no id or no content").flatMap(loop)
         }
       loop(SyncState()) <* IO.blocking(conn.commit())
     }.map(_.toResult(config.name, "database", startTime, deleted = 0))
@@ -411,6 +412,9 @@ class IngestionService(
    * @param maxResults how many results of any kind, skipped pages included, the loader stops after without saying so
    * @param secrets  query parameters to leave out of ids and metadata. The source's documents whose id has them are
    *                 removed once the document that replaces them is stored
+   * @param move     whether an unchanged document goes to the collection its metadata names, without permission mode
+   *                 too. Only for a run someone asked for: scheduled sources that share a document but not a
+   *                 collection would embed it on every run
    */
   private[ingestion] def syncSource(
     sourceId: String,
@@ -420,7 +424,8 @@ class IngestionService(
     removeUnlisted: Boolean,
     startTime: Instant,
     maxResults: Option[Int] = None,
-    secrets: SecretQueryParams = SecretQueryParams(Seq.empty)
+    secrets: SecretQueryParams = SecretQueryParams(Seq.empty),
+    move: Boolean = false
   ): IO[IngestionResult] =
     (for {
       results <- IO.blocking(loader.load().map(secrets.strip))
@@ -433,14 +438,16 @@ class IngestionService(
             case Some(LoadResult.Success(doc)) =>
               ragService.upsertSourceDocument(
                 sourceId, doc.id, doc.content, doc.metadata,
-                outdated = _.values.exists(value => secrets.strip(value) != value)
+                outdated = stored => stored.values.exists(value => secrets.strip(value) != value) ||
+                  (move && DocumentIngestion.inOtherCollection(doc.metadata)(stored))
               ).attempt.flatMap {
                 case Right(response) => loop(state.seen(doc.id).stored(doc.id).record(response.action))
                 // Not ingested, but still at the source: keep its previous version
-                case Left(_) => loop(state.seen(doc.id).fail)
+                case Left(e) => recordFailure(sourceName, state.seen(doc.id), doc.id, String.valueOf(e.getMessage)).flatMap(loop)
               }
             case Some(failure: LoadResult.Failure) =>
-              loop(failure.documentId.fold(state.copy(unnamedFailures = state.unnamedFailures + 1))(state.seen).fail)
+              val listed = failure.documentId.fold(state.copy(unnamedFailures = state.unnamedFailures + 1))(state.seen)
+              recordFailure(sourceName, listed, failure.source, failure.error.message).flatMap(loop)
             case Some(LoadResult.Unchanged(_, documentId)) => loop(state.seen(documentId).record("unchanged"))
             case Some(_: LoadResult.Skipped) => loop(state)
             case Some(LoadResult.ListingFailure(source, error)) =>
@@ -470,14 +477,24 @@ class IngestionService(
         else removeOwned(sourceId)(id => !state.seenIds.contains(id))
     } yield state.toResult(sourceName, sourceType, startTime, replaced + deleted)).guarantee(IO.blocking(loader.close()))
 
+  /** Count a document that was not ingested, and log why, up to [[IngestionService.MaxLoggedFailures]] times a run. */
+  private def recordFailure(sourceName: String, state: SyncState, id: String, reason: String): IO[SyncState] =
+    IO {
+      if (state.failed < IngestionService.MaxLoggedFailures)
+        logger.warn(s"$sourceName: could not ingest '${UrlPolicy.maskError(id, id)}': ${UrlPolicy.maskError(id, reason)}")
+      else if (state.failed == IngestionService.MaxLoggedFailures)
+        logger.warn(s"$sourceName: more than ${IngestionService.MaxLoggedFailures} documents failed; the others are only counted")
+    }.as(state.fail)
+
   /** Delete the documents `sourceId` owns whose id `remove` selects; returns how many were deleted. */
   private def removeOwned(sourceId: String)(remove: String => Boolean): IO[Int] =
     ragService.listSourceDocumentIds(sourceId).flatMap { owned =>
       owned.filter(remove).toList.traverse { id =>
         ragService.deleteDocument(id, DocumentCheck.ownedBy(sourceId)).attempt.flatTap {
           case Left(e) =>
-            // The error can quote the id too
-            IO(logger.warn(s"$sourceId: failed to remove '$id': ${e.getMessage}".replace(id, UrlPolicy.maskDocumentId(id))))
+            IO(logger.warn(
+              s"$sourceId: failed to remove '${UrlPolicy.maskError(id, id)}': ${UrlPolicy.maskError(id, String.valueOf(e.getMessage))}"
+            ))
           case Right(_) => IO.unit
         }
       }.map(_.count(_.isRight))
@@ -504,7 +521,7 @@ class IngestionService(
           val sourceId = s"api:directory:${loader.path.toAbsolutePath.normalize}"
           clusterExclusively(Seq(sourceId)) {
             reporting(path) {
-              syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+              syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime, move = true)
             }
           }
       }
@@ -526,7 +543,7 @@ class IngestionService(
           IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskSecrets(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
         }
         loader = UrlLoader(urls = urls, metadata = metadata + ("source" -> "api"), urlPolicy = urlPolicy)
-        result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime))
+        result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime, move = true))
       } yield result
     }
 
@@ -593,6 +610,9 @@ class IngestionService(
 }
 
 object IngestionService {
+
+  /** Failed documents one run of a source logs: a dead embedding service fails every document of it. */
+  private[ingestion] val MaxLoggedFailures = 100
 
   /** Rows of a database source held in memory at a time. */
   private val DatabaseFetchSize = 500

@@ -683,7 +683,8 @@ paths:
       summary: Create or update a document with your own id (idempotent)
       description: |
         Auth: authenticated; access tokens need `documents:write` and access to the collection.
-        The document is re-indexed only if its content hash changed. It belongs to the sync
+        The document is re-indexed only if its content hash, its collection or, in permission mode,
+        its `readableBy` changed. It belongs to the sync
         source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
         ingestion source's name (a configured source, `api:url` or `api:directory:*`) is a 409:
         the two would prune each other's documents. If the document exists and the caller cannot

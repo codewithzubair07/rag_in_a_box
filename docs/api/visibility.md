@@ -30,7 +30,8 @@ GET /api/v1/visibility/config
 ```
 
 The embedding, LLM, RAG and database configuration, with each setting annotated with how it can
-be changed (hot, warm, or restart) and which settings are runtime-configurable.
+be changed (hot, warm, or restart) and which settings are runtime-configurable. In the `llm` block,
+`changeability` is that of the temperature and `modelChangeability` that of the model.
 
 ## List Chunks {#chunks}
 
