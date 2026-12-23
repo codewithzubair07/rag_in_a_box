@@ -1,0 +1,25 @@
+# What scripts/quickstart-check.sh changes in docker-compose.yml: a fake model provider, the
+# settings file, and names and ports that cannot clash with a ragbox already running here.
+services:
+  provider:
+    image: node:26-alpine
+    command: node /stub-llm.mjs
+    environment:
+      STUB_LLM_HOST: "0.0.0.0"
+    volumes:
+      - ./admin-ui/e2e/support/stub-llm.mjs:/stub-llm.mjs:ro
+
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+
+  api:
+    container_name: !reset null
+    env_file: !override
+      - ${QUICKSTART_ENV_FILE}
+    ports: !override
+      - "127.0.0.1::8080"
+
+networks:
+  default:
+    name: !reset null
