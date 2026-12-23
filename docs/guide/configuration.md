@@ -34,7 +34,7 @@ repository's `.env.example` lists them with placeholders.
 
 The HTTP request log (logger `org.llm4s.ragbox.http`) writes one line per request (method, path,
 query string, status, duration). Headers are not logged, and credential-like query parameters
-(`access_token`, `api_key`, `token`, `code`, `state`, ...) are redacted, as are the login, query values
+(`access_token`, `api_key`, `token`, `code`, `state`, ...) and the `search` text are redacted, as are the login, query values
 and fragment of a document id in the path that is a URL.
 
 ---

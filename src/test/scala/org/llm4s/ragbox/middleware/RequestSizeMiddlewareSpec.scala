@@ -94,6 +94,13 @@ class RequestLoggerSpec extends AnyFlatSpec with Matchers {
     RequestLogger.redact(uri"/x?TOKEN=t&Access_Token=u") shouldBe "/x?TOKEN=***&Access_Token=***"
   }
 
+  it should "hide the text of a document search, which can be a URL with a secret or a part of one" in {
+    Seq("https://docs.example.com/a?sig=s3cret", "docs.example.com/a?sig=s3cret", "my page: s3cret", "sig%3Ds3cret").foreach { text =>
+      val uri = uri"/api/v1/documents".withQueryParam("page", 2).withQueryParam("search", text)
+      RequestLogger.redact(uri) shouldBe "/api/v1/documents?page=2&search=***"
+    }
+  }
+
   it should "hide the secrets of a document id that is a URL" in {
     def path(id: String): String = s"/api/v1/documents/${Uri.encode(id, spaceIsPlus = false, toSkip = _ => false)}"
     Seq(
