@@ -59,7 +59,7 @@ object ChatRoutes {
       for {
         body <- req.as[CreateChatSessionRequest]
         response <- Authz.requirePattern(principal, body.collectionPattern.getOrElse("*")) {
-          chatRegistry.createSession(body, Some(principal.id)).flatMap(session =>
+          chatRegistry.createSession(body, Some(principal.id), principal.userId).flatMap(session =>
             Created(CreateChatSessionResponse(session, "Session created").asJson))
         }
       } yield response

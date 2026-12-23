@@ -1,12 +1,14 @@
 package org.llm4s.ragbox.auth
 
 import cats.effect.IO
+import org.llm4s.rag.permissions.ExternalPrincipal
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.service.ConflictError
 
-import java.sql.{ResultSet, Timestamp}
+import java.sql.{Connection, ResultSet, Timestamp}
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.UUID
 import javax.sql.DataSource
 
 /**
@@ -154,8 +156,9 @@ class UserRegistry(dataSource: DataSource) {
     }
 
   /**
-   * Delete user, and with them the access tokens they created (`ON DELETE CASCADE`). Fails with a
-   * [[ConflictError]] for the last administrator.
+   * Delete user, and with them the access tokens they created (`ON DELETE CASCADE`). What else is
+   * theirs is kept, but not under their name ([[retireName]]). Fails with a [[ConflictError]] for the
+   * last administrator.
    */
   def delete(id: Int): IO[Boolean] = ConnectionPool.withTransaction(dataSource) { connection =>
     // Locks every administrator, in one order, so that of two deletes at once the second one
@@ -168,10 +171,44 @@ class UserRegistry(dataSource: DataSource) {
     } finally {
       lock.close()
     }
-    val stmt = connection.prepareStatement("DELETE FROM users WHERE id = ?")
+    val stmt = connection.prepareStatement("DELETE FROM users WHERE id = ? RETURNING username")
     try {
       stmt.setInt(1, id)
-      stmt.executeUpdate() > 0
+      val rs = stmt.executeQuery()
+      val deleted = rs.next()
+      if (deleted) retireName(connection, rs.getString(1))
+      deleted
+    } finally {
+      stmt.close()
+    }
+  }
+
+  /**
+   * Chats, query log entries and permissions go by username, so rename the ones of a deleted user:
+   * otherwise the next user with that name would get them. The new name is random, so no user and no
+   * `X-User-Id` can have it. In access lists the principal keeps its id, which nobody has any more;
+   * taking it out could leave a list empty, which admits everyone.
+   */
+  private def retireName(connection: Connection, username: String): Unit = {
+    val suffix = s" (deleted ${UUID.randomUUID()})"
+    def rename(table: String, column: String, name: String): Unit = {
+      // Shortened, as chat_sessions.owner_id holds 255 characters
+      val stmt = connection.prepareStatement(s"UPDATE $table SET $column = left($column, 100) || ? WHERE $column = ?")
+      try {
+        stmt.setString(1, suffix)
+        stmt.setString(2, name)
+        stmt.executeUpdate()
+      } finally {
+        stmt.close()
+      }
+    }
+    rename("chat_sessions", "owner_id", s"user:$username")
+    rename("query_logs", "user_id", username)
+    // llm4s's table, which only exists once the server has run in permission mode
+    val stmt = connection.createStatement()
+    try {
+      val rs = stmt.executeQuery("SELECT to_regclass('llm4s_principals') IS NOT NULL")
+      if (rs.next() && rs.getBoolean(1)) rename("llm4s_principals", "external_id", ExternalPrincipal.User(username).externalId)
     } finally {
       stmt.close()
     }

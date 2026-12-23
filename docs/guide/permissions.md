@@ -259,6 +259,25 @@ Only the owner and administrators can list, read, rename, archive, delete or pos
 users get `404`. Sessions created before owners were recorded have no owner and are visible to
 administrators only. Chat messages are validated like queries (non-empty, length limit).
 
+### Deleted users {#deleted-users}
+
+Permissions, chat sessions and query log entries go by username. When you
+[delete a user](/api/auth#delete-user), all of theirs move to a name no one can have, such as
+`user:bob (deleted 1b4e28ba-2fa1-41d2-883f-0016d3cca427)`:
+
+- A new user `bob` starts with nothing. To give them what the old one had, add `user:bob` to the
+  access lists again; the old chats stay visible to administrators only.
+- Nobody else gains access. The old name stays in `queryableBy` and `readableBy`, so a list that named
+  only `user:bob` still admits nobody but administrators. Take the name out only together with adding
+  another, or if everyone may have access: an empty list admits everyone.
+- A gateway user with the same name ([trusted proxy headers](#trusted-proxy-headers)) is the same user
+  to RAG in a Box, so they start with nothing too.
+
+Permissions given to `user:bob` after the delete do apply to a new user `bob`. Remove the name from
+the systems that send it, such as an ingester that puts it in `readableBy`.
+
+Usernames are compared exactly: `Bob` and `bob` are different users with different permissions.
+
 ### Collection Patterns in Queries
 
 | Pattern | Description |

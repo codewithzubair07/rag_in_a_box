@@ -5,6 +5,7 @@ import io.circe.syntax._
 import io.circe.parser._
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.model._
+import org.llm4s.ragbox.service.ConflictError
 
 import java.sql.{Connection, PreparedStatement, ResultSet, Timestamp}
 import java.time.Instant
@@ -37,8 +38,15 @@ class ChatSessionRegistry(dataSource: DataSource) {
    *
    * @param ownerId the owning principal's id; the session is only visible to its owner and to
    *                administrators
+   * @param userId  the ragbox user the owner is, if any. Fails with a `ConflictError` if they have
+   *                just been deleted: a new user with their name would get the session
    */
-  def createSession(request: CreateChatSessionRequest, ownerId: Option[String] = None): IO[ChatSession] = ConnectionPool.withConnection(dataSource) { conn =>
+  def createSession(
+    request: CreateChatSessionRequest,
+    ownerId: Option[String] = None,
+    userId: Option[Int] = None
+  ): IO[ChatSession] = ConnectionPool.withTransaction(dataSource) { conn =>
+    userId.foreach(requireUser(conn, _))
     val id = s"chat-${UUID.randomUUID()}"
     val now = Instant.now()
 
@@ -66,6 +74,17 @@ class ChatSessionRegistry(dataSource: DataSource) {
         isArchived = false,
         ownerId = ownerId
       )
+    } finally {
+      stmt.close()
+    }
+  }
+
+  /** Fail if the user is deleted, and hold up their deletion until this transaction ends. */
+  private def requireUser(conn: Connection, userId: Int): Unit = {
+    val stmt = conn.prepareStatement("SELECT 1 FROM users WHERE id = ? FOR KEY SHARE")
+    try {
+      stmt.setInt(1, userId)
+      if (!stmt.executeQuery().next()) throw ConflictError("The user starting this chat has been deleted")
     } finally {
       stmt.close()
     }

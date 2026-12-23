@@ -593,6 +593,11 @@ After the same upgrade, check that:
   metadata: delete them (`DELETE /api/v1/documents`, with their `documentIds`).
 - no API client reads `rag.limitations` from `GET /api/v1/config` or `GET /api/v1/visibility/config`:
   it was always empty and is gone.
+- you know the names of the users you deleted before this release, and do not give one to a new user
+  yet: that user would still get the old one's chats and permissions. To
+  [cut that link](/guide/permissions#deleted-users), create a user with the name, delete them, and then
+  create the new one. For users deleted from this release on it happens by itself, once every server
+  runs the new version.
 - the log has no warning about access tokens with both the admin scope and a collection list. They can
   no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
   keep their list when they act for a user, so requests outside it get `403` (without permission mode,

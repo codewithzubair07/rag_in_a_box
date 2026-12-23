@@ -15,10 +15,13 @@ import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
 import org.llm4s.ragbox.db.ConnectionPool
+import org.llm4s.ragbox.model.CreateChatSessionRequest
+import org.llm4s.ragbox.registry.ChatSessionRegistry
 import org.llm4s.ragbox.service.ConflictError
 import org.llm4s.ragbox.testkit.{LogCapture, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.typelevel.ci.CIStringSyntax
 
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -45,7 +48,7 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   )
 
   /** Run `test` against the full HTTP app built over a fresh database. */
-  private def withApp[A](db: DatabaseConfig)(test: (HttpApp[IO], RagboxApp) => IO[A]): A =
+  private def withApp[A](db: DatabaseConfig, auth: AuthConfig = this.auth)(test: (HttpApp[IO], RagboxApp) => IO[A]): A =
     (for {
       ds <- pool(db)
       rag <- permissionService(db)
@@ -61,9 +64,11 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private def json(app: HttpApp[IO], req: Request[IO]): IO[(Status, Json)] =
     app.run(req).flatMap(r => r.as[Json].handleError(_ => Json.Null).map(r.status -> _))
 
+  private def status(app: HttpApp[IO], req: Request[IO]): IO[Status] = app.run(req).map(_.status)
+
   /** The status of an authenticated request with `token`. */
   private def me(app: HttpApp[IO], token: String): IO[Status] =
-    app.run(request(Method.GET, "/api/v1/auth/me", token)).map(_.status)
+    status(app, request(Method.GET, "/api/v1/auth/me", token))
 
   private def login(app: HttpApp[IO], user: String, password: String): IO[String] =
     json(app, Request[IO](Method.POST, Uri.unsafeFromString("/api/v1/auth/login"))
@@ -79,6 +84,24 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   private def execute(ds: HikariDataSource, sql: String): IO[Unit] =
     ConnectionPool.withConnection(ds)(conn => Using.resource(conn.createStatement())(_.execute(sql))).void
+
+  /** Send `request` while `user` is deleted but the delete is not committed: it still signs in, then waits for the outcome. */
+  private def duringDelete[A](db: DatabaseConfig, user: User)(request: IO[A]): IO[A] =
+    connect(db).use { conn =>
+      for {
+        _ <- IO.blocking {
+          conn.setAutoCommit(false)
+          Using.resource(conn.createStatement())(_.executeUpdate(s"DELETE FROM users WHERE id = ${user.id}"))
+        }
+        answer <- request.start
+        _ <- IO.blocking(Using.resource(conn.createStatement()) { st =>
+          val rs = st.executeQuery("SELECT count(*) FROM pg_locks WHERE NOT granted")
+          rs.next() && rs.getInt(1) > 0
+        }).flatTap(_ => IO.sleep(20.millis)).iterateUntil(identity).timeout(30.seconds)
+        _ <- IO.blocking(conn.commit())
+        answered <- answer.joinWithNever
+      } yield answered
+    }
 
   /** Run `ios` at once, released together from a latch. */
   private def together[A](ios: List[IO[A]]): IO[List[A]] =
@@ -209,29 +232,164 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   it should "answer 409 to a token they create at that moment" in withContainers { pg =>
     val db = freshDatabase(pg)
     withApp(db) { (http, app) =>
-      connect(db).use { conn =>
-        for {
-          second <- app.authService.createUser("second", "second-password", UserRole.Admin).map(_.toOption.get)
-          jwt <- login(http, "second", "second-password")
-          // Deleted, but not committed: the request still signs in, and its token waits for the outcome
-          _ <- IO.blocking {
-            conn.setAutoCommit(false)
-            Using.resource(conn.createStatement())(_.executeUpdate(s"DELETE FROM users WHERE id = ${second.id}"))
-          }
-          request <- json(http, request(Method.POST, "/api/v1/tokens", jwt,
-            Json.obj("name" -> "own".asJson, "scopes" -> Seq("query").asJson))).start
-          _ <- IO.blocking(Using.resource(conn.createStatement()) { st =>
-            val rs = st.executeQuery("SELECT count(*) FROM pg_locks WHERE NOT granted")
-            rs.next() && rs.getInt(1) > 0
-          }).flatTap(_ => IO.sleep(20.millis)).iterateUntil(identity).timeout(30.seconds)
-          _ <- IO.blocking(conn.commit())
-          created <- request.joinWithNever
-        } yield {
-          created._1 shouldBe Status.Conflict
-          created._2.hcursor.get[String]("message") shouldBe Right("The user creating this token has been deleted")
-        }
+      for {
+        second <- app.authService.createUser("second", "second-password", UserRole.Admin).map(_.toOption.get)
+        jwt <- login(http, "second", "second-password")
+        created <- duringDelete(db, second)(json(http, request(Method.POST, "/api/v1/tokens", jwt,
+          Json.obj("name" -> "own".asJson, "scopes" -> Seq("query").asJson))))
+      } yield {
+        created._1 shouldBe Status.Conflict
+        created._2.hcursor.get[String]("message") shouldBe Right("The user creating this token has been deleted")
       }
     }
+  }
+
+  // ---------------------------------------------------------------- a deleted user's name (#142)
+
+  "A new user with a deleted user's name" should "get none of their chats, queries or permissions, and nobody else gets them" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    withApp(db, auth.copy(trustedProxyHeaders = true)) { (http, _) =>
+      def call(method: Method, path: String, token: String, body: Json = Json.Null): IO[Json] =
+        json(http, request(method, path, token, body)).map { case (code, answer) =>
+          withClue(s"$method $path: ${answer.noSpaces}: ")(code.isSuccess shouldBe true)
+          answer
+        }
+      def create(admin: String, name: String): IO[Int] =
+        call(Method.POST, "/api/v1/users", admin, Json.obj("username" -> name.asJson, "password" -> s"$name-password".asJson))
+          .map(_.hcursor.get[Int]("id").toOption.get)
+      def names(answer: Json, list: String, field: String): Set[String] =
+        answer.hcursor.downField(list).values.get.map(_.hcursor.get[String](field).toOption.get).toSet
+
+      /** What the sender of `sign`ed requests can reach: collections, documents and chats. */
+      def reachAs(sign: Request[IO] => Request[IO]): IO[(Set[String], Set[String], Set[String])] = {
+        def get(path: String) = json(http, sign(Request[IO](Method.GET, Uri.unsafeFromString(path)))).map(_._2)
+        (
+          get("/api/v1/collections/accessible").map(names(_, "collections", "path")),
+          get("/api/v1/documents").map(names(_, "documents", "id")),
+          get("/api/v1/chat/sessions").map(names(_, "sessions", "id"))
+        ).tupled
+      }
+      def reach(token: String) = reachAs(_.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, token))))
+      /** The user `name` of a gateway that signs in as an administrator. */
+      def reachThroughGateway(admin: String, name: String) =
+        reachAs(_.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, admin)), Header.Raw(ci"X-User-Id", name)))
+
+      def rate(token: String, query: String): IO[Status] =
+        status(http, request(Method.POST, "/api/v1/feedback", token, Json.obj("queryId" -> query.asJson, "rating" -> 5.asJson)))
+      /** Who may query `bobs`, by id, and the names the principal list has for those ids. */
+      def readers(admin: String): IO[(Set[Int], Set[String])] =
+        (call(Method.GET, "/api/v1/collections/bobs", admin), call(Method.GET, "/api/v1/principals/users", admin)).mapN { (coll, users) =>
+          val ids = coll.hcursor.get[Set[Int]]("queryableBy").toOption.get
+          val listed = users.hcursor.downField("principals").values.get.map(_.hcursor)
+          (ids, listed.filter(p => ids(p.get[Int]("id").toOption.get)).map(_.get[String]("externalId").toOption.get).toSet)
+        }
+
+      val nothing = (Set("default"), Set("public"), Set.empty[String])
+      val query = "11111111-2222-3333-4444-555555555555"
+      for {
+        admin <- login(http, "admin", AdminPassword)
+        bobId <- create(admin, "bob")
+        _ <- create(admin, "carol")
+        _ <- create(admin, "Bob")
+        bob <- login(http, "bob", "bob-password")
+        carol <- login(http, "carol", "carol-password")
+        upperCase <- login(http, "Bob", "Bob-password")
+        _ <- call(Method.POST, "/api/v1/collections", admin, Json.obj("path" -> "bobs".asJson, "queryableBy" -> Seq("user:bob").asJson))
+        documents = List(("in-bobs", Some("bobs"), Nil), ("for-bob", None, List("user:bob")), ("public", None, Nil))
+        _ <- documents.traverse_ { case (id, collection, readableBy) =>
+          call(Method.PUT, s"/api/v1/documents/$id", admin,
+            Json.obj("content" -> s"text of $id".asJson, "collection" -> collection.asJson, "readableBy" -> readableBy.asJson))
+        }
+        chat <- call(Method.POST, "/api/v1/chat/sessions", bob, Json.obj()).map(_.hcursor.downField("session").get[String]("id").toOption.get)
+        _ <- connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(
+          _.execute(s"INSERT INTO query_logs (id, query_text, user_id, total_latency_ms) VALUES ('$query', 'q', 'bob', 1)"))))
+        own <- reach(bob)
+        ownRating <- rate(bob, query)
+        sameReach <- reachThroughGateway(admin, "bob")
+        (idsBefore, namesBefore) <- readers(admin)
+
+        _ <- call(Method.DELETE, s"/api/v1/users/$bobId", admin)
+        again <- status(http, request(Method.DELETE, s"/api/v1/users/$bobId", admin))
+        gateway <- reachThroughGateway(admin, "bob")
+        newBobId <- create(admin, "bob")
+        newBob <- login(http, "bob", "bob-password")
+        others <- List(newBob, carol, upperCase).traverse(reach)
+        oldChat <- status(http, request(Method.GET, s"/api/v1/chat/sessions/$chat", newBob))
+        newRating <- rate(newBob, query)
+
+        // Administrators still see it all, and whose it was
+        seen <- reach(admin)
+        owner <- call(Method.GET, s"/api/v1/chat/sessions/$chat", admin).map(_.hcursor.downField("session").get[String]("ownerId").toOption.get)
+        (idsAfter, namesAfter) <- readers(admin)
+        // Saving the list as it is shown keeps the collection closed
+        _ <- call(Method.PUT, "/api/v1/collections/bobs/permissions", admin, Json.obj("queryableBy" -> namesAfter.asJson))
+        (idsSaved, _) <- readers(admin)
+        afterSaving <- List(newBob, carol).traverse(reach)
+
+        // Permissions given to the new user are theirs, until they are deleted in turn
+        _ <- call(Method.PUT, "/api/v1/collections/bobs/permissions", admin, Json.obj("queryableBy" -> (namesAfter + "user:bob").asJson))
+        granted <- reach(newBob)
+        _ <- call(Method.DELETE, s"/api/v1/users/$newBobId", admin)
+        _ <- create(admin, "bob")
+        third <- login(http, "bob", "bob-password").flatMap(reach)
+        (_, namesOfBoth) <- readers(admin)
+      } yield {
+        own shouldBe ((Set("default", "bobs"), Set("public", "in-bobs", "for-bob"), Set(chat)))
+        sameReach shouldBe own
+        ownRating shouldBe Status.Ok
+        namesBefore shouldBe Set("user:bob")
+
+        again shouldBe Status.NotFound
+        gateway shouldBe nothing
+        others.distinct shouldBe List(nothing)
+        oldChat shouldBe Status.NotFound
+        newRating shouldBe Status.NotFound
+
+        seen shouldBe ((Set("default", "bobs"), Set("public", "in-bobs", "for-bob"), Set(chat)))
+        owner should startWith("user:bob (deleted ")
+        namesAfter shouldBe Set(owner)
+        idsAfter shouldBe idsBefore
+        idsSaved shouldBe idsBefore
+        afterSaving.distinct shouldBe List(nothing)
+
+        granted shouldBe ((Set("default", "bobs"), Set("public", "in-bobs"), Set.empty))
+        third shouldBe nothing
+        namesOfBoth should have size 2
+        all(namesOfBoth) should startWith("user:bob (deleted ")
+      }
+    }
+  }
+
+  it should "not get a chat the deleted user started at that moment" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    withApp(db) { (http, app) =>
+      for {
+        bob <- app.authService.createUser("bob", "bob-password-123", UserRole.User).map(_.toOption.get)
+        jwt <- login(http, "bob", "bob-password-123")
+        chat <- duringDelete(db, bob)(json(http, request(Method.POST, "/api/v1/chat/sessions", jwt, Json.obj())))
+      } yield {
+        chat._1 shouldBe Status.Conflict
+        chat._2.hcursor.get[String]("message") shouldBe Right("The user starting this chat has been deleted")
+      }
+    }
+  }
+
+  it should "be possible for a name of any length" in withContainers { pg =>
+    pool(freshDatabase(pg)).use { ds =>
+      val name = "\uD83D\uDE00" * 240 // `chat_sessions.owner_id` holds 255 characters
+      for {
+        registry <- UserRegistry(ds)
+        user <- registry.create(name, "hash", UserRole.User)
+        chats <- ChatSessionRegistry(ds)
+        _ <- chats.createSession(CreateChatSessionRequest(), Some(s"user:$name"), Some(user.id))
+        _ <- registry.delete(user.id)
+        owners <- chats.listSessions().map(_.flatMap(_.ownerId))
+      } yield {
+        owners should have size 1
+        all(owners) should startWith("user:\uD83D\uDE00")
+        all(owners) should include("(deleted ")
+      }
+    }.unsafeRunSync()
   }
 
   // ---------------------------------------------------------------- tokens and passwords (#83)
