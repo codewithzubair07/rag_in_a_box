@@ -11,8 +11,10 @@ export async function runAllSources(): Promise<IngestResult[]> {
   return response.data
 }
 
-export async function runSource(sourceName: string): Promise<IngestResult> {
-  const response = await client.post<IngestResult>(`/ingest/run/${encodeURIComponent(sourceName)}`)
+/** With `maxRemovals`, the run may remove up to that many documents, in place of the source's removal limit. */
+export async function runSource(sourceName: string, maxRemovals?: number): Promise<IngestResult> {
+  const query = maxRemovals === undefined ? '' : `?maxRemovals=${maxRemovals}`
+  const response = await client.post<IngestResult>(`/ingest/run/${encodeURIComponent(sourceName)}${query}`)
   return response.data
 }
 

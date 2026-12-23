@@ -27,7 +27,9 @@ final case class IngestionResult(
   documentsFailed: Int,
   startTime: Instant,
   endTime: Instant,
-  error: Option[String] = None
+  error: Option[String] = None,
+  removalsHeldBack: Int = 0, // documents kept by the removal limit, and why
+  removalsHeldBackReason: Option[String] = None
 ) {
   def duration: Long = endTime.toEpochMilli - startTime.toEpochMilli
   def totalProcessed: Int = documentsAdded + documentsUpdated + documentsUnchanged + documentsFailed
@@ -70,7 +72,8 @@ object IngestionEvent {
         1.0,
         Some(
           s"added=${result.documentsAdded}, updated=${result.documentsUpdated}, " +
-            s"deleted=${result.documentsDeleted}, unchanged=${result.documentsUnchanged}, failed=${result.documentsFailed}"
+            s"deleted=${result.documentsDeleted}, unchanged=${result.documentsUnchanged}, failed=${result.documentsFailed}" +
+            result.removalsHeldBackReason.fold("")(reason => s". $reason")
         )
       )
   }
@@ -179,7 +182,7 @@ class IngestionService(
     else {
       val sources = config.sources.filter(_.enabled)
       exclusively(sources.map(_.name)) {
-        sources.traverse(runSourceConfig).flatTap { results =>
+        sources.traverse(runSourceConfig(_)).flatTap { results =>
           IO.realTimeInstant.flatMap { now =>
             status.update(_.copy(lastRun = Some(now), lastResults = results))
           }
@@ -188,25 +191,39 @@ class IngestionService(
     }
 
   /**
-   * Run ingestion from a single source by name.
+   * Run ingestion from a single source by name. Its result replaces the source's previous one in the status.
    *
+   * @param maxRemovals an administrator's approval for this run: it may remove up to this many documents,
+   *                    in place of the source's removal limit; if there are more, it removes none
    * @return None if there is no such source; fails with [[IngestionAlreadyRunning]] if a run is
    *         already in progress
    */
-  def runSource(sourceName: String): IO[Option[IngestionResult]] =
+  def runSource(sourceName: String, maxRemovals: Option[Int] = None): IO[Option[IngestionResult]] =
     config.sources.find(_.name == sourceName) match {
-      case Some(source) => exclusively(Seq(source.name))(runSourceConfig(source)).map(Some(_))
+      case Some(source) =>
+        exclusively(Seq(source.name)) {
+          runSourceConfig(source, maxRemovals).flatTap { result =>
+            IO.realTimeInstant.flatMap { now =>
+              status.update(s => s.copy(lastRun = Some(now), lastResults = config.sources.flatMap { other =>
+                if (other.name == source.name) Some(result) else s.lastResults.find(_.sourceName == other.name)
+              }))
+            }
+          }
+        }.map(Some(_))
       case None => IO.pure(None)
     }
 
   /**
    * Run ingestion from a specific source configuration.
    */
-  private def runSourceConfig(source: SourceConfig): IO[IngestionResult] =
+  private def runSourceConfig(source: SourceConfig, maxRemovals: Option[Int] = None): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
       val run = source match {
         case dir: DirectorySourceConfig =>
-          directoryLoader(dir).flatMap(syncSource(dir.name, dir.name, "directory", _, removeUnlisted = true, startTime))
+          directoryLoader(dir).flatMap(syncSource(
+            dir.name, dir.name, "directory", _, removeUnlisted = true, startTime,
+            removalLimit = dir.removalLimit, maxRemovals = maxRemovals
+          ))
         case url: UrlSourceConfig =>
           urlSourceLoader(url).flatMap(syncSource(
             url.name, url.name, "url", _, removeUnlisted = false, startTime, secrets = SecretQueryParams(url.secretQueryParams)
@@ -217,11 +234,14 @@ class IngestionService(
           webLoader(web).flatMap(
             syncSource(
               web.name, web.name, "web", _, removeUnlisted = true, startTime, maxResults = Some(web.maxPages),
-              secrets = SecretQueryParams(web.secretQueryParams)
+              secrets = SecretQueryParams(web.secretQueryParams), removalLimit = web.removalLimit, maxRemovals = maxRemovals
             )
           )
         case s3: S3SourceConfig =>
-          syncSource(s3.name, s3.name, "s3", IngestionService.s3Loader(s3), removeUnlisted = true, startTime)
+          syncSource(
+            s3.name, s3.name, "s3", IngestionService.s3Loader(s3), removeUnlisted = true, startTime,
+            removalLimit = s3.removalLimit, maxRemovals = maxRemovals
+          )
       }
       reporting(source.name)(run.handleError(failedResult(source.name, sourceTypeOf(source), startTime)))
     }
@@ -405,7 +425,8 @@ class IngestionService(
    * Like `RAG.sync`, removal never deletes what could still exist: a listing failure fails the
    * run and removes nothing; a document listed but unreadable keeps its indexed version; and a
    * read failure that does not name its document, or a loader that may have stopped at its limit,
-   * skips removal for the run.
+   * skips removal for the run. So does a run that would remove more than `removalLimit` or `maxRemovals`
+   * allows: a listing can succeed and still be empty or much too short.
    *
    * @param sourceId the owner recorded for the documents; removal only considers its documents
    * @param loader   read once, then closed (an S3 loader holds a client)
@@ -415,6 +436,8 @@ class IngestionService(
    * @param move     whether an unchanged document goes to the collection its metadata names, without permission mode
    *                 too. Only for a run someone asked for: scheduled sources that share a document but not a
    *                 collection would embed it on every run
+   * @param removalLimit when to hold back removals; None for no limit
+   * @param maxRemovals  the most documents this run may remove, in place of `removalLimit`
    */
   private[ingestion] def syncSource(
     sourceId: String,
@@ -425,9 +448,13 @@ class IngestionService(
     startTime: Instant,
     maxResults: Option[Int] = None,
     secrets: SecretQueryParams = SecretQueryParams(Seq.empty),
-    move: Boolean = false
+    move: Boolean = false,
+    removalLimit: Option[RemovalLimit] = None,
+    maxRemovals: Option[Int] = None
   ): IO[IngestionResult] =
     (for {
+      // Counted before the run: the documents it adds must not raise what it may remove
+      ownedBefore <- if (removeUnlisted) ragService.listSourceDocumentIds(sourceId).map(_.size) else IO.pure(0)
       results <- IO.blocking(loader.load().map(secrets.strip))
       resultCount <- IO.ref(0)
       state <- {
@@ -458,24 +485,52 @@ class IngestionService(
       count <- resultCount.get
       replaced <-
         if (secrets.names.isEmpty) IO.pure(0)
-        else removeOwned(sourceId) { id =>
+        else ownedIds(sourceId) { id =>
           val replacement = secrets.strip(id)
           replacement != id && state.storedIds.contains(replacement)
-        }
-      deleted <-
-        if (!removeUnlisted) IO.pure(0)
+        }.flatMap(removeOwned(sourceId, _))
+      unlisted <-
+        if (!removeUnlisted) IO.pure(Nil)
         else if (maxResults.exists(count >= _))
           IO(logger.warn(
             s"$sourceName: not removing unlisted documents: the crawl reached its limit of ${maxResults.mkString} pages " +
               "(max-pages), so any unlisted document could be a page beyond it"
-          )).as(0)
+          )).as(Nil)
         else if (state.unnamedFailures > 0)
           IO(logger.warn(
             s"$sourceName: not removing unlisted documents: ${state.unnamedFailures} read failure(s) " +
               "do not name their document, so any unlisted document could be one of them"
-          )).as(0)
-        else removeOwned(sourceId)(id => !state.seenIds.contains(id))
-    } yield state.toResult(sourceName, sourceType, startTime, replaced + deleted)).guarantee(IO.blocking(loader.close()))
+          )).as(Nil)
+        else ownedIds(sourceId)(id => !state.seenIds.contains(id))
+      heldBack = heldBackReason(unlisted.size, ownedBefore, state.seenIds.isEmpty, removalLimit, maxRemovals)
+      deleted <- heldBack.fold(removeOwned(sourceId, unlisted))(reason => IO(logger.warn(s"$sourceName: $reason")).as(0))
+    } yield state.toResult(sourceName, sourceType, startTime, replaced + deleted).copy(
+      removalsHeldBack = heldBack.fold(0)(_ => unlisted.size),
+      removalsHeldBackReason = heldBack
+    )).guarantee(IO.blocking(loader.close()))
+
+  /** Why a run may not remove `unlisted` of the `owned` documents its source had; None when it may. */
+  private def heldBackReason(
+    unlisted: Int,
+    owned: Int,
+    emptyListing: Boolean,
+    limit: Option[RemovalLimit],
+    maxRemovals: Option[Int]
+  ): Option[String] =
+    if (unlisted == 0) None
+    else
+      maxRemovals match {
+        case Some(max) =>
+          Option.when(unlisted > max)(s"Removed nothing: the source no longer lists $unlisted document(s), and this run may remove $max")
+        case None =>
+          limit.flatMap { l =>
+            if (emptyListing) Some(s"Removed nothing: the source listed no documents, and has $unlisted in the index")
+            else
+              Option.when(unlisted >= l.min && unlisted * 100L > l.percent.toLong * owned)(
+                s"Removed nothing: the source no longer lists $unlisted of its $owned documents, more than its limit of ${l.percent}%"
+              )
+          }
+      }
 
   /** Count a document that was not ingested, and log why, up to [[IngestionService.MaxLoggedFailures]] times a run. */
   private def recordFailure(sourceName: String, state: SyncState, id: String, reason: String): IO[SyncState] =
@@ -486,25 +541,28 @@ class IngestionService(
         logger.warn(s"$sourceName: more than ${IngestionService.MaxLoggedFailures} documents failed; the others are only counted")
     }.as(state.fail)
 
-  /** Delete the documents `sourceId` owns whose id `remove` selects; returns how many were deleted. */
-  private def removeOwned(sourceId: String)(remove: String => Boolean): IO[Int] =
-    ragService.listSourceDocumentIds(sourceId).flatMap { owned =>
-      owned.filter(remove).toList.traverse { id =>
-        ragService.deleteDocument(id, DocumentCheck.ownedBy(sourceId)).attempt.flatTap {
-          case Left(e) =>
-            IO(logger.warn(
-              s"$sourceId: failed to remove '${UrlPolicy.maskError(id, id)}': ${UrlPolicy.maskError(id, String.valueOf(e.getMessage))}"
-            ))
-          case Right(_) => IO.unit
-        }
-      }.map(_.count(_.isRight))
-    }
+  /** The documents `sourceId` owns whose id `select` selects. */
+  private def ownedIds(sourceId: String)(select: String => Boolean): IO[List[String]] =
+    ragService.listSourceDocumentIds(sourceId).map(_.filter(select).toList)
+
+  /** Delete those of `ids` that `sourceId` owns; returns how many were deleted. */
+  private def removeOwned(sourceId: String, ids: List[String]): IO[Int] =
+    ids.traverse { id =>
+      ragService.deleteDocument(id, DocumentCheck.ownedBy(sourceId)).attempt.flatTap {
+        case Left(e) =>
+          IO(logger.warn(
+            s"$sourceId: failed to remove '${UrlPolicy.maskError(id, id)}': ${UrlPolicy.maskError(id, String.valueOf(e.getMessage))}"
+          ))
+        case Right(_) => IO.unit
+      }
+    }.map(_.count(_.isRight))
 
   /**
    * Ingest a single directory (one-shot, not using config).
    *
    * The source ID is `api:directory:` followed by the normalised absolute path. Equivalent
-   * paths share a sync history, so each run removes missing files owned by that source.
+   * paths share a sync history, so each run removes missing files owned by that source, without
+   * a removal limit: only a run of a configured source can be approved.
    * Fails with [[IngestionAlreadyRunning]] while another instance or this one is ingesting
    * the same source. Configured sources can run concurrently.
    */

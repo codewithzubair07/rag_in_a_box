@@ -2033,7 +2033,7 @@ paths:
     post:
       tags: [Ingestion]
       summary: Run every configured ingestion source
-      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index."
+      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index, up to the source's removal limit (`removalsHeldBack`)."
       responses:
         '200':
           description: One result per source
@@ -2061,6 +2061,15 @@ paths:
           required: true
           schema:
             type: string
+        - name: maxRemovals
+          in: query
+          description: |
+            Approves removals for this run only: it may remove up to this many documents the source no
+            longer lists, in place of the source's removal limit. If there are more, it removes none.
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
       responses:
         '200':
           description: Ingestion result
@@ -2068,6 +2077,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IngestResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4244,6 +4255,12 @@ components:
           format: int64
         error:
           type: string
+        removalsHeldBack:
+          type: integer
+          description: Documents the source no longer lists, kept by its removal limit or `maxRemovals` (0 normally)
+        removalsHeldBackReason:
+          type: string
+          description: Why removals were held back
     SourceInfo:
       type: object
       properties:

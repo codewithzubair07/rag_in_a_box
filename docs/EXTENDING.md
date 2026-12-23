@@ -122,7 +122,8 @@ single directory) and parsed by `IngestionConfig.parseSource` into a `SourceConf
    URL and web sources do. `syncSource` upserts every document the loader lists, records the
    source as the documents' owner and, with `removeUnlisted = true`, deletes the documents the
    source owns that it no longer lists. It never deletes on a listing failure, and documents
-   that fail to load keep their indexed version.
+   that fail to load keep their indexed version. Pass the source's `removalLimit` and the run's
+   `maxRemovals` too, so that an empty or short listing does not remove its documents.
 
 3. If the source fetches from the network or the file system, apply the `IngestionPolicy`
    (`PathPolicy` for directories, `UrlPolicy` for URLs: allowed hosts, and refusal of private,

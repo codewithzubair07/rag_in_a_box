@@ -323,6 +323,14 @@ curl -X POST http://localhost:8080/api/v1/documents \
    - Check provider rate limits
    - View logs for specific error
 
+### Documents gone from a source are still found
+
+The run may have held back the removals because the source listed nothing, or far fewer documents than
+before. The result has `removalsHeldBack` and `removalsHeldBackReason`, and the log a warning. If the
+source is wrong (a volume that is not mounted, a wrong S3 prefix), fix it and run it again. If the
+documents are really gone, approve the removal: see
+[Limit on removals](guide/configuration.md#removal-limit).
+
 ### Duplicate documents
 
 **Symptoms:**

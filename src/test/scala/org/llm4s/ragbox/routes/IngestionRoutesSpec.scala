@@ -68,8 +68,13 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
 
     override def runAll(): IO[Seq[IngestionResult]] = IO.pure(Seq(mockResult))
 
-    override def runSource(sourceName: String): IO[Option[IngestionResult]] =
-      if (sourceName == "local-docs") IO.pure(Some(mockResult.copy(sourceName = sourceName)))
+    override def runSource(sourceName: String, maxRemovals: Option[Int]): IO[Option[IngestionResult]] =
+      if (sourceName == "local-docs")
+        IO.pure(Some(mockResult.copy(
+          sourceName = sourceName,
+          removalsHeldBack = maxRemovals.getOrElse(0),
+          removalsHeldBackReason = maxRemovals.map(n => s"approved $n")
+        )))
       else IO.pure(None)
 
     override def getStatus: IO[IngestionStatus] = IO.pure(IngestionStatus(
@@ -151,6 +156,31 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
 
     val response = runRequest(request)
     response.status shouldBe Status.NotFound
+  }
+
+  it should "pass on maxRemovals, and answer with the removals held back" in {
+    def heldBack(uri: Uri) = {
+      val response = runRequest(Request[IO](Method.POST, uri))
+      response.status shouldBe Status.Ok
+      val result = response.as[Json].unsafeRunSync().hcursor
+      (result.get[Int]("removalsHeldBack"), result.get[Option[String]]("removalsHeldBackReason"))
+    }
+    heldBack(uri"/api/v1/ingest/run/local-docs") shouldBe (Right(0), Right(None))
+    heldBack(uri"/api/v1/ingest/run/local-docs?maxRemovals=0") shouldBe (Right(0), Right(Some("approved 0")))
+    heldBack(uri"/api/v1/ingest/run/local-docs?maxRemovals=12") shouldBe (Right(12), Right(Some("approved 12")))
+  }
+
+  it should "refuse a maxRemovals that is not a whole number of at least 0" in {
+    Seq("-1", "abc", "1.5", "", "99999999999").foreach { bad =>
+      val response = runRequest(Request[IO](Method.POST, uri"/api/v1/ingest/run/local-docs".withQueryParam("maxRemovals", bad)))
+      withClue(s"'$bad': ")(response.status shouldBe Status.BadRequest)
+      response.as[String].unsafeRunSync() should include("maxRemovals")
+    }
+  }
+
+  it should "be for administrators only, also with maxRemovals" in {
+    val request = Request[IO](Method.POST, uri"/api/v1/ingest/run/local-docs?maxRemovals=5")
+    IngestionRoutes.routes(ingestionService).asPrincipal(user("bob")).orNotFound.run(request).unsafeRunSync().status shouldBe Status.Forbidden
   }
 
   // GET /api/v1/ingest/status tests

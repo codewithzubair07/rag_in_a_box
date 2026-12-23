@@ -148,6 +148,7 @@ final case class AppConfig(
     // Each source's documents are tracked by its name: duplicates would prune each other's
     ingestion.duplicateSourceNameErrors.foreach(errors += _)
     ingestion.secretQueryParamErrors.foreach(errors += _)
+    ingestion.removalLimitErrors.foreach(errors += _)
 
     if (rag.chat.historyMessages < 0) {
       errors += s"RAG_CHAT_HISTORY_MESSAGES must be non-negative (got ${rag.chat.historyMessages})"
