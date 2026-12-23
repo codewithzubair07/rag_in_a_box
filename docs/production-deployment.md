@@ -717,6 +717,10 @@ embedding provider is down, the server keeps the document and goes on trying. Yo
 - **Documents of earlier versions** stay as they are. Those whose last update stopped part way (hash `incomplete`) still
   have to be sent again: the text of that update was never stored.
 - **Rolling updates work**, and you can go back to the previous version. Until every server is updated:
+  - replace the old servers soon, and do not restart one: in a rare case, when servers of both versions stop while they write the
+    same document, an old server that starts can give readers back whose access was withdrawn. Sending the document again corrects it
+  - an old server that does not [check search results](#checked-results) yet can still find a document that was just deleted, moved
+    or closed to somebody, if a new server stopped before it changed the index. A new server finishes that
   - an old server answers `unchanged` for a document that waits; a new one indexes it
   - an old server that starts can close a document again that a waiting change opened to more readers; send it again
   - an old server cannot repair its own interrupted update of a document that a new one wrote: the
