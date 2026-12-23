@@ -76,6 +76,6 @@ echo "Document: $added"
 answer=$(documented "Ask a Question")
 echo "Answer: $answer"
 jq -en --argjson added "$added" --argjson answer "$answer" \
-  '$answer | .contexts[.citations[0] - 1].documentId == ($added.documentId | strings)' >/dev/null ||
+  '$answer | .contexts[.citations[0] - 1].documentId == ($added.documentId | strings)' >/dev/null 2>&1 ||
   fail "The answer does not cite the added document"
 echo "Quickstart check passed"
