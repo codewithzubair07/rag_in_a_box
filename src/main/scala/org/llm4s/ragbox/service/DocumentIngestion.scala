@@ -152,8 +152,8 @@ final class DocumentIngestion(
   }
 
   /**
-   * Upsert a document (idempotent create/update): indexed when it is new or its content changed,
-   * left alone when the content hash is unchanged.
+   * Upsert a document (idempotent create/update): indexed when it is new, or its content or
+   * collection changed, left alone otherwise.
    */
   def upsertDocument(
     documentId: String,
@@ -163,7 +163,7 @@ final class DocumentIngestion(
     sourceId: Option[String] = None,
     check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    upsertFrom(sourceId, documentId, content, metadata, providedHash, check)
+    upsertFrom(sourceId, documentId, content, metadata, providedHash, check, DocumentIngestion.inOtherCollection(metadata))
 
   /**
    * Upsert a document on behalf of an ingestion source, recording the source as its owner.
@@ -666,6 +666,12 @@ object DocumentIngestion {
     if (a.isEmpty) b
     else if (b.isEmpty) a
     else Some(a.intersect(b)).filter(_.nonEmpty).getOrElse(Nobody)
+
+  /** Whether a document stored with other metadata is in another collection than `metadata` names. */
+  def inOtherCollection(metadata: Map[String, String])(stored: Map[String, String]): Boolean = {
+    def collection(m: Map[String, String]) = m.getOrElse("collection", RAGService.DefaultCollection)
+    collection(stored) != collection(metadata)
+  }
 
   /** SHA-256 of the content, for change detection. */
   def contentHash(content: String): String =

@@ -5,7 +5,7 @@ import cats.syntax.all._
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.s3.S3Loader
-import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
+import org.llm4s.ragbox.service.{DocumentCheck, DocumentIngestion, RAGService}
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 
@@ -411,6 +411,9 @@ class IngestionService(
    * @param maxResults how many results of any kind, skipped pages included, the loader stops after without saying so
    * @param secrets  query parameters to leave out of ids and metadata. The source's documents whose id has them are
    *                 removed once the document that replaces them is stored
+   * @param move     whether an unchanged document goes to the collection its metadata names, without permission mode
+   *                 too. Only for a run someone asked for: scheduled sources that share a document but not a
+   *                 collection would embed it on every run
    */
   private[ingestion] def syncSource(
     sourceId: String,
@@ -420,7 +423,8 @@ class IngestionService(
     removeUnlisted: Boolean,
     startTime: Instant,
     maxResults: Option[Int] = None,
-    secrets: SecretQueryParams = SecretQueryParams(Seq.empty)
+    secrets: SecretQueryParams = SecretQueryParams(Seq.empty),
+    move: Boolean = false
   ): IO[IngestionResult] =
     (for {
       results <- IO.blocking(loader.load().map(secrets.strip))
@@ -433,7 +437,8 @@ class IngestionService(
             case Some(LoadResult.Success(doc)) =>
               ragService.upsertSourceDocument(
                 sourceId, doc.id, doc.content, doc.metadata,
-                outdated = _.values.exists(value => secrets.strip(value) != value)
+                outdated = stored => stored.values.exists(value => secrets.strip(value) != value) ||
+                  (move && DocumentIngestion.inOtherCollection(doc.metadata)(stored))
               ).attempt.flatMap {
                 case Right(response) => loop(state.seen(doc.id).stored(doc.id).record(response.action))
                 // Not ingested, but still at the source: keep its previous version
@@ -504,7 +509,7 @@ class IngestionService(
           val sourceId = s"api:directory:${loader.path.toAbsolutePath.normalize}"
           clusterExclusively(Seq(sourceId)) {
             reporting(path) {
-              syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+              syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime, move = true)
             }
           }
       }
@@ -526,7 +531,7 @@ class IngestionService(
           IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskSecrets(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
         }
         loader = UrlLoader(urls = urls, metadata = metadata + ("source" -> "api"), urlPolicy = urlPolicy)
-        result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime))
+        result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime, move = true))
       } yield result
     }
 

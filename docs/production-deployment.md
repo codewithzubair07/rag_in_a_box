@@ -575,6 +575,9 @@ After the same upgrade, check that:
   [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
   `403` when their metadata uses the key `collection` for anything but a collection they can query:
   rename the key, or name the right one in the `collection` field.
+- without permission mode, clients that send an unchanged document again (`PUT /documents/{id}`,
+  `POST /ingest/url`, `POST /ingest/directory`) name the collection it is in. With another one, or
+  none, the document now moves there and is embedded again; it used to stay.
 - no ingester or script depends on an access token of a user you are about to delete: deleting a user
   now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
   fail with a `500`).

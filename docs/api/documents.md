@@ -177,7 +177,9 @@ curl -X PUT http://localhost:8080/api/v1/documents/my-doc-001 \
 **Action Values:**
 - `created` - New document indexed
 - `updated` - Existing document re-indexed
-- `unchanged` - Content hash matched, no update needed (`contentHash` if given, otherwise a hash of `content`)
+- `unchanged` - Content hash (`contentHash` if given, otherwise a hash of `content`), collection and, in
+  permission mode, `readableBy` are the same, so nothing was indexed. Other metadata in the request was
+  not stored: it is only replaced when the document is indexed again
 
 ---
 

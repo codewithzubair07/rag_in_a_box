@@ -81,7 +81,9 @@ POST /api/v1/ingest/url
 { "urls": ["https://docs.example.com/guide.html"], "metadata": { "collection": "guides", "team": "docs" } }
 ```
 
-The metadata key `collection` sets the collection of the documents.
+The metadata key `collection` sets the collection of the documents; without it they go to the default
+one. An unchanged page that is in another collection is moved, which embeds it again. For any other
+unchanged page, new metadata is not stored.
 
 URLs must be `http`/`https`. When `INGEST_URL_ALLOWED_HOSTS` is set (comma-separated;
 `*.example.com` matches subdomains) only those hosts are allowed. Private, loopback and

@@ -2,15 +2,17 @@ package org.llm4s.ragbox.integration
 
 import cats.effect.{Deferred, IO}
 import cats.effect.unsafe.implicits.global
-import org.llm4s.rag.permissions.UserAuthorization
+import com.sun.net.httpserver.HttpServer
+import org.llm4s.rag.permissions.{CollectionConfig, CollectionPath, UserAuthorization}
 import org.llm4s.ragbox.config.DatabaseConfig
-import org.llm4s.ragbox.ingestion.{DatabaseSourceConfig, DirectorySourceConfig, IngestionConfig, IngestionResult, IngestionService}
+import org.llm4s.ragbox.ingestion._
 import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.service.RAGService
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, MockRAGService, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import java.net.InetSocketAddress
 import java.nio.file.{Files, Path}
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration._
@@ -191,6 +193,71 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         }
       }.unsafeRunSync()
     }
+  }
+
+  for ((mode, permissions) <- Seq("plain mode" -> false, "permission mode" -> true))
+    "Writing unchanged content with another collection" should s"move the document, and embed it once ($mode)" in withContainers { pg =>
+      val embeddings = FakeEmbeddings()
+      val db = freshDatabase(pg)
+      val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/", exchange => {
+        exchange.getResponseHeaders.add("Content-Type", "text/plain")
+        exchange.sendResponseHeaders(200, betaText.length.toLong)
+        exchange.getResponseBody.write(betaText.getBytes("UTF-8"))
+        exchange.close()
+      })
+      server.start()
+      try
+        (if (permissions) permissionService(db, embeddings) else plainService(db, embeddings)).use(service => IO {
+          for (store <- service.collections; path <- Seq("old", "new"))
+            store.create(CollectionConfig(CollectionPath.unsafe(path))).fold(e => fail(e.message), _ => ())
+          val dir = sourceDir("a1.txt" -> alphaText)
+          val url = s"http://127.0.0.1:${server.getAddress.getPort}/page"
+          val ingestion = IngestionService(service, ingestionConfig("alpha" -> dir).copy(
+            policy = IngestionPolicyConfig(url = UrlPolicyConfig(allowPrivateNetworks = true))))
+          def action(r: IngestionResult) = (r.documentsUpdated, r.documentsUnchanged) match {
+            case (1, 0) => "updated"
+            case (0, 1) => "unchanged"
+            case _ => "created"
+          }
+          val writes = Seq[(String, Map[String, String] => String)](
+            "upsert" -> (m => service.upsertAs("doc", alphaText2, m, m.get("collection"), None, None).unsafeRunSync().action),
+            "directory" -> (m => action(ingestion.ingestDirectory(dir.toString, Set("*.txt"), metadata = m).unsafeRunSync())),
+            "url" -> (m => action(ingestion.ingestUrls(Seq(url), m).unsafeRunSync()))
+          )
+          for ((name, write) <- writes) withClue(s"$name: ") {
+            def stored = {
+              val entry = service.getDocumentRegistry.listEntries().unsafeRunSync().maxBy(_.updatedAt)
+              (entry.collection, service.getDocumentChunks(entry.documentId).unsafeRunSync().get.chunks.map(_.metadata.get("collection")).distinct)
+            }
+            write(Map("collection" -> "old")) shouldBe "created"
+            stored shouldBe (Some("old"), Seq(Some("old")))
+            write(Map("collection" -> "new")) shouldBe "updated"
+            stored shouldBe (Some("new"), Seq(Some("new")))
+            write(Map.empty) shouldBe "updated"
+            stored shouldBe (None, Seq(None))
+
+            val embedded = embeddings.embeddedCount
+            write(Map.empty) shouldBe "unchanged"
+            // Other metadata alone changes nothing
+            write(Map("collection" -> "default", "team" -> "docs")) shouldBe "unchanged"
+            embeddings.embeddedCount shouldBe embedded
+          }
+        }).unsafeRunSync()
+      finally server.stop(0)
+    }
+
+  "Two sources with the same document but other collections" should "not embed it on every run (plain mode)" in withContainers { pg =>
+    val embeddings = FakeEmbeddings()
+    val dir = sourceDir("a1.txt" -> alphaText)
+    plainService(freshDatabase(pg), embeddings).use(service => IO {
+      val ingestion = IngestionService(service, IngestionConfig(enabled = true, sources = Seq("one", "two").map(name =>
+        DirectorySourceConfig(name = name, path = dir.toString, patterns = Set("*.txt"), metadata = Map("collection" -> name)))))
+      ingestion.runAll().unsafeRunSync()
+      val embedded = embeddings.embeddedCount
+      ingestion.runAll().unsafeRunSync().map(_.documentsUnchanged) shouldBe Seq(1, 1)
+      embeddings.embeddedCount shouldBe embedded
+    }).unsafeRunSync()
   }
 
   /** A RAGService that records the ids upserted and answers each upsert with `onUpsert`. */

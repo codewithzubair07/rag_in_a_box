@@ -125,7 +125,8 @@ not be the name of a configured ingestion source (or `api:url` / `api:directory:
 
 `collection` (default `default`) and `readableBy` (principal external IDs such as
 `user:alice`, `group:eng`) apply in permission mode; without permission mode the collection is
-only recorded in the metadata and `readableBy` is ignored.
+only recorded in the metadata and `readableBy` is ignored. Sending an unchanged document with another
+collection moves it, which embeds it again.
 
 ### 3. Detect and Remove Deleted Documents
 
