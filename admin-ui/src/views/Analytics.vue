@@ -121,7 +121,7 @@ const totalPages = computed(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Query Analytics</h1>
+      <h1 class="text-headline-large">Query Analytics</h1>
       <v-spacer></v-spacer>
       <v-btn-toggle
         :model-value="timeRange"
@@ -149,8 +149,8 @@ const totalPages = computed(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-magnify</v-icon>
             <div>
-              <div class="text-h4">{{ summary.totalQueries }}</div>
-              <div class="text-subtitle-1">Total Queries</div>
+              <div class="text-headline-large">{{ summary.totalQueries }}</div>
+              <div class="text-body-large">Total Queries</div>
             </div>
           </div>
         </v-card>
@@ -161,8 +161,8 @@ const totalPages = computed(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-timer</v-icon>
             <div>
-              <div class="text-h4">{{ formatLatency(summary.averageLatencyMs) }}</div>
-              <div class="text-subtitle-1">Avg Latency</div>
+              <div class="text-headline-large">{{ formatLatency(summary.averageLatencyMs) }}</div>
+              <div class="text-body-large">Avg Latency</div>
             </div>
           </div>
         </v-card>
@@ -173,11 +173,11 @@ const totalPages = computed(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-star</v-icon>
             <div>
-              <div class="text-h4">
+              <div class="text-headline-large">
                 {{ summary.averageRating?.toFixed(1) ?? '-' }}
-                <span class="text-body-2">/5</span>
+                <span class="text-body-medium">/5</span>
               </div>
-              <div class="text-subtitle-1">Avg Rating</div>
+              <div class="text-body-large">Avg Rating</div>
             </div>
           </div>
         </v-card>
@@ -188,8 +188,8 @@ const totalPages = computed(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-comment-text</v-icon>
             <div>
-              <div class="text-h4">{{ summary.queriesWithFeedback }}</div>
-              <div class="text-subtitle-1">With Feedback</div>
+              <div class="text-headline-large">{{ summary.queriesWithFeedback }}</div>
+              <div class="text-body-large">With Feedback</div>
             </div>
           </div>
         </v-card>
@@ -219,7 +219,7 @@ const totalPages = computed(() => {
     <v-row class="mt-4">
       <v-col cols="12" md="6">
         <v-card class="pa-4">
-          <h3 class="text-subtitle-1 font-weight-medium mb-4">Latency Percentiles</h3>
+          <h3 class="text-body-large font-weight-medium mb-4">Latency Percentiles</h3>
           <v-skeleton-loader v-if="loading && !summary" type="image" height="200"></v-skeleton-loader>
           <LatencyChart
             v-else-if="summary"
@@ -234,7 +234,7 @@ const totalPages = computed(() => {
 
       <v-col cols="12" md="6">
         <v-card class="pa-4">
-          <h3 class="text-subtitle-1 font-weight-medium mb-4">Top Collections</h3>
+          <h3 class="text-body-large font-weight-medium mb-4">Top Collections</h3>
           <v-skeleton-loader v-if="loading && !summary" type="list-item-three-line@3"></v-skeleton-loader>
           <v-list v-else-if="summary?.topCollections?.length" density="compact">
             <v-list-item
@@ -264,34 +264,34 @@ const totalPages = computed(() => {
     <v-row class="mt-4" v-if="summary">
       <v-col cols="12">
         <v-card class="pa-4">
-          <h3 class="text-subtitle-1 font-weight-medium mb-4">Retrieval Statistics</h3>
+          <h3 class="text-body-large font-weight-medium mb-4">Retrieval Statistics</h3>
           <v-row>
             <v-col cols="6" sm="3">
               <div class="text-center">
-                <div class="text-h5">{{ summary.averageChunksRetrieved.toFixed(1) }}</div>
-                <div class="text-caption">Avg Chunks Retrieved</div>
+                <div class="text-headline-small">{{ summary.averageChunksRetrieved.toFixed(1) }}</div>
+                <div class="text-body-small">Avg Chunks Retrieved</div>
               </div>
             </v-col>
             <v-col cols="6" sm="3">
               <div class="text-center">
-                <div class="text-h5">{{ summary.averageChunksUsed.toFixed(1) }}</div>
-                <div class="text-caption">Avg Chunks Used</div>
+                <div class="text-headline-small">{{ summary.averageChunksUsed.toFixed(1) }}</div>
+                <div class="text-body-small">Avg Chunks Used</div>
               </div>
             </v-col>
             <v-col cols="6" sm="3">
               <div class="text-center">
-                <div class="text-h5">
+                <div class="text-headline-small">
                   {{ summary.averageChunksRetrieved > 0
                     ? ((summary.averageChunksUsed / summary.averageChunksRetrieved) * 100).toFixed(0)
                     : 0 }}%
                 </div>
-                <div class="text-caption">Utilization Rate</div>
+                <div class="text-body-small">Utilization Rate</div>
               </div>
             </v-col>
             <v-col cols="6" sm="3">
               <div class="text-center">
-                <div class="text-h5">{{ summary.ratedQueriesCount }}</div>
-                <div class="text-caption">Rated Queries</div>
+                <div class="text-headline-small">{{ summary.ratedQueriesCount }}</div>
+                <div class="text-body-small">Rated Queries</div>
               </div>
             </v-col>
           </v-row>
@@ -346,7 +346,7 @@ const totalPages = computed(() => {
               </v-chip>
               <span v-else class="text-grey">-</span>
             </td>
-            <td class="text-caption">{{ formatDate(query.createdAt) }}</td>
+            <td class="text-body-small">{{ formatDate(query.createdAt) }}</td>
             <td class="text-no-wrap">
               <v-btn
                 icon

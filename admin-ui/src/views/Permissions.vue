@@ -171,7 +171,7 @@ onMounted(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Collection Permissions</h1>
+      <h1 class="text-headline-large">Collection Permissions</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" @click="openCreateDialog">
         <v-icon start>mdi-plus</v-icon>
@@ -234,7 +234,7 @@ onMounted(() => {
                 >
                   {{ principalName(id) }}
                 </v-chip>
-                <span v-if="collection.queryableBy.length === 0" class="text-grey text-caption">
+                <span v-if="collection.queryableBy.length === 0" class="text-grey text-body-small">
                   {{ collection.isPublic ? 'Everyone' : 'None' }}
                 </span>
               </div>
@@ -267,7 +267,7 @@ onMounted(() => {
       <div v-else class="text-center text-grey py-8">
         <v-icon size="48" class="mb-4">mdi-folder-lock-open</v-icon>
         <div>No collections with permissions defined</div>
-        <div class="text-caption">Create a collection to start managing permissions</div>
+        <div class="text-body-small">Create a collection to start managing permissions</div>
       </div>
     </v-card>
 
@@ -309,7 +309,7 @@ onMounted(() => {
             </template>
           </v-select>
 
-          <p class="text-caption text-grey mt-2">
+          <p class="text-body-small text-grey mt-2">
             Leave "Queryable By" empty for public access, or select principals to restrict access.
           </p>
         </v-card-text>

@@ -71,12 +71,12 @@ function startSso() {
 </script>
 
 <template>
-  <v-row justify="center" class="mt-4 mt-sm-12">
+  <v-row class="justify-center mt-4 mt-sm-12">
     <v-col cols="12" sm="8" md="6" lg="4">
       <v-card elevation="2">
         <v-card-title class="d-flex align-center pa-4">
           <v-icon color="primary" class="mr-2">mdi-lock</v-icon>
-          <h1 class="text-h5">Sign in</h1>
+          <h1 class="text-headline-small">Sign in</h1>
         </v-card-title>
         <v-card-subtitle class="px-4">RAG in a Box administration</v-card-subtitle>
 
@@ -136,7 +136,7 @@ function startSso() {
           <template v-if="showSso">
             <div v-if="showPasswordForm" class="d-flex align-center my-4">
               <v-divider></v-divider>
-              <span class="mx-2 text-caption text-medium-emphasis">or</span>
+              <span class="mx-2 text-body-small text-medium-emphasis">or</span>
               <v-divider></v-divider>
             </div>
             <v-btn
@@ -156,7 +156,7 @@ function startSso() {
           <template v-if="showApiKey">
             <div v-if="showPasswordForm || showSso" class="d-flex align-center my-4">
               <v-divider></v-divider>
-              <span class="mx-2 text-caption text-medium-emphasis">or use an API key</span>
+              <span class="mx-2 text-body-small text-medium-emphasis">or use an API key</span>
               <v-divider></v-divider>
             </div>
             <v-form @submit.prevent="submitApiKey">

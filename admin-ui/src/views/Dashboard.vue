@@ -32,7 +32,7 @@ function navigateTo(path: string) {
 
 <template>
   <div>
-    <h1 class="text-h4 mb-6">Dashboard</h1>
+    <h1 class="text-headline-large mb-6">Dashboard</h1>
 
     <!-- Stats Cards - Skeleton -->
     <StatsCardSkeleton v-if="loading && !hasData" :count="4" />
@@ -44,8 +44,8 @@ function navigateTo(path: string) {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-file-document-multiple</v-icon>
             <div>
-              <div class="text-h4">{{ stats?.documentCount ?? 0 }}</div>
-              <div class="text-subtitle-1">Documents</div>
+              <div class="text-headline-large">{{ stats?.documentCount ?? 0 }}</div>
+              <div class="text-body-large">Documents</div>
             </div>
           </div>
         </v-card>
@@ -56,8 +56,8 @@ function navigateTo(path: string) {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-puzzle</v-icon>
             <div>
-              <div class="text-h4">{{ stats?.chunkCount ?? 0 }}</div>
-              <div class="text-subtitle-1">Chunks</div>
+              <div class="text-headline-large">{{ stats?.chunkCount ?? 0 }}</div>
+              <div class="text-body-large">Chunks</div>
             </div>
           </div>
         </v-card>
@@ -68,8 +68,8 @@ function navigateTo(path: string) {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-folder-multiple</v-icon>
             <div>
-              <div class="text-h4">{{ collections.length }}</div>
-              <div class="text-subtitle-1">Collections</div>
+              <div class="text-headline-large">{{ collections.length }}</div>
+              <div class="text-body-large">Collections</div>
             </div>
           </div>
         </v-card>
@@ -80,8 +80,8 @@ function navigateTo(path: string) {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">mdi-chart-bar</v-icon>
             <div>
-              <div class="text-h4">{{ avgChunks.toFixed(1) }}</div>
-              <div class="text-subtitle-1">Avg Chunks/Doc</div>
+              <div class="text-headline-large">{{ avgChunks.toFixed(1) }}</div>
+              <div class="text-body-large">Avg Chunks/Doc</div>
             </div>
           </div>
         </v-card>
@@ -89,7 +89,7 @@ function navigateTo(path: string) {
     </v-row>
 
     <!-- Quick Actions -->
-    <h2 class="text-h5 mt-8 mb-4">Quick Actions</h2>
+    <h2 class="text-headline-small mt-8 mb-4">Quick Actions</h2>
     <v-row>
       <v-col cols="12" sm="6" md="3">
         <v-btn
@@ -138,12 +138,12 @@ function navigateTo(path: string) {
     </v-row>
 
     <!-- Analytics Charts -->
-    <h2 class="text-h5 mt-8 mb-4">Analytics</h2>
+    <h2 class="text-headline-small mt-8 mb-4">Analytics</h2>
     <v-row>
       <!-- Collection Statistics Bar Chart -->
       <v-col cols="12" md="8">
         <v-card class="pa-4">
-          <h3 class="text-subtitle-1 font-weight-medium mb-4">Documents & Chunks by Collection</h3>
+          <h3 class="text-body-large font-weight-medium mb-4">Documents & Chunks by Collection</h3>
           <v-skeleton-loader v-if="loading && !hasCollections" type="image" height="300" />
           <CollectionBarChart v-else-if="hasCollections" :collections="collections" />
           <div v-else class="text-center text-grey py-8">
@@ -155,7 +155,7 @@ function navigateTo(path: string) {
       <!-- Chunk Distribution Doughnut Chart -->
       <v-col cols="12" md="4">
         <v-card class="pa-4">
-          <h3 class="text-subtitle-1 font-weight-medium mb-4">Chunk Distribution</h3>
+          <h3 class="text-body-large font-weight-medium mb-4">Chunk Distribution</h3>
           <v-skeleton-loader v-if="loading && !hasCollections" type="image" height="250" />
           <ChunkDistributionChart v-else-if="hasCollections" :collections="collections" />
           <div v-else class="text-center text-grey py-8">
@@ -167,7 +167,7 @@ function navigateTo(path: string) {
 
     <!-- Chunk Size Distribution (administrators only) -->
     <div v-if="auth.isAdmin" class="mt-8">
-      <h2 class="text-h5 mb-4">Chunk Size Distribution</h2>
+      <h2 class="text-headline-small mb-4">Chunk Size Distribution</h2>
 
       <!-- Skeleton for distribution -->
       <v-card v-if="loading && !hasData" class="pa-4">
@@ -186,26 +186,26 @@ function navigateTo(path: string) {
         <v-row>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ chunkSizes.min }}</div>
-              <div class="text-caption">Min Size</div>
+              <div class="text-title-large">{{ chunkSizes.min }}</div>
+              <div class="text-body-small">Min Size</div>
             </div>
           </v-col>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ chunkSizes.max }}</div>
-              <div class="text-caption">Max Size</div>
+              <div class="text-title-large">{{ chunkSizes.max }}</div>
+              <div class="text-body-small">Max Size</div>
             </div>
           </v-col>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ chunkSizes.avg.toFixed(0) }}</div>
-              <div class="text-caption">Average Size</div>
+              <div class="text-title-large">{{ chunkSizes.avg.toFixed(0) }}</div>
+              <div class="text-body-small">Average Size</div>
             </div>
           </v-col>
           <v-col cols="6" sm="3">
             <div class="text-center">
-              <div class="text-h6">{{ chunkSizes.median }}</div>
-              <div class="text-caption">Median Size</div>
+              <div class="text-title-large">{{ chunkSizes.median }}</div>
+              <div class="text-body-small">Median Size</div>
             </div>
           </v-col>
         </v-row>

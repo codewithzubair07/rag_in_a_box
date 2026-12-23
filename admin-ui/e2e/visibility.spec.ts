@@ -8,7 +8,7 @@ test.describe('Visibility', () => {
     await expect(page.getByRole('heading', { name: 'System Visibility' })).toBeVisible()
 
     for (const label of ['Documents', 'Chunks', 'Collections', 'Avg Chunks/Doc']) {
-      await expect(page.locator('.text-caption').getByText(label, { exact: true })).toBeVisible()
+      await expect(page.locator('.text-body-small').getByText(label, { exact: true })).toBeVisible()
     }
 
     await expect(page.getByRole('heading', { name: 'Collections' })).toBeVisible()

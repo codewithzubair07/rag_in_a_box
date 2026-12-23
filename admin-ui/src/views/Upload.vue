@@ -249,7 +249,7 @@ function formatFileSize(bytes: number): string {
       <v-btn icon variant="text" @click="router.push('/documents')">
         <v-icon>mdi-arrow-left</v-icon>
       </v-btn>
-      <h1 class="text-h4 ml-2">Upload Document</h1>
+      <h1 class="text-headline-large ml-2">Upload Document</h1>
     </div>
 
     <v-card>
@@ -312,9 +312,9 @@ function formatFileSize(bytes: number): string {
               @click="triggerFileInput"
             >
               <v-icon size="48" color="grey">mdi-cloud-upload</v-icon>
-              <p class="text-h6 mt-4">Drag & drop files here</p>
-              <p class="text-body-2 text-grey">or click to browse</p>
-              <p class="text-caption text-grey mt-2">
+              <p class="text-title-large mt-4">Drag & drop files here</p>
+              <p class="text-body-medium text-grey">or click to browse</p>
+              <p class="text-body-small text-grey mt-2">
                 PDF, Word (.docx), HTML, Markdown, JSON, XML, CSV and plain text
               </p>
             </div>
@@ -370,7 +370,7 @@ function formatFileSize(bytes: number): string {
         <!-- Metadata -->
         <div class="mt-4">
           <div class="d-flex align-center mb-2">
-            <span class="text-subtitle-1">Metadata (optional)</span>
+            <span class="text-body-large">Metadata (optional)</span>
             <v-spacer></v-spacer>
             <v-btn size="small" variant="text" @click="addMetadata" :disabled="loading || success">
               <v-icon start>mdi-plus</v-icon>
@@ -378,7 +378,7 @@ function formatFileSize(bytes: number): string {
             </v-btn>
           </div>
 
-          <v-row v-for="(item, index) in metadata" :key="index" dense>
+          <v-row v-for="(item, index) in metadata" :key="index" density="compact">
             <v-col cols="5">
               <v-text-field
                 v-model="item.key"

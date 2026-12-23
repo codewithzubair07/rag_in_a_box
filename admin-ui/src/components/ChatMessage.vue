@@ -58,15 +58,15 @@ function viewDocument(documentId: string) {
           size="small"
           class="mr-2"
         ></v-icon>
-        <span class="text-caption text-grey">{{ formattedTime }}</span>
+        <span class="text-body-small text-grey">{{ formattedTime }}</span>
         <v-spacer></v-spacer>
-        <span v-if="tokenInfo && !isUser" class="text-caption text-grey">
+        <span v-if="tokenInfo && !isUser" class="text-body-small text-grey">
           {{ tokenInfo }}
         </span>
       </div>
 
       <!-- Message Content -->
-      <div class="message-content text-body-1">
+      <div class="message-content text-body-large">
         {{ message.content }}
       </div>
 
@@ -104,7 +104,7 @@ function viewDocument(documentId: string) {
 
       <!-- Rating (for assistant messages) -->
       <div v-if="!isUser" class="mt-2 d-flex align-center">
-        <span class="text-caption text-grey mr-2">Was this helpful?</span>
+        <span class="text-body-small text-grey mr-2">Was this helpful?</span>
         <v-btn-group density="compact" variant="text">
           <v-btn
             size="x-small"
@@ -123,7 +123,7 @@ function viewDocument(documentId: string) {
             <v-icon size="small">mdi-thumb-down</v-icon>
           </v-btn>
         </v-btn-group>
-        <span v-if="message.rating" class="text-caption text-grey ml-2">
+        <span v-if="message.rating" class="text-body-small text-grey ml-2">
           Thanks for your feedback!
         </span>
       </div>

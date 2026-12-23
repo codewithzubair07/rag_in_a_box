@@ -15,7 +15,7 @@ test.describe('Analytics', () => {
 
     const totalCard = page.locator('.v-card').filter({ hasText: 'Total Queries' }).first()
     await expect(totalCard).toBeVisible()
-    await expect(totalCard.locator('.text-h4')).not.toHaveText('0')
+    await expect(totalCard.locator('.text-headline-large')).not.toHaveText('0')
     await expect(page.getByText('Avg Latency')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Latency Percentiles' })).toBeVisible()
 

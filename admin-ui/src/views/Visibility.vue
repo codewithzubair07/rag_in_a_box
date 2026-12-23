@@ -51,7 +51,7 @@ function onPageChange(newPage: number) {
 
 <template>
   <div>
-    <h1 class="text-h4 mb-6">System Visibility</h1>
+    <h1 class="text-headline-large mb-6">System Visibility</h1>
 
     <ErrorAlert
       :error="error"
@@ -67,32 +67,32 @@ function onPageChange(newPage: number) {
     <v-row v-else-if="stats">
       <v-col cols="6" sm="3">
         <v-card class="pa-4 text-center">
-          <div class="text-h4">{{ stats.documentCount }}</div>
-          <div class="text-caption">Documents</div>
+          <div class="text-headline-large">{{ stats.documentCount }}</div>
+          <div class="text-body-small">Documents</div>
         </v-card>
       </v-col>
       <v-col cols="6" sm="3">
         <v-card class="pa-4 text-center">
-          <div class="text-h4">{{ stats.chunkCount }}</div>
-          <div class="text-caption">Chunks</div>
+          <div class="text-headline-large">{{ stats.chunkCount }}</div>
+          <div class="text-body-small">Chunks</div>
         </v-card>
       </v-col>
       <v-col cols="6" sm="3">
         <v-card class="pa-4 text-center">
-          <div class="text-h4">{{ stats.collectionCount }}</div>
-          <div class="text-caption">Collections</div>
+          <div class="text-headline-large">{{ stats.collectionCount }}</div>
+          <div class="text-body-small">Collections</div>
         </v-card>
       </v-col>
       <v-col cols="6" sm="3">
         <v-card class="pa-4 text-center">
-          <div class="text-h4">{{ stats.avgChunksPerDocument?.toFixed(1) ?? '0' }}</div>
-          <div class="text-caption">Avg Chunks/Doc</div>
+          <div class="text-headline-large">{{ stats.avgChunksPerDocument?.toFixed(1) ?? '0' }}</div>
+          <div class="text-body-small">Avg Chunks/Doc</div>
         </v-card>
       </v-col>
     </v-row>
 
     <!-- Collections -->
-    <h2 class="text-h5 mt-8 mb-4">Collections</h2>
+    <h2 class="text-headline-small mt-8 mb-4">Collections</h2>
     <ListSkeleton v-if="isInitialLoad" :items="3" show-avatar />
     <v-card v-else>
       <v-list v-if="collections?.length">
@@ -112,7 +112,7 @@ function onPageChange(newPage: number) {
     </v-card>
 
     <!-- Chunk Browser -->
-    <h2 class="text-h5 mt-8 mb-4">Chunk Browser</h2>
+    <h2 class="text-headline-small mt-8 mb-4">Chunk Browser</h2>
     <ListSkeleton v-if="isInitialLoad" :items="5" />
     <v-card v-else>
       <v-expansion-panels v-if="chunks?.length">
@@ -122,7 +122,7 @@ function onPageChange(newPage: number) {
             <span class="text-truncate">{{ chunk.content.substring(0, 80) }}...</span>
           </v-expansion-panel-title>
           <v-expansion-panel-text>
-            <div class="text-caption text-grey mb-2">
+            <div class="text-body-small text-grey mb-2">
               Document: {{ chunk.documentId.substring(0, 8) }}...
             </div>
             <pre style="white-space: pre-wrap; font-size: 0.875rem;">{{ chunk.content }}</pre>

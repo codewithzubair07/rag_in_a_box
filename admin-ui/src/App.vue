@@ -145,7 +145,7 @@ onUnmounted(() => {
 
       <v-toolbar-title>
         <span class="font-weight-bold">RAG in a Box</span>
-        <span class="text-caption ml-2">Admin</span>
+        <span class="text-body-small ml-2">Admin</span>
       </v-toolbar-title>
 
       <v-spacer></v-spacer>
@@ -218,7 +218,7 @@ onUnmounted(() => {
       <template v-slot:append>
         <div class="pa-4">
           <v-divider class="mb-4"></v-divider>
-          <div class="text-caption text-grey">
+          <div class="text-body-small text-grey">
             <div>Documents: {{ statsStore.stats?.documentCount ?? '...' }}</div>
             <div>Chunks: {{ statsStore.stats?.chunkCount ?? '...' }}</div>
           </div>

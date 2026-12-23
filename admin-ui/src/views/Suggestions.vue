@@ -151,7 +151,7 @@ onMounted(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Optimization Suggestions</h1>
+      <h1 class="text-headline-large">Optimization Suggestions</h1>
       <v-spacer></v-spacer>
       <v-btn-toggle
         :model-value="timeRange"
@@ -186,8 +186,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4" :color="criticalCount > 0 ? 'error' : 'grey'">mdi-alert-circle</v-icon>
             <div>
-              <div class="text-h4">{{ criticalCount }}</div>
-              <div class="text-subtitle-1">Critical Issues</div>
+              <div class="text-headline-large">{{ criticalCount }}</div>
+              <div class="text-body-large">Critical Issues</div>
             </div>
           </div>
         </v-card>
@@ -203,8 +203,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4" :color="warningCount > 0 ? 'warning' : 'grey'">mdi-alert</v-icon>
             <div>
-              <div class="text-h4">{{ warningCount }}</div>
-              <div class="text-subtitle-1">Warnings</div>
+              <div class="text-headline-large">{{ warningCount }}</div>
+              <div class="text-body-large">Warnings</div>
             </div>
           </div>
         </v-card>
@@ -220,8 +220,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4" :color="infoCount > 0 ? 'info' : 'grey'">mdi-information</v-icon>
             <div>
-              <div class="text-h4">{{ infoCount }}</div>
-              <div class="text-subtitle-1">Suggestions</div>
+              <div class="text-headline-large">{{ infoCount }}</div>
+              <div class="text-body-large">Suggestions</div>
             </div>
           </div>
         </v-card>
@@ -232,8 +232,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4" color="primary">mdi-chart-line</v-icon>
             <div>
-              <div class="text-h4">{{ analyzedQueries }}</div>
-              <div class="text-subtitle-1">Queries Analyzed</div>
+              <div class="text-headline-large">{{ analyzedQueries }}</div>
+              <div class="text-body-large">Queries Analyzed</div>
             </div>
           </div>
         </v-card>
@@ -324,8 +324,8 @@ onMounted(() => {
 
     <div v-if="suggestions.length === 0 && !loading" class="text-center py-12">
       <v-icon size="64" color="success" class="mb-4">mdi-check-circle-outline</v-icon>
-      <h3 class="text-h5 mb-2">No Issues Found</h3>
-      <p class="text-body-1 text-grey">
+      <h3 class="text-headline-small mb-2">No Issues Found</h3>
+      <p class="text-body-large text-grey">
         Your RAG system is performing well based on the analyzed queries. Keep monitoring!
       </p>
     </div>
@@ -380,7 +380,7 @@ onMounted(() => {
           <v-card-text>
             <v-row>
               <v-col cols="12" md="6">
-                <div class="text-subtitle-2 mb-2">Evidence</div>
+                <div class="text-title-small mb-2">Evidence</div>
                 <v-table density="compact">
                   <tbody>
                     <tr>
@@ -407,7 +407,7 @@ onMounted(() => {
                 </v-table>
               </v-col>
               <v-col cols="12" md="6">
-                <div class="text-subtitle-2 mb-2">Configuration Change</div>
+                <div class="text-title-small mb-2">Configuration Change</div>
                 <v-table density="compact">
                   <tbody>
                     <tr v-if="suggestion.currentValue">

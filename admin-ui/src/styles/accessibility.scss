@@ -35,6 +35,11 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
+// A focused Vuetify field has its own style. Vuetify's styles are in layers, so the rules above win over them
+.v-field :focus-visible {
+  outline: revert-layer;
+}
+
 // Remove outline for mouse users
 :focus:not(:focus-visible) {
   outline: none;

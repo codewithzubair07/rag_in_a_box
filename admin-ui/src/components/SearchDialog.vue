@@ -103,7 +103,7 @@ function navigateTo(path: string) {
           class="search-input"
         >
           <template v-slot:append-inner>
-            <kbd class="text-caption">ESC</kbd>
+            <kbd class="text-body-small">ESC</kbd>
           </template>
         </v-text-field>
 

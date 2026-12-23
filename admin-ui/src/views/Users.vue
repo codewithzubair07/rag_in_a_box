@@ -131,7 +131,7 @@ onMounted(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Users</h1>
+      <h1 class="text-headline-large">Users</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" @click="openCreateDialog">
         <v-icon start>mdi-plus</v-icon>

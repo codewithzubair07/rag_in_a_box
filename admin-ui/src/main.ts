@@ -1,3 +1,5 @@
+// First: this sets the order of Vuetify's CSS layers
+import 'vuetify/styles'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
@@ -6,13 +8,13 @@ import { createUnauthorizedHandler } from './router/guards'
 import { setUnauthorizedHandler } from './api/unauthorized'
 
 // Vuetify
-import 'vuetify/styles'
 import { createVuetify } from 'vuetify'
 import * as components from 'vuetify/components'
 import * as directives from 'vuetify/directives'
 import '@mdi/font/css/materialdesignicons.css'
 
 // Custom styles
+import '@/styles/reset.scss'
 import '@/styles/accessibility.scss'
 
 const vuetify = createVuetify({
