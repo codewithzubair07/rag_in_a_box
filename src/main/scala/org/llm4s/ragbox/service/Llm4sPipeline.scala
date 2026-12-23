@@ -87,17 +87,15 @@ object Llm4sPipeline {
   /**
    * The llm4s [[RAGConfig]] for ragbox's settings.
    *
-   * Storage is PostgreSQL for both halves of hybrid search in both modes (`withPgHybrid`): vectors
-   * in pgvector and BM25 keywords in PostgreSQL full-text search, so keyword search survives a
-   * restart. In permission mode the [[SearchIndex]] is attached as well: llm4s then searches
-   * through it (`queryWithPermissions`), with the same fusion, reranking and query transforms, and
-   * its keyword half is PostgreSQL full-text search over the index's own table.
+   * llm4s searches through the [[SearchIndex]] (`queryWithPermissions`): vectors in pgvector, and
+   * keywords by PostgreSQL full-text search over the same table. `withPgHybrid` keeps the pipeline's
+   * own stores, which hold no documents, in PostgreSQL too.
    *
    * The answer temperature is not here: every answer passes its completion options with the call.
    */
   def ragConfig(
     config: AppConfig,
-    searchIndex: Option[SearchIndex],
+    searchIndex: SearchIndex,
     llm: Option[LLMClient],
     tracing: Tracing
   ): Result[RAGConfig] = {
@@ -114,12 +112,12 @@ object Llm4sPipeline {
       .withTracing(tracing)
 
     val db = config.database
-    val stored = searchIndex.fold(base)(base.withSearchIndex).withPgHybrid(
+    val stored = base.withSearchIndex(searchIndex).withPgHybrid(
       connectionString = db.connectionString,
       user = db.effectiveUser,
       password = db.effectivePassword,
       vectorTableName = db.tableName,
-      keywordTableName = searchIndex.flatMap(_.pgConfig).map(_.keywordTableName).getOrElse(KeywordTableName)
+      keywordTableName = searchIndex.pgConfig.map(_.keywordTableName).getOrElse(KeywordTableName)
     )
 
     def needsLlm(feature: String): Result[LLMClient] =
@@ -142,7 +140,7 @@ object Llm4sPipeline {
 
   /**
    * The embedding client and model ragbox embeds with outside a pipeline: for the semantic
-   * chunker, which embeds sentences to find its boundaries, and for permission-mode ingests
+   * chunker, which embeds sentences to find its boundaries, and for ingests
    * ([[RagPipelines.embed]]). Built the way llm4s's `RAG` builds its own.
    */
   def embedder(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): Result[(EmbeddingClient, EmbeddingModelConfig)] = {

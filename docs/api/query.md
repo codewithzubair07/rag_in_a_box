@@ -34,12 +34,9 @@ collection-restricted token must pass a `collection` pattern inside its restrict
 
 ## Who the Query Runs As
 
-In permission mode (PostgreSQL search index available), results are filtered by the
-authenticated caller's collection permissions and each document's `readableBy`
-(see [Permissions](/guide/permissions)). `X-User-Id` / `X-Group-Ids` are only honoured from an
-administrator credential with `AUTH_TRUSTED_PROXY_HEADERS=true`. Without permission mode every
-caller sees every document, except that a collection-restricted token gets `403`, because its
-results could not be limited to its collections.
+Results are filtered by the authenticated caller's collection permissions and each document's
+`readableBy` (see [Permissions](/guide/permissions)). `X-User-Id` / `X-Group-Ids` are only honoured
+from an administrator credential with `AUTH_TRUSTED_PROXY_HEADERS=true`.
 
 ---
 
@@ -141,15 +138,14 @@ not find anything relevant to the question in the indexed documents."). The LLM 
 
 ### When the Embedding Provider Is Down {#keyword-only}
 
-Search combines vector and keyword matching, and needs the embedding provider for the vector half. In
-permission mode, when the question cannot be embedded, the `rrf` and `weighted` strategies answer from
-keyword matches alone. `keywordOnly` is then `true`: relevant chunks that do not contain the question's
+Search combines vector and keyword matching, and needs the embedding provider for the vector half.
+When the question cannot be embedded, the `rrf` and `weighted` strategies answer from keyword
+matches alone. `keywordOnly` is then `true`: relevant chunks that do not contain the question's
 words are missing, and an answer that nothing was found may be wrong. Show a notice, or ask again
 later. A `similarityThreshold` then drops every chunk.
 
 `keywordOnly` is `false` otherwise, also with the `keyword_only` strategy, which you chose and which
 does not use the provider. `vector_only` has no keyword matches to fall back to and answers `500`.
-Without permission mode, every search and query answers `500` while the question cannot be embedded.
 
 `/query`, `/search` and chat replies have the field; a stream has it in its `answer` event. It is not
 stored: chat history and the query log do not show it.
@@ -275,5 +271,5 @@ Searches are not recorded in the query log.
 |--------|---------|------|
 | 400 | `bad_request` | Empty or too long question/query, invalid body |
 | 400 | `configuration_error` | `/query` when no LLM could be built (check `LLM_MODEL` and the provider API key; the server log says why) |
-| 403 | `forbidden` | Token without the `query` scope, a pattern outside its collection restriction, or a collection-restricted token without permission mode |
+| 403 | `forbidden` | Token without the `query` scope, or a pattern outside its collection restriction |
 | 500 | `internal_error` | Retrieval or the LLM failed |

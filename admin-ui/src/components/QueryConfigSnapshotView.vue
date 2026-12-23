@@ -26,11 +26,7 @@ const rows = computed<Row[]>(() => {
   if (!s) return []
   const result: Row[] = [{ key: 'topK', label: 'Top K', value: String(s.topK) }]
   if (isSet(s.searchMode)) {
-    result.push({
-      key: 'searchMode',
-      label: 'Search',
-      value: s.searchMode === 'vector-only' ? 'vector-only (permission mode)' : s.searchMode
-    })
+    result.push({ key: 'searchMode', label: 'Search', value: s.searchMode })
   }
   if (isSet(s.fusionStrategy)) result.push({ key: 'fusionStrategy', label: 'Fusion', value: s.fusionStrategy })
   if (isSet(s.rrfK)) result.push({ key: 'rrfK', label: 'RRF k', value: String(s.rrfK) })
@@ -54,7 +50,7 @@ const rows = computed<Row[]>(() => {
   return result
 })
 
-/** A query logged in permission mode by an earlier version, where search was vector-only: no fusion or reranking. */
+/** A query logged by an earlier version, where search could be vector-only: no fusion or reranking. */
 const vectorOnly = computed(() => props.snapshot?.searchMode === 'vector-only')
 </script>
 
@@ -75,8 +71,7 @@ const vectorOnly = computed(() => props.snapshot?.searchMode === 'vector-only')
       </tbody>
     </v-table>
     <div v-if="vectorOnly" class="text-body-small text-medium-emphasis mt-1" data-test="snapshot-vector-only-note">
-      Fusion, RRF k and reranking did not apply: permission-mode search was vector-only when
-      this query was logged.
+      Fusion, RRF k and reranking did not apply: search was vector-only when this query was logged.
     </div>
     <div v-if="!rows.length" class="text-grey text-body-medium" data-test="snapshot-none">
       No configuration was recorded for this query.

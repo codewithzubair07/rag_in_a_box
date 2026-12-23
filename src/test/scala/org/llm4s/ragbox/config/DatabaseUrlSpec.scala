@@ -247,15 +247,16 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
     cfg.database.connectionString shouldBe "jdbc:postgresql://db:5432/ragdb"
   }
 
-  it should "default permissions.required to false" in {
-    load("").permissions.required shouldBe false
-  }
-
-  it should "read permissions.required" in {
-    load("permissions.required = true").permissions.required shouldBe true
-  }
-
-  it should "fail loudly on an invalid permissions.required value" in {
-    a[com.typesafe.config.ConfigException] should be thrownBy load("""permissions.required = "maybe" """)
+  it should "still load with the removed permissions setting, and notice only a server that asked to go without them" in {
+    def noticed(overrides: String, env: Map[String, String] = Map.empty): Boolean = {
+      load(overrides)
+      AppConfig.setsPermissionsRequiredFalse(ConfigFactory.parseString(overrides), env)
+    }
+    noticed("") shouldBe false
+    noticed("permissions.required = true") shouldBe false
+    noticed("""permissions.required = "maybe" """) shouldBe false
+    noticed("permissions.required = false") shouldBe true
+    noticed("", Map("PERMISSIONS_REQUIRED" -> "true")) shouldBe false
+    noticed("", Map("PERMISSIONS_REQUIRED" -> "False")) shouldBe true
   }
 }

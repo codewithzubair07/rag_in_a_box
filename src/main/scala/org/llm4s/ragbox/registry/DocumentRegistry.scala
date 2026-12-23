@@ -20,7 +20,7 @@ import java.time.Instant
  * @param indexedAt When the document was first indexed
  * @param updatedAt When the document was last updated
  * @param readableBy Principal ids (llm4s `PrincipalId.value`) the document's vectors were
- *                   restricted to when ingested in permission mode; empty means "inherit from
+ *                   restricted to when ingested; empty means "inherit from
  *                   the collection", and only 0 (no principal's id) nobody but administrators, while
  *                   an update is unfinished. Decides who may see and change the document (see
  *                   [[readableTo]]), and part of the upsert change check, so an

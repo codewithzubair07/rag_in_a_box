@@ -45,8 +45,8 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private def logged(db: DatabaseConfig)(io: IO[Any]): IO[List[String]] =
     LogCapture.of("org.llm4s.ragbox.db.VectorIndex").use(log => io *> log.messages).map(_.filter(_.contains(s"'${db.tableName}'")))
 
-  private def start(db: DatabaseConfig, permissions: Boolean, configure: AppConfig => AppConfig = identity): IO[Unit] =
-    liveService(db, permissions, configure = configure).use_
+  private def start(db: DatabaseConfig, configure: AppConfig => AppConfig = identity): IO[Unit] =
+    liveService(db, configure = configure).use_
 
   private def vector(first: String): String =
     s"array_agg(CASE WHEN g = 1 THEN $first ELSE (random() - 0.5) / 4 END ORDER BY g)::vector"
@@ -73,53 +73,51 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
        |  WITH (m = 16, ef_construction = 64)
        |  WHERE embedding_dim = $Dims""".stripMargin
 
-  Seq(true -> "permission mode", false -> "plain mode").foreach { case (permissions, mode) =>
-    s"Startup in $mode" should "create the index once, and searches use it" in withContainers { pg =>
-      val db = freshDatabase(pg, newTable())
-      val (first, second, searchPlan) = (for {
-        _ <- start(db, permissions)
-        first <- hnsw(db)
-        _ <- start(db, permissions)
-        second <- hnsw(db)
-        _ <- insertPlain(db, Chunks)
-        searchPlan <- plan(db, "TRUE")
-      } yield (first, second, searchPlan)).unsafeRunSync()
-      first.map(_.split(' ').toList.tail) shouldBe List(List(s"idx_${db.tableName}_hnsw_$Dims", "t"))
-      second shouldBe first
-      searchPlan should include(s"Index Scan using idx_${db.tableName}_hnsw_$Dims")
-    }
+  "Startup" should "create the index once, and searches use it" in withContainers { pg =>
+    val db = freshDatabase(pg, newTable())
+    val (first, second, searchPlan) = (for {
+      _ <- start(db)
+      first <- hnsw(db)
+      _ <- start(db)
+      second <- hnsw(db)
+      _ <- insertPlain(db, Chunks)
+      searchPlan <- plan(db, "TRUE")
+    } yield (first, second, searchPlan)).unsafeRunSync()
+    first.map(_.split(' ').toList.tail) shouldBe List(List(s"idx_${db.tableName}_hnsw_$Dims", "t"))
+    second shouldBe first
+    searchPlan should include(s"Index Scan using idx_${db.tableName}_hnsw_$Dims")
+  }
 
-    it should "leave a table with vectors alone, and hint at the documented command, which it recognises" in withContainers { pg =>
-      val db = freshDatabase(pg, newTable())
-      val (created, hint, untouched, documented, after) = (for {
-        _ <- start(db, permissions)
-        created <- definitions(db)
-        _ <- execute(db, s"DROP INDEX idx_${db.tableName}_hnsw_$Dims")
-        _ <- insertPlain(db, 3)
-        hint <- logged(db)(start(db, permissions))
-        untouched <- hnsw(db)
-        _ <- execute(db, documentedCommand(db))
-        documented <- definitions(db)
-        after <- logged(db)(start(db, permissions))
-      } yield (created, hint, untouched, documented, after)).unsafeRunSync()
-      hint should have size 1
-      hint.head should include("\"Vector Index\" in docs/production-deployment.md")
-      untouched shouldBe Nil
-      documented shouldBe created
-      after shouldBe Nil
-    }
+  it should "leave a table with vectors alone, and hint at the documented command, which it recognises" in withContainers { pg =>
+    val db = freshDatabase(pg, newTable())
+    val (created, hint, untouched, documented, after) = (for {
+      _ <- start(db)
+      created <- definitions(db)
+      _ <- execute(db, s"DROP INDEX idx_${db.tableName}_hnsw_$Dims")
+      _ <- insertPlain(db, 3)
+      hint <- logged(db)(start(db))
+      untouched <- hnsw(db)
+      _ <- execute(db, documentedCommand(db))
+      documented <- definitions(db)
+      after <- logged(db)(start(db))
+    } yield (created, hint, untouched, documented, after)).unsafeRunSync()
+    hint should have size 1
+    hint.head should include("\"Vector Index\" in docs/production-deployment.md")
+    untouched shouldBe Nil
+    documented shouldBe created
+    after shouldBe Nil
   }
 
   "The index" should "be created for the length the embedding model has, whatever is configured" in withContainers { pg =>
     val db = freshDatabase(pg, newTable())
-    start(db, permissions = true, c => c.copy(embedding = c.embedding.copy(dimensions = Some(32)))).unsafeRunSync()
+    start(db, c => c.copy(embedding = c.embedding.copy(dimensions = Some(32)))).unsafeRunSync()
     definitions(db).unsafeRunSync().mkString should include(s"vector($Dims)")
   }
 
   it should "be skipped over 2,000 dimensions, or when they are unknown" in withContainers { pg =>
     Seq(Some(3072) -> "at most 2000 dimensions", None -> "dimensions are unknown").foreach { case (dimensions, reason) =>
       val db = freshDatabase(pg, newTable())
-      val log = logged(db)(start(db, permissions = true, c =>
+      val log = logged(db)(start(db, c =>
         c.copy(embedding = c.embedding.copy(model = "unknown-model", dimensions = dimensions))
       )).unsafeRunSync()
       log should have size 1
@@ -140,9 +138,9 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   it should "replace an invalid one on an empty table" in withContainers { pg =>
     val db = freshDatabase(pg, newTable())
-    (start(db, permissions = true) *>
+    (start(db) *>
       execute(db, s"UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_${db.tableName}_hnsw_$Dims'::regclass") *>
-      start(db, permissions = true)).unsafeRunSync()
+      start(db)).unsafeRunSync()
     hnsw(db).unsafeRunSync().map(_.split(' ').last) shouldBe List("t")
   }
 
@@ -162,9 +160,9 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private final case class Readers(service: LiveService, fifth: UserAuthorization, twelve: UserAuthorization, three: UserAuthorization)
 
   private def readers(db: DatabaseConfig): Resource[IO, Readers] =
-    liveService(db, permissions = true).evalMap { live =>
+    liveService(db).evalMap { live =>
       def reader(name: String): IO[PrincipalId] =
-        IO.fromEither(live.service.principals.get.getOrCreate(ExternalPrincipal.User(name)).left.map(e => new RuntimeException(e.message)))
+        IO.fromEither(live.service.principals.getOrCreate(ExternalPrincipal.User(name)).left.map(e => new RuntimeException(e.message)))
       for {
         fifth <- reader("fifth@example.com")
         twelve <- reader("twelve@example.com")
@@ -197,7 +195,7 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       for {
         searchPlan <- plan(db, s"collection_id IN (1) AND (readable_by = '{}' OR readable_by && ARRAY[${r.fifth.asSeq.mkString(",")}])")
         llm4sOnly <- find(PgSearchIndex.fromDataSource(r.service.dataSource, db.tableName).toOption.get, r.fifth)
-        index = r.service.service.searchIndex.get
+        index = r.service.service.searchIndex
         found <- find(index, r.fifth)
         expected <- exactTop10(db, r.fifth)
         twelve <- find(index, r.twelve)
@@ -222,7 +220,7 @@ class VectorIndexSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   it should "get topK with pgvector's own limits" in withContainers { pg =>
     val db = freshDatabase(pg, newTable())
     val counts = readers(db).use { r =>
-      List(r.fifth, r.twelve, r.three).traverse(find(r.service.service.searchIndex.get, _).map(_.size))
+      List(r.fifth, r.twelve, r.three).traverse(find(r.service.service.searchIndex, _).map(_.size))
     }.unsafeRunSync()
     counts shouldBe List(10, 10, 3)
   }

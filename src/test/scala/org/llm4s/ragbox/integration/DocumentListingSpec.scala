@@ -118,10 +118,10 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     Set("eng"), Set("eng/api"), Set("a%"), Set("a_"), Set("a\\"), Set("a"), Set("default", "hr"), Set.empty[String]
   )
 
-  "GET /api/v1/documents in permission mode" should "list what filtering in memory did, for every caller" in withContainers { pg =>
-    permissionService(freshDatabase(pg)).use { service =>
-      val collections = service.collections.get
-      val principals = service.principals.get
+  "GET /api/v1/documents" should "list what filtering in memory did, for every caller" in withContainers { pg =>
+    ragService(freshDatabase(pg)).use { service =>
+      val collections = service.collections
+      val principals = service.principals
       val alice = TestAuth.user("alice", Set("staff"))
       val bob = TestAuth.user("bob")
       for {
@@ -160,20 +160,9 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     }.unsafeRunSync()
   }
 
-  "GET /api/v1/documents without permission mode" should "list everything to users, and to tokens their collections" in withContainers { pg =>
-    plainService(freshDatabase(pg)).use { service =>
-      val entries = generate(200, Seq(1, 2))
-      for {
-        _ <- entries.toList.traverse_(service.getDocumentRegistry.put)
-        _ <- compare(service, entries, TestAuth.user("bob"), _ => true)
-        _ <- compare(service, entries, TestAuth.token(Set("documents:read"), Some(Set("eng"))), tokenAdmits(Set("eng")))
-      } yield ()
-    }.unsafeRunSync()
-  }
-
   "POST /api/v1/sync" should "find what checking every document in memory did, without loading the others" in withContainers { pg =>
     val db = freshDatabase(pg)
-    plainService(db).use { service =>
+    ragService(db).use { service =>
       val entries = generate(300, Seq(1)).zipWithIndex.map { case (e, i) =>
         e.copy(sourceId = Seq(None, Some("api"), Some("a%"), Some("wiki"))(i % 4))
       }
@@ -208,7 +197,7 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   }
 
   "Paging through GET /api/v1/documents" should "show every document once, and nothing past the end" in withContainers { pg =>
-    plainService(freshDatabase(pg)).use { service =>
+    ragService(freshDatabase(pg)).use { service =>
       val entries = generate(100, Seq(1))
       for {
         _ <- entries.toList.traverse_(service.getDocumentRegistry.put)

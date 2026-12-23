@@ -5,7 +5,7 @@ import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RerankingStrategy
 import org.llm4s.ragbox.config.{AppConfig, ApiKeysConfig, EmbeddingConfig}
-import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, TestFixtures}
+import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, StubSearchIndex, TestFixtures}
 import org.llm4s.security.Secret
 import org.llm4s.trace.NoOpTracing
 import org.scalatest.flatspec.AnyFlatSpec
@@ -49,9 +49,9 @@ class Llm4sPipelineSpec extends AnyFlatSpec with Matchers {
     llm.lastBaseUrl shouldBe Some("http://gateway:8080")
   }
 
-  "ragConfig" should "pass embedding dimensions and keep keyword search in PostgreSQL in both modes" in {
+  "ragConfig" should "pass embedding dimensions and keep keyword search in PostgreSQL" in {
     val config = base.copy(embedding = EmbeddingConfig("voyage", "voyage-3", Some(512)))
-    val rag = Llm4sPipeline.ragConfig(config, searchIndex = None, llm = None, tracing = new NoOpTracing).fold(e => fail(e.message), identity)
+    val rag = Llm4sPipeline.ragConfig(config, new StubSearchIndex, llm = None, tracing = new NoOpTracing).fold(e => fail(e.message), identity)
 
     rag.embeddingProvider.asString shouldBe "voyage"
     rag.embeddingModel shouldBe Some("voyage-3")
@@ -70,7 +70,7 @@ class Llm4sPipelineSpec extends AnyFlatSpec with Matchers {
       reranking = base.rag.reranking.copy(strategy = "llm", candidates = 12),
       queryTransform = base.rag.queryTransform.copy(strategy = "llm-rewrite")
     ))
-    val rag = Llm4sPipeline.ragConfig(config, None, Some(client), new NoOpTracing).fold(e => fail(e.message), identity)
+    val rag = Llm4sPipeline.ragConfig(config, new StubSearchIndex, Some(client), new NoOpTracing).fold(e => fail(e.message), identity)
     rag.rerankingStrategy shouldBe RerankingStrategy.LLM
     rag.rerankTopK shouldBe 12
     rag.queryTransformers.map(_.name) shouldBe Seq("llm-query-rewriter")
@@ -79,14 +79,14 @@ class Llm4sPipelineSpec extends AnyFlatSpec with Matchers {
       rag = base.rag.copy(reranking = base.rag.reranking.copy(strategy = "cohere")),
       apiKeys = base.apiKeys.withKey("cohere", Secret("co-key"))
     )
-    Llm4sPipeline.ragConfig(cohere, None, None, new NoOpTracing).map(_.rerankingStrategy) shouldBe
+    Llm4sPipeline.ragConfig(cohere, new StubSearchIndex, None, new NoOpTracing).map(_.rerankingStrategy) shouldBe
       Right(RerankingStrategy.Cohere("rerank-english-v3.0"))
     Llm4sPipeline.rerankerConfig(cohere).map(_.map(_.model)) shouldBe Right(Some("rerank-english-v3.0"))
   }
 
   it should "refuse LLM-based features when no LLM is available" in {
     val config = base.copy(rag = base.rag.copy(queryTransform = base.rag.queryTransform.copy(strategy = "llm-rewrite")))
-    Llm4sPipeline.ragConfig(config, None, None, new NoOpTracing).left.map(_.message).left.getOrElse("") should
+    Llm4sPipeline.ragConfig(config, new StubSearchIndex, None, new NoOpTracing).left.map(_.message).left.getOrElse("") should
       include("needs the answer LLM")
   }
 

@@ -27,7 +27,7 @@ Upload a new document for indexing.
 POST /api/v1/documents
 ```
 
-**Auth:** Authenticated; access tokens need `documents:write`. Non-admin callers must be allowed to use the target collection (tokens: their collection restriction; users in permission mode: collections they can query).
+**Auth:** Authenticated; access tokens need `documents:write`. Non-admin callers must be allowed to use the target collection (tokens: their collection restriction; users: collections they can query).
 
 ### Request Body
 
@@ -74,9 +74,9 @@ metadata has more than 50 keys.
 The document goes to `collection` or, when that is missing, to the collection its metadata names
 under the key `collection`; with neither, to the default collection. If the two differ, the
 `collection` field wins. The caller must be allowed to use that collection (`403` otherwise), and
-the stored metadata names it. In permission mode, when only the metadata names a collection and that
-one does not exist or cannot hold documents, the document goes to the default collection. When the
-`collection` field names such a collection, the answer is `400`.
+the stored metadata names it. When only the metadata names a collection and that one does not exist
+or cannot hold documents, the document goes to the default collection. When the `collection` field
+names such a collection, the answer is `400`.
 
 ---
 
@@ -100,7 +100,7 @@ Upload a file as `multipart/form-data`. Its text is extracted with llm4s's
 | `file` | Yes | The file; its name is the document's `filename` |
 | `collection` | No | Collection to ingest into; see [Which collection](#target-collection) |
 | `metadata` | No | A JSON object of string values |
-| `readableBy` | No | Comma-separated principals (permission mode), e.g. `user:alice@example.com,group:hr` |
+| `readableBy` | No | Comma-separated principals, e.g. `user:alice@example.com,group:hr` |
 
 The document's metadata also records the detected `format` and, when the file has them,
 its `title` and `creator`.
@@ -177,8 +177,8 @@ curl -X PUT http://localhost:8080/api/v1/documents/my-doc-001 \
 **Action Values:**
 - `created` - New document indexed
 - `updated` - Existing document re-indexed
-- `unchanged` - Content hash (`contentHash` if given, otherwise a hash of `content`), collection and, in
-  permission mode, `readableBy` are the same, so nothing was indexed. Other metadata in the request was
+- `unchanged` - Content hash (`contentHash` if given, otherwise a hash of `content`), collection and
+  `readableBy` are the same, so nothing was indexed. Other metadata in the request was
   not stored: it is only replaced when the document is indexed again
 
 ---
@@ -374,9 +374,9 @@ curl -X DELETE "http://localhost:8080/api/v1/documents?all=true"
 
 ## List Collections {#collections}
 
-The names of the collections that have documents (only those the caller may see). Documents
-without a collection are listed under `default`. In permission mode, the collections with their
-access lists are `GET /api/v1/collections/accessible` (see the permissions guide).
+The names of the collections that have documents (only those the caller may see). Documents without
+a collection are listed under `default`. The collections with their access lists are
+`GET /api/v1/collections/accessible` (see the permissions guide).
 
 ```
 GET /api/v1/collections
@@ -396,7 +396,7 @@ GET /api/v1/collections
 }
 ```
 
-In permission mode the [Collections API](/api/permissions#collections) has richer collection
+The [Collections API](/api/permissions#collections) has richer collection
 endpoints (`/collections/accessible`, `/collections/{path}`, ...).
 
 ---
@@ -420,16 +420,13 @@ GET /api/v1/stats
 }
 ```
 
-Administrators, access tokens without a collection restriction and, without permission mode, every
-user get the whole installation. For anyone else the list and all three totals cover only the
-collections they may use and, for users, only the documents they can read; a collection in which
-they can read none is listed with zeros.
+Administrators and access tokens without a collection restriction get the whole installation. For
+anyone else the list and all three totals cover only the collections they may use and, for users,
+only the documents they can read; a collection in which they can read none is listed with zeros.
 
 ---
 
 ## Permissions
-
-When using permission-aware ingestion:
 
 ### readableBy Format
 
@@ -444,9 +441,8 @@ Specify principals who can read the document:
 }
 ```
 
-`readableBy` only applies in permission mode (PostgreSQL search index available). If it is
-empty or omitted, the document is readable by whoever may query its collection. Otherwise a user
-must be named in it, or be in a group that is, and also may query the collection.
+If `readableBy` is empty or omitted, the document is readable by whoever may query its collection.
+Otherwise a user must be named in it, or be in a group that is, and also may query the collection.
 
 A user who cannot read a document gets `404` for it and does not see it in lists; changing or
 deleting it, or upserting its id, answers `403`. Administrators read every document, and access

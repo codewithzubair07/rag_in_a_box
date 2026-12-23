@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.integration
 
-import cats.effect.{IO, Resource}
+import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import com.sun.net.httpserver.HttpServer
@@ -18,8 +18,6 @@ import scala.util.Using
 
 /** `secret-query-params` (issue #149) against a real database: what is stored, and how old documents are replaced. */
 class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
-
-  private type ServiceFor = (DatabaseConfig, FakeEmbeddings) => Resource[IO, RAGService]
 
   private val oldSecret = "qz88zq"
   private val newSecret = "jx77xj"
@@ -70,27 +68,24 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
       }
     })).unsafeRunSync()
 
-  /** In permission mode, the collection of the sources, which only `member` may query. */
+  /** The collection of the sources, which only `member` may query. */
   private def createCollection(service: RAGService): Unit =
-    service.collections.foreach(
-      _.create(CollectionConfig(CollectionPath.unsafe("guides"), queryableBy = Set(member))).fold(e => fail(e.message), _ => ())
-    )
+    service.collections.create(CollectionConfig(CollectionPath.unsafe("guides"), queryableBy = Set(member))).fold(e => fail(e.message), _ => ())
 
-  private def found(service: RAGService, query: String, auth: UserAuthorization): Set[String] = {
-    val response = if (service.collections.isEmpty) service.search(query, Some(10)) else service.searchWithPermissions(query, auth, "*", Some(10))
-    response.unsafeRunSync().results.flatMap(_.documentId).toSet
-  }
+  private def found(service: RAGService, query: String, auth: UserAuthorization): Set[String] =
+    service.searchWithPermissions(query, auth, "*", Some(10)).unsafeRunSync().results.flatMap(_.documentId).toSet
 
   private val memberAuth = UserAuthorization(Set(member))
 
   /** Only `member` may find the documents, and the registry agrees. */
   private def assertAccess(service: RAGService, ids: Set[String]): Unit = {
     found(service, "glaciers icebergs", memberAuth) shouldBe ids
-    if (service.collections.nonEmpty) found(service, "glaciers icebergs", UserAuthorization.Anonymous) shouldBe empty
+    found(service, "glaciers icebergs", UserAuthorization.Anonymous) shouldBe empty
     service.getDocumentEntries(ids.toSeq).unsafeRunSync().map(_.collection).toSet shouldBe Set(Some("guides"))
   }
 
-  private def replaceUrlDocuments(db: DatabaseConfig, serviceFor: ServiceFor): Unit =
+  "A url source with secret-query-params" should "replace its old documents" in withContainers { pg =>
+    val db = freshDatabase(pg)
     Using.resource(new Site(path => s"<p>About glaciers and icebergs $path</p>")) { site =>
       val embeddings = FakeEmbeddings()
       def urls(secret: String) = Seq(s"${site.url}/a?lang=en&token=$secret&v=%7e1", s"${site.url}/b?token=$secret")
@@ -99,7 +94,7 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
       val after = before.copy(secretQueryParams = Seq("TOKEN"))
       val newIds = Set(s"${site.url}/a?lang=en&v=%7e1", s"${site.url}/b")
 
-      serviceFor(db, embeddings).use(service => IO {
+      ragService(db, embeddings).use(service => IO {
         createCollection(service)
         // Without the setting nothing changes: ids as written, nothing embedded or removed by the next run
         run(service, before) shouldBe (2, 0, 0, 0, 0)
@@ -115,7 +110,7 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
         run(service, before.copy(urls = urls(newSecret))) shouldBe (2, 0, 0, 0, 0)
       }).unsafeRunSync()
 
-      serviceFor(db, embeddings).use(service => IO {
+      ragService(db, embeddings).use(service => IO {
         // Documents of others stay, whatever their id
         val others = Seq("api" -> s"${site.url}/a?lang=en&token=other&v=%7e1", "other" -> s"${site.url}/b?token=other")
         others.foreach { case (source, id) => service.upsertSourceDocument(source, id, "volcanoes", Map("collection" -> "guides")).unsafeRunSync() }
@@ -146,7 +141,7 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
       }).unsafeRunSync()
 
       // After a restart, and with another secret, these are the same documents
-      serviceFor(db, embeddings).use(service => IO {
+      ragService(db, embeddings).use(service => IO {
         val embedded = embeddings.embeddedCount
         run(service, after.copy(urls = urls(newSecret))) shouldBe (0, 0, 2, 0, 0)
         site.accepted = "again99"
@@ -160,20 +155,13 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
         owned(service, "pages") shouldBe newIds
       }).unsafeRunSync()
     }
-
-  "A url source with secret-query-params" should "replace its old documents (plain mode)" in withContainers { pg =>
-    replaceUrlDocuments(freshDatabase(pg), (db, embeddings) => plainService(db, embeddings))
-  }
-
-  it should "replace its old documents (permission mode)" in withContainers { pg =>
-    replaceUrlDocuments(freshDatabase(pg), (db, embeddings) => permissionService(db, embeddings))
   }
 
   it should "replace them once when two replicas run it together" in withContainers { pg =>
     val db = freshDatabase(pg)
     Using.resource(new Site(path => s"<p>About glaciers $path</p>")) { site =>
       val before = UrlSourceConfig("pages", (1 to 5).map(n => s"${site.url}/$n?token=$oldSecret"))
-      (plainService(db), plainService(db)).tupled.use { case (one, two) =>
+      (ragService(db), ragService(db)).tupled.use { case (one, two) =>
         IO(run(one, before)) *>
           Seq(one, two).parTraverse(ingestion(_, IngestionLock.forDatabase(db), before.copy(secretQueryParams = Seq("token"))).runAll().attempt).map { runs =>
             runs.collect { case Left(e) => e }.foreach(_ shouldBe a[IngestionAlreadyRunning])
@@ -184,7 +172,8 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
     }
   }
 
-  private def refreshWebMetadata(db: DatabaseConfig, serviceFor: ServiceFor): Unit =
+  "A web source with secret-query-params" should "clean the metadata of unchanged pages once" in withContainers { pg =>
+    val db = freshDatabase(pg)
     Using.resource(new Site(path =>
       s"""<html><head><title>Try /x?token=$oldSecret</title></head><body>About glaciers and icebergs $path""" +
         s"""<a href="/linked?token=$oldSecret">more</a></body></html>"""
@@ -196,7 +185,7 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
       val after = before.copy(secretQueryParams = Seq("token"))
       val ids = Set(s"${site.url}/start", s"${site.url}/linked")
 
-      serviceFor(db, embeddings).use(service => IO {
+      ragService(db, embeddings).use(service => IO {
         createCollection(service)
         run(service, before) shouldBe (2, 0, 0, 0, 0)
         run(service, before) shouldBe (0, 0, 2, 0, 0)
@@ -210,18 +199,11 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
         service.getDocumentEntries(Seq(s"${site.url}/start")).unsafeRunSync().head.metadata("url") shouldBe s"${site.url}/start?lang=en"
       }).unsafeRunSync()
 
-      serviceFor(db, embeddings).use(service => IO {
+      ragService(db, embeddings).use(service => IO {
         val embedded = embeddings.embeddedCount
         run(service, after) shouldBe (0, 0, 2, 0, 0)
         embeddings.embeddedCount shouldBe embedded
       }).unsafeRunSync()
     }
-
-  "A web source with secret-query-params" should "clean the metadata of unchanged pages once (plain mode)" in withContainers { pg =>
-    refreshWebMetadata(freshDatabase(pg), (db, embeddings) => plainService(db, embeddings))
-  }
-
-  it should "clean the metadata of unchanged pages once (permission mode)" in withContainers { pg =>
-    refreshWebMetadata(freshDatabase(pg), (db, embeddings) => permissionService(db, embeddings))
   }
 }

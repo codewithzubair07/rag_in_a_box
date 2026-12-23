@@ -57,12 +57,12 @@ class KeywordOnlyFlagSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       )
   }
 
-  private def withFixture[A](permissions: Boolean = true)(test: Fixture => IO[A]): A = withContainers { pg =>
+  private def withFixture[A](test: Fixture => IO[A]): A = withContainers { pg =>
     val db = freshDatabase(pg)
     val (embeddings, llm) = (FakeEmbeddings(), FakeLLM())
     (for {
       ds <- pool(db)
-      rag <- if (permissions) permissionService(db, embeddings, Some(llm)) else plainService(db, embeddings, Some(llm))
+      rag <- ragService(db, embeddings, Some(llm))
       config = testConfig(db, Some(llm))
       app <- RagboxApp.resource(config.copy(security = config.security.copy(apiKey = None)), ds, rag)
     } yield app).use { app =>
@@ -79,7 +79,7 @@ class KeywordOnlyFlagSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private def keywordOnly(body: Json): Option[Boolean] = body.hcursor.get[Boolean]("keywordOnly").toOption
   private def contexts(body: Json): Int = body.hcursor.downField("contexts").values.fold(0)(_.size)
 
-  "keywordOnly" should "be true on every endpoint while the embedding provider is down, and false otherwise" in withFixture() { f =>
+  "keywordOnly" should "be true on every endpoint while the embedding provider is down, and false otherwise" in withFixture { f =>
     for {
       up <- f.everyEndpoint
       _ <- IO(f.embeddings.failing = true)
@@ -97,7 +97,7 @@ class KeywordOnlyFlagSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     }
   }
 
-  it should "be false when keyword_only was asked for; vector_only fails instead of falling back" in withFixture() { f =>
+  it should "be false when keyword_only was asked for; vector_only fails instead of falling back" in withFixture { f =>
     for {
       _ <- IO(f.embeddings.failing = true)
       keyword <- f.query(Question, "fusionStrategy" -> "keyword_only".asJson)
@@ -110,7 +110,7 @@ class KeywordOnlyFlagSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     }
   }
 
-  it should "be set for a query an experiment routes" in withFixture() { f =>
+  it should "be set for a query an experiment routes" in withFixture { f =>
     for {
       created <- f.json("/api/v1/experiments", Json.obj(
         "name" -> "weighted".asJson, "trafficSplit" -> 1.0.asJson, "variantConfig" -> Json.obj("fusionStrategy" -> "weighted".asJson)))
@@ -125,7 +125,7 @@ class KeywordOnlyFlagSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     }
   }
 
-  it should "not mix two queries running at once" in withFixture() { f =>
+  it should "not mix two queries running at once" in withFixture { f =>
     f.embeddings.failingOn = _ == Question
     // Each query reaches the model only once the other has searched too
     val bothSearched = new CyclicBarrier(2)
@@ -134,18 +134,6 @@ class KeywordOnlyFlagSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       (f.query("panels solar"), f.query(Question)).parTupled.map { case (up, down) =>
         withClue(s"round $round: ")((keywordOnly(up._2), keywordOnly(down._2)) shouldBe (Some(false), Some(true)))
       }
-    }
-  }
-
-  "Without permission mode, a query" should "fail while the embedding provider is down, with any strategy" in withFixture(permissions = false) { f =>
-    for {
-      up <- f.everyEndpoint
-      _ <- IO(f.embeddings.failing = true)
-      down <- List("rrf", "weighted", "vector_only", "keyword_only").traverse(s => f.query(Question, "fusionStrategy" -> s.asJson))
-      search <- f.json("/api/v1/search", Json.obj("query" -> Question.asJson))
-    } yield {
-      up.foreach { case (endpoint, body) => withClue(s"$endpoint: ")(keywordOnly(body) shouldBe Some(false)) }
-      (search :: down).map(_._1).distinct shouldBe List(Status.InternalServerError)
     }
   }
 }

@@ -12,20 +12,18 @@ Configure fine-grained access control for collections and documents.
 
 ## Overview
 
-RAG in a Box supports permission-based access control through:
+RAG in a Box controls access through:
 
 - **Principals**: Users and groups that can be granted access
 - **Collections**: Hierarchical organization of documents
 - **Permissions**: Control which principals can query which collections (`queryableBy`) and,
   within a collection, which can read a document (`readableBy`)
 
-When permissions are enabled, search results are automatically filtered to only include documents the user has access to.
+Search results are automatically filtered to only include documents the user has access to.
 
-Permission mode needs the PostgreSQL search index with its permission schema (llm4s
-`PgSearchIndex`). It is initialised at startup; if that fails the server logs a warning and runs
-without permissions (queries ignore them, the `/principals` and collection-permission
-endpoints are not mounted, and access tokens restricted to collections get `403` from search,
-query and chat). Set `PERMISSIONS_REQUIRED=true` to make startup fail instead.
+Permissions always apply, and need no set-up: a document goes to the `default` collection, which
+everybody may query, unless you say otherwise. In open mode every caller is an administrator and
+finds everything.
 
 {: .note }
 Managing principals, creating and deleting collections and changing their permissions are
@@ -332,11 +330,11 @@ too when the field is missing; see [Which collection](/api/documents#target-coll
 
 ### The default collection
 
-A document uploaded without a `collection`, as a field or in its `metadata` - and every document from a configured ingestion
-source, unless its `metadata` sets `collection` - goes into the `default` collection. It is
-public (queryable by everyone) and is created at startup if it does not exist. At the same
-startup, vectors stored without a collection (for example by a server that previously ran
-without permissions) are moved into it, so they become searchable. Documents indexed by a version
+A document uploaded without a `collection`, as a field or in its `metadata` - and every document
+from a configured ingestion source, unless its `metadata` sets `collection` - goes into the
+`default` collection. It is public (queryable by everyone) and is created at startup if it does not
+exist. Documents that an earlier version indexed without a collection
+[move to one](../production-deployment.md#always-permissions) at that startup. Documents indexed by a version
 that did not yet record `readableBy` for the document endpoints get it from their vectors then too.
 
 ### Limiting who can read a document

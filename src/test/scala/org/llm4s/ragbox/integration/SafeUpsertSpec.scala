@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.integration
 
-import cats.effect.{IO, Resource}
+import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
@@ -22,9 +22,9 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private val newText = "Offshore wind turbines harvest strong coastal breezes."
   private val longText = (1 to 400).map(i => s"Sentence number $i describes hydroelectric dam $i in detail.").mkString(" ")
 
-  private final case class Fixture(service: RAGService, embeddings: FakeEmbeddings, db: DatabaseConfig, permissions: Boolean) {
+  private final case class Fixture(service: RAGService, embeddings: FakeEmbeddings, db: DatabaseConfig) {
 
-    def upsert(text: String): String = service.upsertDocument("doc", text, Map("filename" -> "doc.txt"), None).unsafeRunSync().action
+    def upsert(text: String): String = service.upsertWithPermissions(RAGService.DefaultCollection, "doc", text, Map("filename" -> "doc.txt")).unsafeRunSync().action
 
     def failingToEmbed[A](f: => A): A = {
       embeddings.failing = true
@@ -32,10 +32,9 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       finally embeddings.failing = false
     }
 
-    /** What a search returns, over every collection in permission mode. */
+    /** What a search returns, over every collection by default. */
     def found(query: String, pattern: String = "*"): Seq[String] =
-      (if (permissions) service.searchWithPermissions(query, UserAuthorization.Anonymous, pattern, Some(50))
-       else service.search(query, Some(50))).unsafeRunSync().results.map(_.content).distinct
+      service.searchWithPermissions(query, UserAuthorization.Anonymous, pattern, Some(50)).unsafeRunSync().results.map(_.content).distinct
 
     def entry: Option[DocumentEntry] = service.getDocumentEntries(Seq("doc")).unsafeRunSync().headOption
 
@@ -63,108 +62,103 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   }
 
   private def createCollection(service: RAGService, path: String): Unit =
-    service.collections.get.create(CollectionConfig(CollectionPath.unsafe(path))).fold(e => fail(e.message), _ => ())
+    service.collections.create(CollectionConfig(CollectionPath.unsafe(path))).fold(e => fail(e.message), _ => ())
 
-  for ((mode, permissions) <- Seq("plain mode" -> false, "permission mode" -> true)) {
 
-    def withFixture(db: DatabaseConfig)(test: Fixture => Any): Unit = {
-      val embeddings = FakeEmbeddings()
-      val service: Resource[IO, RAGService] =
-        if (permissions) permissionService(db, embeddings) else plainService(db, embeddings)
-      service.use(s => IO(test(Fixture(s, embeddings, db, permissions)))).void.unsafeRunSync()
+  private def withFixture(db: DatabaseConfig)(test: Fixture => Any): Unit = {
+    val embeddings = FakeEmbeddings()
+    ragService(db, embeddings).use(s => IO(test(Fixture(s, embeddings, db)))).void.unsafeRunSync()
+  }
+
+  "An upsert" should "keep the old version when embedding the new one fails" in withContainers { pg =>
+    withFixture(freshDatabase(pg)) { f =>
+      f.upsert(oldText) shouldBe "created"
+      val before = f.entry
+
+      a[RuntimeException] should be thrownBy f.failingToEmbed(f.upsert(newText))
+
+      f.holdsOnly(oldText)
+      f.entry shouldBe before
+      f.upsert(oldText) shouldBe "unchanged"
     }
+  }
 
-    s"An upsert in $mode" should "keep the old version when embedding the new one fails" in withContainers { pg =>
-      withFixture(freshDatabase(pg)) { f =>
-        f.upsert(oldText) shouldBe "created"
-        val before = f.entry
+  it should "index the new version when it is retried after a failed embedding" in withContainers { pg =>
+    withFixture(freshDatabase(pg)) { f =>
+      f.upsert(oldText)
+      a[RuntimeException] should be thrownBy f.failingToEmbed(f.upsert(newText))
 
-        a[RuntimeException] should be thrownBy f.failingToEmbed(f.upsert(newText))
-
-        f.holdsOnly(oldText)
-        f.entry shouldBe before
-        f.upsert(oldText) shouldBe "unchanged"
-      }
+      f.upsert(newText) shouldBe "updated"
+      f.holdsOnly(newText)
     }
+  }
 
-    it should "index the new version when it is retried after a failed embedding" in withContainers { pg =>
+  it should "repair a document whose update stopped after its vectors were written" in withContainers { pg =>
+    for (retry <- Seq(oldText, newText)) withFixture(freshDatabase(pg)) { f =>
+      f.upsert(oldText)
+
+      // The vectors are written, then the chunk store fails, and with it the registry write
+      f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+      an[Exception] should be thrownBy f.upsert(newText)
+      f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+      f.vectorRows shouldBe Seq(newText)
+
+      f.upsert(retry) shouldBe "updated"
+      f.holdsOnly(retry)
+    }
+  }
+
+  it should "keep the old version, and accept it again, when writing the vectors fails" in withContainers { pg =>
+    withFixture(freshDatabase(pg)) { f =>
+      f.upsert(oldText)
+
+      f.execute(s"ALTER TABLE ${f.db.tableName} ADD CONSTRAINT no_wind CHECK (content NOT LIKE '%wind%')")
+      a[RuntimeException] should be thrownBy f.upsert(newText)
+      f.execute(s"ALTER TABLE ${f.db.tableName} DROP CONSTRAINT no_wind")
+
+      f.found(oldText) shouldBe Seq(oldText)
+      f.chunks shouldBe Seq(oldText)
+      f.upsert(oldText) shouldBe "updated"
+      f.holdsOnly(oldText)
+    }
+  }
+
+  for ((name, delete) <- Seq[(String, RAGService => IO[Unit])]("a delete" -> (_.deleteDocument("doc")), "deleting every document" -> (_.clearAll)))
+    it should s"index the same text again after $name stopped part way" in withContainers { pg =>
       withFixture(freshDatabase(pg)) { f =>
         f.upsert(oldText)
-        a[RuntimeException] should be thrownBy f.failingToEmbed(f.upsert(newText))
 
-        f.upsert(newText) shouldBe "updated"
-        f.holdsOnly(newText)
-      }
-    }
-
-    it should "repair a document whose update stopped after its vectors were written" in withContainers { pg =>
-      for (retry <- Seq(oldText, newText)) withFixture(freshDatabase(pg)) { f =>
-        f.upsert(oldText)
-
-        // The vectors are written, then the chunk store fails, and with it the registry write
+        // The vectors are deleted, then the chunk store fails
         f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
-        an[Exception] should be thrownBy f.upsert(newText)
+        an[Exception] should be thrownBy delete(f.service).unsafeRunSync()
         f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
-        f.vectorRows shouldBe Seq(newText)
+        f.vectorRows shouldBe empty
 
-        f.upsert(retry) shouldBe "updated"
-        f.holdsOnly(retry)
-      }
-    }
-
-    it should "keep the old version, and accept it again, when writing the vectors fails" in withContainers { pg =>
-      withFixture(freshDatabase(pg)) { f =>
-        f.upsert(oldText)
-
-        f.execute(s"ALTER TABLE ${f.db.tableName} ADD CONSTRAINT no_wind CHECK (content NOT LIKE '%wind%')")
-        a[RuntimeException] should be thrownBy f.upsert(newText)
-        f.execute(s"ALTER TABLE ${f.db.tableName} DROP CONSTRAINT no_wind")
-
-        f.found(oldText) shouldBe Seq(oldText)
-        f.chunks shouldBe Seq(oldText)
         f.upsert(oldText) shouldBe "updated"
         f.holdsOnly(oldText)
+        delete(f.service).unsafeRunSync()
+        f.entry shouldBe None
       }
     }
 
-    for ((name, delete) <- Seq[(String, RAGService => IO[Unit])]("a delete" -> (_.deleteDocument("doc")), "deleting every document" -> (_.clearAll)))
-      it should s"index the same text again after $name stopped part way" in withContainers { pg =>
-        withFixture(freshDatabase(pg)) { f =>
-          f.upsert(oldText)
+  it should "leave no chunks of a longer old version" in withContainers { pg =>
+    withFixture(freshDatabase(pg)) { f =>
+      f.upsert(longText)
+      f.vectorRows.size should be > 2
+      f.found("hydroelectric dam") should not be empty
 
-          // The vectors are deleted, then the chunk store fails
-          f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
-          an[Exception] should be thrownBy delete(f.service).unsafeRunSync()
-          f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
-          f.vectorRows shouldBe empty
-
-          f.upsert(oldText) shouldBe "updated"
-          f.holdsOnly(oldText)
-          delete(f.service).unsafeRunSync()
-          f.entry shouldBe None
-        }
-      }
-
-    it should "leave no chunks of a longer old version" in withContainers { pg =>
-      withFixture(freshDatabase(pg)) { f =>
-        f.upsert(longText)
-        f.vectorRows.size should be > 2
-        f.found("hydroelectric dam") should not be empty
-
-        f.upsert(newText) shouldBe "updated"
-        f.holdsOnly(newText)
-        f.found("hydroelectric dam") shouldBe Seq(newText)
-        if (!permissions) f.strings("SELECT content FROM documents_keyword") shouldBe Seq(newText)
-      }
+      f.upsert(newText) shouldBe "updated"
+      f.holdsOnly(newText)
+      f.found("hydroelectric dam") shouldBe Seq(newText)
     }
   }
 
   "A move to another collection" should "keep the document where it was when it fails, and leave one copy when it succeeds" in withContainers { pg =>
     val db = freshDatabase(pg)
     val embeddings = FakeEmbeddings()
-    permissionService(db, embeddings).use { service =>
+    ragService(db, embeddings).use { service =>
       IO {
-        val f = Fixture(service, embeddings, db, permissions = true)
+        val f = Fixture(service, embeddings, db)
         createCollection(service, "old")
         createCollection(service, "new")
         def moveTo(collection: String) = service.upsertWithPermissions(collection, "doc", oldText).unsafeRunSync().action
@@ -228,10 +222,10 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
         def withService(test: (Fixture, Set[String] => Set[PrincipalId]) => Unit): Unit = {
           val embeddings = FakeEmbeddings()
-          permissionService(db, embeddings).use(service => IO {
+          ragService(db, embeddings).use(service => IO {
             def ids(names: Set[String]): Set[PrincipalId] =
-              names.map(n => service.principals.get.getOrCreate(ExternalPrincipal.User(n)).fold(e => fail(e.message), identity))
-            test(Fixture(service, embeddings, db, permissions = true), ids)
+              names.map(n => service.principals.getOrCreate(ExternalPrincipal.User(n)).fold(e => fail(e.message), identity))
+            test(Fixture(service, embeddings, db), ids)
           }).unsafeRunSync()
         }
         def upsert(f: Fixture, ids: Set[String] => Set[PrincipalId], to: (String, Set[String]), text: String): String =
@@ -279,11 +273,11 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   "A refused write" should "leave a document's access as it was, and register no document that is not indexed" in withContainers { pg =>
     val db = freshDatabase(pg)
     val embeddings = FakeEmbeddings()
-    permissionService(db, embeddings).use { service =>
+    ragService(db, embeddings).use { service =>
       IO {
-        val f = Fixture(service, embeddings, db, permissions = true)
+        val f = Fixture(service, embeddings, db)
         createCollection(service, "old")
-        val alice = service.principals.get.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
+        val alice = service.principals.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
         def put(id: String, collection: String) =
           service.upsertWithPermissions(collection, id, oldText, Map("title" -> "solar"), Set(alice)).unsafeRunSync().action
         put("doc", "old") shouldBe "created"

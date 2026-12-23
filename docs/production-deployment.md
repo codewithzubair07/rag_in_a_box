@@ -65,7 +65,6 @@ At least the keys for the configured LLM and embedding providers are needed.
 | `PG_TABLE_NAME` | `rag_embeddings` | Vector table name |
 | `DB_POOL_SIZE` | `10` | Connection pool size (per instance) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup |
-| `PERMISSIONS_REQUIRED` | `false` | Fail startup if permission-based RAG (the PostgreSQL search index) cannot be initialised, instead of falling back to legacy mode in which queries ignore permissions |
 
 ### Schema migrations
 
@@ -139,10 +138,10 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `RAG_TOP_K` | `5` | Number of context chunks to retrieve, 1 to 100 |
 | `RAG_FUSION_STRATEGY` | `rrf` | Search fusion (rrf, weighted, vector_only, keyword_only) |
 | `RAG_RRF_K` | `60` | RRF k parameter |
-| `RAG_RERANKING_STRATEGY` | `none` | `none`, `cohere` (needs `COHERE_API_KEY`) or `llm`; not applied in permission mode |
+| `RAG_RERANKING_STRATEGY` | `none` | `none`, `cohere` (needs `COHERE_API_KEY`) or `llm` |
 | `RAG_RERANKING_MODEL` | `rerank-english-v3.0` | Cohere rerank model |
 | `RAG_RERANKING_CANDIDATES` | `30` | Candidates reranked down to top-k |
-| `RAG_QUERY_TRANSFORM` | `none` | `none` or `llm-rewrite`; not applied in permission mode |
+| `RAG_QUERY_TRANSFORM` | `none` | `none` or `llm-rewrite` |
 | `RAG_CHAT_HISTORY_MESSAGES` | `10` | Earlier chat messages sent with each question |
 | `RAG_SYSTEM_PROMPT` | (built-in) | System prompt for answer generation |
 
@@ -255,9 +254,9 @@ as documents are added. At startup, the server creates a pgvector HNSW index whe
 empty, and PostgreSQL keeps it up to date from then on. The index needs disk space: 156 MB for 20,000
 vectors of 1,536 dimensions in one test.
 
-**Results are approximate with the index.** A search can miss some of the closest chunks: in the same
-test, searches found 94% of the true top 10. In permission mode, when a search with the index finds fewer
-chunks than it asked for, the server repeats it without the index, so users who may read few documents
+**Results are approximate with the index.** A search can miss some of the closest chunks: in the
+same test, searches found 94% of the true top 10. When a search with the index finds fewer chunks
+than it asked for, the server repeats it without the index, so users who may read few documents
 still get all the results there are. Such a search takes longer.
 
 **Existing installations.** The server does not build the index on a table that already holds vectors,
@@ -644,6 +643,29 @@ When you have checked the result, delete the old volume (`$PV`).
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
 
+### Permissions always apply {#always-permissions}
+
+The server used to start without permissions when it could not create its permission tables, unless
+`PERMISSIONS_REQUIRED=true` was set. It logged `Permission-based RAG: DISABLED` at each start, and then
+every user could find every document. If your log says `Permission-based RAG: enabled`, only the setting
+changes for you.
+
+- **`PERMISSIONS_REQUIRED` is gone.** Remove it. A server that still has it starts as usual, and logs a
+  warning if it is `false`.
+- **The server does not start without the permission tables.** The error says why. The database needs the
+  `vector` extension, and the database user must be allowed to create tables.
+- **Documents indexed without permissions are kept**, and move to a collection at the first start: the
+  one their metadata names under `collection`, or else `default`, which everybody may query. A named
+  collection that does not exist is created for administrators only, and a warning names it: set
+  [who may query it](/api/permissions#collections).
+- **The server does not start if such a document names an impossible collection**, such as `HR files` or
+  one that has sub-collections. Nothing is changed. The error names the collections and has the SQL to
+  move their documents to `default`.
+- **Send documents with `readableBy` again** if you sent them while the server ran without permissions.
+  It did not store who may read them, so everybody who may query their collection can.
+- **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
+  the old version can still be there, and searches find it. Sending the document again works too.
+
 ### Large clean-ups at a source need approval
 
 A run of a directory, web or S3 source used to remove every document the source no longer lists. It now
@@ -703,14 +725,11 @@ After the same upgrade, check that:
 - API clients that set `similarityThreshold` expect chunks found by keyword search only to be
   dropped (they used to be kept).
 - custom `systemPrompt`s ask for `[n]` citations, if you want them.
-- clients that name a `collection` only in a document's `metadata`, in permission mode, expect the
-  document in that collection (it used to go to `default`); see
-  [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
-  `403` when their metadata uses the key `collection` for anything but a collection they can query:
-  rename the key, or name the right one in the `collection` field.
-- without permission mode, clients that send an unchanged document again (`PUT /documents/{id}`,
-  `POST /ingest/url`, `POST /ingest/directory`) name the collection it is in. With another one, or
-  none, the document now moves there and is embedded again; it used to stay.
+- clients that name a `collection` only in a document's `metadata` expect the document in that
+  collection (it used to go to `default`); see [Which collection](/api/documents#target-collection).
+  A user who is not an administrator now gets `403` when their metadata uses the key `collection`
+  for anything but a collection they can query: rename the key, or name the right one in the
+  `collection` field.
 - no ingester or script depends on an access token of a user you are about to delete: deleting a user
   now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
   fail with a `500`).
@@ -738,11 +757,10 @@ After the same upgrade, check that:
   [cut that link](/guide/permissions#deleted-users), create a user with the name, delete them, and then
   create the new one. For users deleted from this release on it happens by itself, once every server
   runs the new version.
-- the log has no warning about access tokens with both the admin scope and a collection list. They can
-  no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
-  keep their list when they act for a user, so requests outside it get `403` (without permission mode,
-  every search, query and chat does): a gateway that must reach every collection needs the `API_KEY`
-  or an admin token without a list.
+- the log has no warning about access tokens with both the admin scope and a collection list. They
+  can no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true`
+  they now keep their list when they act for a user, so requests outside it get `403`: a gateway
+  that must reach every collection needs the `API_KEY` or an admin token without a list.
 - with `AUTH_TRUSTED_PROXY_HEADERS=true`, a gateway that signs in with an access token with the
   `admin` scope expects each user's own permissions (`queryableBy` and `readableBy`) to apply. They
   used to be ignored, so users will now see fewer collections and documents, and get `403` from the

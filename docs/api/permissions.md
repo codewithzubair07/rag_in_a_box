@@ -21,11 +21,6 @@ backed by llm4s's `PrincipalStore` and `CollectionStore`. See the
 
 ---
 
-{: .note }
-These endpoints exist only in **permission mode**: when the PostgreSQL permission search index
-could be initialized (set `PERMISSIONS_REQUIRED=true` to fail startup otherwise). Without it
-they answer `404`.
-
 Principals are written as external ids: `user:alice@example.com` or `group:engineering`.
 
 ## Principals {#principals}

@@ -10,7 +10,7 @@ import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.slf4j.Slf4jFactory
 import org.typelevel.log4cats.Logger
 import cats.effect.std.Supervisor
-import org.llm4s.rag.permissions._
+import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.registry.PgCollectionConfigRegistry
@@ -79,6 +79,9 @@ object Main extends IOApp {
           errors.traverse_(e => logger.error(s"Configuration error: $e")) *>
           IO.raiseError(new IllegalStateException(s"Configuration validation failed: ${errors.mkString(", ")}"))
       }
+      _ <- IO.whenA(AppConfig.setsPermissionsRequiredFalse())(logger.warn(
+        "PERMISSIONS_REQUIRED=false no longer has any effect: queries always apply permissions. Remove the setting"
+      ))
       _ <- logger.info(s"Server will listen on ${config.server.host}:${config.server.port}")
       _ <- logger.info(s"Embedding provider: ${config.embedding.provider}/${config.embedding.model}")
       _ <- logger.info(s"LLM model: ${config.llm.model}")
@@ -110,31 +113,16 @@ object Main extends IOApp {
         else logger.info("Database migrations on start disabled (database.migrate-on-start = false)")
       )
 
-      // Try to create SearchIndex for permission-based RAG
-      // Falls back to legacy mode if SearchIndex creation fails
-      searchIndexOpt <- createSearchIndex(config, dbPool)
-      _ <- Resource.eval(searchIndexOpt match {
-        case Some(_) => logger.info("Permission-based RAG: enabled")
-        case None => logger.warn("Permission-based RAG: DISABLED (legacy mode, queries ignore permissions)")
-      })
+      searchIndex <- createSearchIndex(config, dbPool)
 
       // Runtime settings (restored from the database) and per-collection chunking configs, which
       // the RAG service reads on every query and ingest
       runtimeConfigManager <- Resource.eval(RuntimeConfigManager(config, dbPool))
       collectionConfigRegistry <- Resource.eval(PgCollectionConfigRegistry(dbPool))
 
-      // Create RAG service with PostgreSQL-backed document registry
-      // Use permission-aware mode if SearchIndex is available
-      ragService <- searchIndexOpt match {
-        case Some(si) =>
-          Resource.make(RAGService.createWithPermissions(
-            config, dbPool, si, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry)
-          ))(_.close())
-        case None =>
-          Resource.make(RAGService.create(
-            config, dbPool, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry)
-          ))(_.close())
-      }
+      ragService <- Resource.make(RAGService.create(
+        config, dbPool, searchIndex, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry)
+      ))(_.close())
 
       // Registries, services, routes and the middleware stack (shared with the full-stack tests)
       app <- RagboxApp.resource(
@@ -170,45 +158,21 @@ object Main extends IOApp {
   }
 
   /**
-   * Create SearchIndex for permission-based RAG over the application's connection pool.
-   *
-   * The index shares `pool` (`PgSearchIndex.fromDataSource`), so it opens no pool of its own; it
-   * is still closed through the Resource, which leaves the shared pool to its owner. On failure
-   * the error is logged and, unless `permissions.required` is set, None is returned (legacy
-   * mode, no permissions). With `permissions.required = true` a failure aborts startup.
+   * The llm4s search index, with its tables (collections, principals) created or upgraded; the server
+   * does not start without it. It shares `pool` (`PgSearchIndex.fromDataSource`), which closing the
+   * index leaves to its owner.
    */
-  private def createSearchIndex(config: AppConfig, pool: DataSource): Resource[IO, Option[SearchIndex]] = {
-    val attempt: IO[Either[String, SearchIndex]] = IO.blocking {
-      PgSearchIndex.fromDataSource(pool, config.database.tableName)
-        .left.map(err => s"Failed to create SearchIndex: ${err.message}")
-        .flatMap { si =>
-          // Initialize schema (adds permission columns if missing)
-          si.initializeSchema() match {
-            case Right(_) => Right(si)
-            case Left(err) =>
-              si.close()
-              Left(s"Failed to initialize permission schema: ${err.message}")
-          }
-        }
-    }.handleError(e => Left(s"Failed to create SearchIndex: ${e.getMessage}"))
-
-    val acquire: IO[Option[SearchIndex]] = attempt.flatMap {
-      case Right(si) =>
-        logger.info("SearchIndex initialized with permission schema").as(Some(si))
-      case Left(error) if config.permissions.required =>
-        logger.error(error) *>
-          IO.raiseError(new IllegalStateException(
-            s"$error. Refusing to start without permission-based RAG because PERMISSIONS_REQUIRED=true"
-          ))
-      case Left(error) =>
-        logger.warn(error) *>
-          logger.warn(
-            "Falling back to legacy RAG mode (no permissions). " +
-              "Set PERMISSIONS_REQUIRED=true to fail startup instead."
-          ).as(None)
-    }
-
-    Resource.make(acquire)(_.traverse_(si => IO.blocking(si.close())))
+  private def createSearchIndex(config: AppConfig, pool: DataSource): Resource[IO, SearchIndex] = {
+    def failed(reason: String) = new IllegalStateException(
+      s"Cannot start: the search index and its permission tables could not be set up in the database: $reason. " +
+        s"Check that the pgvector extension is installed (CREATE EXTENSION vector) and that the user '${config.database.effectiveUser}' " +
+        "may create tables in the database's schema and owns the tables that are there"
+    )
+    Resource.make(
+      IO.blocking(PgSearchIndex.fromDataSource(pool, config.database.tableName))
+        .flatMap(result => IO.fromEither(result.left.map(e => failed(e.message))))
+    )(index => IO.blocking(index.close()))
+      .evalTap(index => IO.blocking(index.initializeSchema()).flatMap(result => IO.fromEither(result.left.map(e => failed(e.message)))))
   }
 
   /**

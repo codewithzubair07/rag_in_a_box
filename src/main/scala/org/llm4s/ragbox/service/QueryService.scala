@@ -17,21 +17,19 @@ import org.llm4s.vectorstore.FusionStrategy
  * Search, answers and chat replies through the llm4s pipelines, with each answer's metrics
  * (per-stage latency, token usage, cost) from what llm4s traced while answering.
  *
- * Every answer is llm4s's: `RAG.queryWithAnswer` (or `queryWithPermissionsAndAnswer` in permission
- * mode) with the request's completion options - the temperature - and, for chat, the session's
- * earlier messages as `history`. A streamed answer is the `...Streaming` form of the same call:
- * llm4s hands over the contexts before the model is called, then each piece of the answer as the
- * provider sends it. When nothing is retrieved, llm4s gives its fixed "nothing relevant" answer
- * without calling the model.
+ * Every answer is llm4s's: `RAG.queryWithPermissionsAndAnswer` with the request's completion options
+ * - the temperature - and, for chat, the session's earlier messages as `history`. A streamed answer
+ * is the `...Streaming` form of the same call: llm4s hands over the contexts before the model is
+ * called, then each piece of the answer as the provider sends it. When nothing is retrieved, llm4s
+ * gives its fixed "nothing relevant" answer without calling the model.
  */
 final class QueryService(pipelines: RagPipelines) {
   import QueryService._
 
-  /** Search for relevant chunks (no LLM answer generation). */
-  def search(query: String, topK: Option[Int]): IO[SearchResponse] =
-    pipelines.withCurrent(r => searchOn(r, r.query(query, Some(resolveTopK(topK)))))
-
-  /** [[search]], filtered to what `auth` may read in the collections `collectionPattern` matches. */
+  /**
+   * Search for relevant chunks (no LLM answer generation), among what `auth` may read in the
+   * collections `collectionPattern` matches.
+   */
   def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
     parsePattern(collectionPattern).flatMap { pattern =>
       pipelines.withCurrent(r => searchOn(r, r.queryWithPermissions(auth, pattern, query, Some(resolveTopK(topK)))))
@@ -49,20 +47,21 @@ final class QueryService(pipelines: RagPipelines) {
     }
 
   /**
-   * Answer `question` on the pipeline `overrides` select over the runtime settings (an experiment
-   * group's or a request's; built on first use, then reused).
+   * Answer `question`, from what `auth` may read in the collections `collectionPattern` matches, on
+   * the pipeline `overrides` select over the runtime settings (an experiment group's or a request's;
+   * built on first use, then reused).
    *
-   * @param permissions the caller's authorization and collection pattern, in permission mode
-   * @param history     a chat session's earlier messages, oldest first; the caller bounds how many
+   * @param history a chat session's earlier messages, oldest first; the caller bounds how many
    */
   def answer(
     question: String,
-    permissions: Option[(UserAuthorization, String)],
+    auth: UserAuthorization,
+    collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
     overrides: RAGService.SettingsOverride
   ): IO[QueryResponse] =
-    prepare(question, permissions, history, topK, overrides).flatMap(ask => run(ask, None))
+    prepare(question, auth, collectionPattern, history, topK, overrides).flatMap(ask => run(ask, None))
 
   /**
    * [[answer]], streamed: the contexts the answer is generated from, then each piece of the answer
@@ -75,13 +74,14 @@ final class QueryService(pipelines: RagPipelines) {
    */
   def answerStream(
     question: String,
-    permissions: Option[(UserAuthorization, String)],
+    auth: UserAuthorization,
+    collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
     overrides: RAGService.SettingsOverride
   ): Stream[IO, AnswerEvent] =
     for {
-      ask <- Stream.eval(prepare(question, permissions, history, topK, overrides))
+      ask <- Stream.eval(prepare(question, auth, collectionPattern, history, topK, overrides))
       dispatcher <- Stream.resource(Dispatcher.sequential[IO])
       queue <- Stream.eval(Queue.unbounded[IO, Option[Either[Throwable, AnswerEvent]]])
       emit = (event: AnswerEvent) => dispatcher.unsafeRunSync(queue.offer(Some(Right(event))))
@@ -97,7 +97,8 @@ final class QueryService(pipelines: RagPipelines) {
   /** What one answer needs, resolved before the pipeline is leased. */
   private final case class Ask(
     question: String,
-    permissions: Option[(UserAuthorization, CollectionPattern)],
+    auth: UserAuthorization,
+    pattern: CollectionPattern,
     history: Seq[Message],
     topK: Int,
     overrides: RAGService.SettingsOverride,
@@ -106,17 +107,19 @@ final class QueryService(pipelines: RagPipelines) {
 
   private def prepare(
     question: String,
-    permissions: Option[(UserAuthorization, String)],
+    auth: UserAuthorization,
+    collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
     overrides: RAGService.SettingsOverride
   ): IO[Ask] =
     for {
-      pattern <- permissions.traverse { case (auth, p) => parsePattern(p).map(auth -> _) }
+      pattern <- parsePattern(collectionPattern)
       current = pipelines.current
     } yield Ask(
       question = question,
-      permissions = pattern,
+      auth = auth,
+      pattern = pattern,
       history = Llm4sPipeline.history(history),
       topK = topK.getOrElse(current.topK),
       overrides = overrides,
@@ -149,13 +152,10 @@ final class QueryService(pipelines: RagPipelines) {
       minScore = ask.overrides.similarityThreshold.flatMap(minScore(r.config, _))
     )
     def onContexts(s: Sink)(contexts: Seq[RAGSearchResult]): Unit = s.onContexts(contexts.map(toContextItem(r.config, _)))
-    (ask.permissions, sink) match {
-      case (None, None) => r.queryWithAnswer(ask.question, query, ask.options, ask.history)
-      case (None, Some(s)) => r.queryWithAnswerStreaming(ask.question, query, ask.options, ask.history)(onContexts(s), s.onChunk)
-      case (Some((auth, pattern)), None) =>
-        r.queryWithPermissionsAndAnswer(auth, pattern, ask.question, query, ask.options, ask.history)
-      case (Some((auth, pattern)), Some(s)) =>
-        r.queryWithPermissionsAndAnswerStreaming(auth, pattern, ask.question, query, ask.options, ask.history)(onContexts(s), s.onChunk)
+    sink match {
+      case None => r.queryWithPermissionsAndAnswer(ask.auth, ask.pattern, ask.question, query, ask.options, ask.history)
+      case Some(s) =>
+        r.queryWithPermissionsAndAnswerStreaming(ask.auth, ask.pattern, ask.question, query, ask.options, ask.history)(onContexts(s), s.onChunk)
     }
   }
 

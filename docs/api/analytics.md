@@ -77,12 +77,12 @@ Failed queries are logged too (`failed: true`, `errorMessage`). `variant` is `ba
 `variant` when the query ran in an [experiment](/api/experiments).
 
 `configSnapshot` is the configuration the query ran with: `topK`, `searchMode`, `fusionStrategy`,
-`rrfK` (with `rrf` fusion), `reranking`, `systemPrompt`, `llmTemperature` and
-`similarityThreshold` (`null` when the query set none). `searchMode` is `hybrid`. Queries logged
-in permission mode by earlier versions, where search was vector-only then, have `vector-only`
-and `null` fusion, `rrfK` and reranking; queries logged before a field was recorded do not have
-it (`searchMode`, `llmTemperature`, and for the oldest `rrfK` and `reranking`). The admin UI shows it in the query's details on the
-Analytics page.
+`rrfK` (with `rrf` fusion), `reranking`, `systemPrompt`, `llmTemperature` and `similarityThreshold`
+(`null` when the query set none). `searchMode` is `hybrid`. Queries logged by earlier versions,
+where search could be vector-only, can have `vector-only` and `null` fusion, `rrfK` and reranking;
+queries logged before a field was recorded do not have it (`searchMode`, `llmTemperature`, and for
+the oldest `rrfK` and `reranking`). The admin UI shows it in the query's details on the Analytics
+page.
 
 ---
 

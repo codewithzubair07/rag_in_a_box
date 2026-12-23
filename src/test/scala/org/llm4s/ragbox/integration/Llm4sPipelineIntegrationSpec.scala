@@ -5,6 +5,7 @@ import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import org.llm4s.llmconnect.model.{AssistantMessage, SystemMessage, UserMessage}
 import org.llm4s.rag.RAGQueryOptions
+import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.config.{AppConfig, DatabaseConfig}
 import org.llm4s.ragbox.model.{QueryMetrics, QueryResponse}
 import org.llm4s.ragbox.registry.{QueryLogRegistry, QueryLogging}
@@ -51,21 +52,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   "Ingesting a document" should "keep exactly the indexed chunks in the chunk store, under llm4s's ids" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val chunks = run(plainService(db).use { service =>
-      service.ingestDocument(longDocument, "doc-a", Map("filename" -> "a.txt")) *> service.getDocumentChunks("doc-a")
-    }).getOrElse(fail("no chunks stored")).chunks
-
-    val indexed = indexedChunks(db, "doc-a-chunk-")
-    chunks.size should be > 1
-    chunks.map(c => c.id -> c.content) shouldBe indexed
-    chunks.map(_.id) shouldBe chunks.indices.map(i => s"doc-a-chunk-$i")
-    // No collection is recorded as no collection (NULL), not ""
-    chunks.foreach(_.metadata.get("collection") shouldBe None)
-  }
-
-  it should "write the chunk store in permission mode too, under the collection-qualified ids" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    val chunks = run(permissionService(db).use { service =>
+    val chunks = run(ragService(db).use { service =>
       service.ingestWithPermissions(RAGService.DefaultCollection, "doc-p", longDocument) *>
         service.getDocumentChunks("doc-p").map(_.map(_.chunks).getOrElse(Nil))
     })
@@ -74,8 +61,9 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     chunks.size should be > 1
     chunks.map(c => c.id -> c.content) shouldBe indexed
     chunks.head.id should fullyMatch regex "coll-\\d+-doc-p-chunk-0"
-    // Default-collection chunks are stored with a NULL collection, which the default-collection
-    // statistics count
+    // Default-collection chunks are stored with no collection (NULL, not ""), which the
+    // default-collection statistics count
+    chunks.foreach(_.metadata.get("collection") shouldBe None)
     val nullCollection = run(connect(db).use { conn =>
       IO.blocking(Using.resource(conn.createStatement()) { stmt =>
         val rs = stmt.executeQuery("SELECT COUNT(*) FROM chunk_registry WHERE collection IS NULL")
@@ -89,19 +77,19 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   "Keyword search" should "survive a restart, since BM25 is kept in PostgreSQL" in withContainers { pg =>
     val db = freshDatabase(pg)
     val embeddings = FakeEmbeddings()
-    run(plainService(db, embeddings, configure = keywordOnly).use { service =>
+    run(ragService(db, embeddings, configure = keywordOnly).use { service =>
       service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
         service.ingestDocument("Penguins live in the southern hemisphere.", "penguin", Map.empty)
     })
 
-    val results = run(plainService(db, embeddings, configure = keywordOnly).use(_.search("stripes", Some(5))))
+    val results = run(ragService(db, embeddings, configure = keywordOnly).use(_.search("stripes", Some(5))))
     results.results.flatMap(_.documentId) shouldBe Seq("zebra")
   }
 
   "An answered query" should "carry the latencies, tokens and cost llm4s traced" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val response = run(plainService(db, llm = Some(llm)).use { service =>
+    val response = run(ragService(db, llm = Some(llm)).use { service =>
       service.ingestDocument(longDocument, "doc-m", Map.empty) *> service.queryWithAnswer("subject 7 detail", Some(3))
     })
 
@@ -119,7 +107,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   "The answer temperature" should "be the runtime llm.temperature, or the query's own" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    run(plainService(db, llm = Some(llm)).use { service =>
+    run(ragService(db, llm = Some(llm)).use { service =>
       service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
         service.queryWithAnswer("zebra stripes", Some(2)) *>
         service.queryWithAnswer("zebra stripes", Some(2), RAGService.SettingsOverride(llmTemperature = Some(1.3)))
@@ -127,23 +115,12 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     llm.requests.map(_._2.temperature) shouldBe Seq(Some(testConfig(db, Some(llm)).llm.temperature), Some(1.3))
   }
 
-  it should "apply in permission mode too" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    val llm = FakeLLM()
-    run(permissionService(db, llm = Some(llm)).use { service =>
-      service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.") *>
-        service.queryWithPermissionsAndAnswer("zebra stripes", org.llm4s.rag.permissions.UserAuthorization.Anonymous, "*", Some(2),
-          RAGService.SettingsOverride(llmTemperature = Some(0.9)))
-    })
-    llm.requests.map(_._2.temperature) shouldBe Seq(Some(0.9))
-  }
-
   "A streamed answer" should "give the contexts, then the answer piece by piece, then the whole response" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val events = run(plainService(db, llm = Some(llm)).use { service =>
+    val events = run(ragService(db, llm = Some(llm)).use { service =>
       service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
-        service.streamAnswer("zebra stripes", None, Nil, Some(2), RAGService.SettingsOverride.Empty).compile.toVector
+        service.streamAnswer("zebra stripes", UserAuthorization.Admin, "*", Nil, Some(2), RAGService.SettingsOverride.Empty).compile.toVector
     })
 
     llm.streamedCount shouldBe 1
@@ -166,16 +143,16 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     events.size shouldBe deltas.size + 2
   }
 
-  it should "stream in permission mode, with the chat history, and with a similarity threshold" in withContainers { pg =>
+  it should "stream with the chat history, and with a similarity threshold" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val anonymous = org.llm4s.rag.permissions.UserAuthorization.Anonymous
+    val anonymous = UserAuthorization.Anonymous
     val history = Seq(ChatTurn("user", "What do zebras look like?"), ChatTurn("assistant", "They are striped."))
-    val (chat, thresholded) = run(permissionService(db, llm = Some(llm)).use { service =>
+    val (chat, thresholded) = run(ragService(db, llm = Some(llm)).use { service =>
       for {
         _ <- service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.")
-        chat <- service.streamAnswer("Why are they striped?", Some(anonymous -> "*"), history, Some(2), RAGService.SettingsOverride.Empty).compile.toVector
-        thresholded <- service.streamAnswer("zebra stripes", Some(anonymous -> "*"), Nil, Some(2),
+        chat <- service.streamAnswer("Why are they striped?", anonymous, "*", history, Some(2), RAGService.SettingsOverride.Empty).compile.toVector
+        thresholded <- service.streamAnswer("zebra stripes", anonymous, "*", Nil, Some(2),
           RAGService.SettingsOverride(similarityThreshold = Some(1.0))).compile.toVector
       } yield (chat, thresholded)
     })
@@ -194,10 +171,10 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   it should "end with the failure when the LLM fails" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val result = run(plainService(db, llm = Some(llm)).use { service =>
+    val result = run(ragService(db, llm = Some(llm)).use { service =>
       service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
         IO { llm.failing = Some("provider down") } *>
-        service.streamAnswer("zebra stripes", None, Nil, Some(2), RAGService.SettingsOverride.Empty).attempt.compile.toVector
+        service.streamAnswer("zebra stripes", UserAuthorization.Admin, "*", Nil, Some(2), RAGService.SettingsOverride.Empty).attempt.compile.toVector
     })
     // The contexts were found before the model was called
     result.head.map(_.getClass) shouldBe Right(classOf[AnswerEvent.Contexts])
@@ -208,10 +185,10 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     val db = freshDatabase(pg)
     val llm = FakeLLM()
     val history = Seq(ChatTurn("user", "What do zebras look like?"), ChatTurn("assistant", "They are striped."))
-    val (response, temperature) = run(plainService(db, llm = Some(llm)).use { service =>
+    val (response, temperature) = run(ragService(db, llm = Some(llm)).use { service =>
       for {
         _ <- service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty)
-        answer <- service.chatAnswer("Why are they striped?", history, permissions = None, topK = Some(2))
+        answer <- service.chatAnswer("Why are they striped?", history, UserAuthorization.Admin, "*", topK = Some(2))
       } yield (answer, testConfig(db, Some(llm)).llm.temperature)
     })
 
@@ -227,16 +204,17 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     options.temperature shouldBe Some(temperature)
   }
 
-  it should "work in permission mode, filtering retrieval by the user's access" in withContainers { pg =>
+  it should "come from what the user may read" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val response = run(permissionService(db, llm = Some(llm)).use { service =>
+    val response = run(ragService(db, llm = Some(llm)).use { service =>
       for {
         _ <- service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.")
         answer <- service.chatAnswer(
           "zebras stripes",
           Seq.empty,
-          permissions = Some(org.llm4s.rag.permissions.UserAuthorization.Anonymous -> "*"),
+          UserAuthorization.Anonymous,
+          "*",
           topK = Some(2)
         )
       } yield answer
@@ -244,10 +222,10 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     response.contexts.flatMap(_.documentId) shouldBe Seq("zebra")
   }
 
-  "Permission mode" should "search by keyword, rewrite the query and rerank, as plain mode does" in withContainers { pg =>
-    val anonymous = org.llm4s.rag.permissions.UserAuthorization.Anonymous
-    // Keyword-only fusion: PostgreSQL full-text search over the permission index's own table
-    val keywordHits = run(permissionService(freshDatabase(pg), configure = keywordOnly).use { service =>
+  "Keyword-only fusion, query rewriting and reranking" should "work when configured" in withContainers { pg =>
+    val anonymous = UserAuthorization.Anonymous
+    // Keyword-only fusion: PostgreSQL full-text search
+    val keywordHits = run(ragService(freshDatabase(pg), configure = keywordOnly).use { service =>
       service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.") *>
         service.ingestWithPermissions(RAGService.DefaultCollection, "penguin", "Penguins live in the southern hemisphere.") *>
         service.searchWithPermissions("stripes", anonymous, "*", Some(5))
@@ -260,7 +238,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
         reranking = c.rag.reranking.copy(strategy = "llm", candidates = 10),
         queryTransform = c.rag.queryTransform.copy(strategy = "llm-rewrite")
       ))
-    val response = run(permissionService(freshDatabase(pg), llm = Some(llm), configure = configure).use { service =>
+    val response = run(ragService(freshDatabase(pg), llm = Some(llm), configure = configure).use { service =>
       service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.") *>
         service.ingestWithPermissions(RAGService.DefaultCollection, "penguin", "Penguins live in the southern hemisphere.") *>
         service.queryWithPermissionsAndAnswer("zebra stripes", anonymous, "*", Some(2))
@@ -273,50 +251,21 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     response.metrics.flatMap(_.promptTokens) shouldBe Some(100 * llm.requests.size)
   }
 
-  "Reranking and query rewriting" should "run through the answer LLM when configured" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    val llm = FakeLLM()
-    val configure: AppConfig => AppConfig = c =>
-      c.copy(rag = c.rag.copy(
-        reranking = c.rag.reranking.copy(strategy = "llm", candidates = 10),
-        queryTransform = c.rag.queryTransform.copy(strategy = "llm-rewrite")
-      ))
-    val response = run(plainService(db, llm = Some(llm), configure = configure).use { service =>
-      service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
-        service.ingestDocument("Penguins live in the southern hemisphere.", "penguin", Map.empty) *>
-        service.queryWithAnswer("zebra stripes", Some(2))
-    })
-
-    val prompts = llm.requests.map { case (conversation, _) => conversation.messages.map(_.content).mkString("\n") }
-    prompts.head should include("query rewriting")
-    prompts.exists(_.contains("Respond with ONLY a JSON array of scores")) shouldBe true
-    // The rerank prompt carries the rewritten query
-    prompts.find(_.contains("JSON array of scores")).get should include("rewritten: zebra stripes")
-    response.answer shouldBe FakeLLM.Answer
-    // Rewrite, rerank and answer completions are all accounted for
-    response.metrics.flatMap(_.promptTokens) shouldBe Some(100 * llm.requests.size)
-  }
-
-  "The config info" should "report hybrid search, in permission mode too" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    val (permission, plain) = run(
-      permissionService(db).use(_.getConfigInfo).flatMap(p => plainService(freshDatabase(pg)).use(_.getConfigInfo).map(p -> _))
-    )
-    Seq(permission, plain).foreach { info =>
-      info.rag.searchMode shouldBe "hybrid"
-      info.rag.fusionApplies shouldBe true
-    }
+  "The config info" should "report hybrid search" in withContainers { pg =>
+    val info = run(ragService(freshDatabase(pg)).use(_.getConfigInfo))
+    info.rag.searchMode shouldBe "hybrid"
+    info.rag.fusionApplies shouldBe true
   }
 
   "The detailed config" should "list as hot and warm the settings that can change at runtime" in withContainers { pg =>
-    val configurable = run(plainService(freshDatabase(pg)).use(_.getDetailedConfig)).runtimeConfigurable
+    val configurable = run(ragService(freshDatabase(pg)).use(_.getDetailedConfig)).runtimeConfigurable
     configurable.hotSettings shouldBe Seq("topK", "fusionStrategy", "rrfK", "systemPrompt", "llmTemperature")
     configurable.warmSettings shouldBe Seq("chunkingStrategy", "chunkSize", "chunkOverlap")
   }
 
   "The provider list" should "come from the llm4s provider registry" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val providers = run(plainService(db, llm = Some(FakeLLM())).use(_.getProviders))
+    val providers = run(ragService(db, llm = Some(FakeLLM())).use(_.getProviders))
     providers.llmProviders.map(_.name) shouldBe Seq("fake")
     providers.llmProviders.head.configured shouldBe true
     providers.embeddingProviders.map(_.name) shouldBe Seq("openai")
@@ -357,7 +306,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   "Without an LLM" should "still search, and fail answers with a configuration error" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val (search, answer) = run(plainService(db).use { service =>
+    val (search, answer) = run(ragService(db).use { service =>
       for {
         _ <- service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty)
         found <- service.search("zebras", Some(1))
@@ -396,7 +345,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   }
 
   "The health check" should "report the build's version (sbt-dynver, through BuildInfo)" in withContainers { pg =>
-    val health = run(plainService(freshDatabase(pg)).use(_.healthCheck))
+    val health = run(ragService(freshDatabase(pg)).use(_.healthCheck))
     health.version shouldBe org.llm4s.ragbox.BuildInfo.version
     health.version should not be empty
   }
@@ -405,7 +354,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     val db = freshDatabase(pg)
     val llm = FakeLLM()
     val vectorOnly: AppConfig => AppConfig = c => c.copy(rag = c.rag.copy(search = c.rag.search.copy(fusionStrategy = "vector_only")))
-    val (all, filtered, none) = run(plainService(db, llm = Some(llm), configure = vectorOnly).use { service =>
+    val (all, filtered, none) = run(ragService(db, llm = Some(llm), configure = vectorOnly).use { service =>
       for {
         _ <- service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty)
         _ <- service.ingestDocument("Penguins live in the southern hemisphere.", "penguin", Map.empty)
@@ -440,11 +389,11 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     none.metrics.map(m => m.chunksRetrieved -> m.chunksUsed) shouldBe Some(2 -> 0)
   }
 
-  it should "apply in permission mode too" in withContainers { pg =>
+  it should "apply under rank fusion too" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val (all, filtered) = run(permissionService(db, llm = Some(llm)).use { service =>
-      val anonymous = org.llm4s.rag.permissions.UserAuthorization.Anonymous
+    val (all, filtered) = run(ragService(db, llm = Some(llm)).use { service =>
+      val anonymous = UserAuthorization.Anonymous
       for {
         _ <- service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.")
         _ <- service.ingestWithPermissions(RAGService.DefaultCollection, "penguin", "Penguins live in the southern hemisphere.")
@@ -461,7 +410,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   it should "be a cosine, as vector_only scores are, and not llm4s's (1 + cos) / 2" in withContainers { pg =>
     val db = freshDatabase(pg)
     val vectorOnly = RAGService.SettingsOverride(fusionStrategy = Some("vector_only"))
-    val (same, unrelated, aboveUnrelated, zero) = run(plainService(db, llm = Some(FakeLLM())).use { service =>
+    val (same, unrelated, aboveUnrelated, zero) = run(ragService(db, llm = Some(FakeLLM())).use { service =>
       for {
         _ <- service.ingestDocument("zebra", "zebra", Map.empty)
         same <- service.queryWithAnswer("zebra", Some(1), vectorOnly)
@@ -477,25 +426,21 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     zero.contexts should have size 1
   }
 
-  it should "not apply to keyword_only fusion, which has no similarities, in either mode" in withContainers { pg =>
-    val anonymous = org.llm4s.rag.permissions.UserAuthorization.Anonymous
+  it should "not apply to keyword_only fusion, which has no similarities" in withContainers { pg =>
+    val anonymous = UserAuthorization.Anonymous
     val overrides = RAGService.SettingsOverride(fusionStrategy = Some("keyword_only"), similarityThreshold = Some(0.9))
-    val plain = run(plainService(freshDatabase(pg), llm = Some(FakeLLM())).use { service =>
-      service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
-        service.queryWithAnswer("stripes", Some(2), overrides)
-    })
-    val permission = run(permissionService(freshDatabase(pg), llm = Some(FakeLLM())).use { service =>
+    val response = run(ragService(freshDatabase(pg), llm = Some(FakeLLM())).use { service =>
       service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.") *>
         service.queryWithPermissionsAndAnswer("stripes", anonymous, "*", Some(2), overrides)
     })
-    Seq(plain, permission).foreach(_.contexts.flatMap(_.documentId) shouldBe Seq("zebra"))
+    response.contexts.flatMap(_.documentId) shouldBe Seq("zebra")
   }
 
   "An answer's citations" should "be the numbers of the contexts it cites" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
     llm.answer = "Zebras are striped [1], and more [7]."
-    val response = run(plainService(db, llm = Some(llm)).use { service =>
+    val response = run(ragService(db, llm = Some(llm)).use { service =>
       service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
         service.queryWithAnswer("zebra stripes", Some(2))
     })
@@ -505,7 +450,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   "A transient LLM failure" should "be retried" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val response = run(plainService(db, llm = Some(llm)).use { service =>
+    val response = run(ragService(db, llm = Some(llm)).use { service =>
       service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
         IO(llm.transientFailures.set(1)) *>
         service.queryWithAnswer("zebra stripes", Some(2))

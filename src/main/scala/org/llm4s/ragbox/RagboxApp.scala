@@ -192,7 +192,7 @@ object RagboxApp {
       experimentRegistry <- Resource.eval(ExperimentRegistry(pool))
       experimentService = ExperimentService(experimentRegistry, pool)
       chatSessionRegistry <- Resource.eval(ChatSessionRegistry(pool))
-      oidc <- oidcComponents(config, pool, ragService, oidcHttpClient)
+      oidc <- oidcComponents(config, pool, oidcHttpClient)
       limiters <- Resource.eval(RateLimitMiddleware.createLimiters(RateLimitMiddleware.Config.from(config.production.rateLimit)))
     } yield {
       val public: HttpRoutes[IO] = Seq(
@@ -202,11 +202,6 @@ object RagboxApp {
         Some(StaticRoutes.routes),
         Option.when(config.metrics.enabled && !config.metrics.requireAuth)(MetricsRoutes.routes(ragService))
       ).flatten.reduce(_ <+> _)
-
-      val permissionRoutes = (ragService.principals, ragService.collections) match {
-        case (Some(ps), Some(cs)) => Seq(PrincipalRoutes.routes(ps), CollectionPermissionRoutes.routes(cs, ps))
-        case _ => Seq.empty
-      }
 
       // Order matters where paths overlap (e.g. /collections/...): same order as before
       val authed = (Seq(
@@ -223,9 +218,10 @@ object RagboxApp {
         ExperimentRoutes.routes(experimentService),
         ChatRoutes.routes(chatSessionRegistry, ragService, queryLogRegistry, Some(config)),
         AuthRoutes.routes(authService, userRegistry),
-        TokenRoutes.routes(tokenRegistry)
-      ) ++ permissionRoutes ++
-        Option.when(config.metrics.enabled && config.metrics.requireAuth)(MetricsRoutes.authedRoutes(ragService))
+        TokenRoutes.routes(tokenRegistry),
+        PrincipalRoutes.routes(ragService.principals),
+        CollectionPermissionRoutes.routes(ragService.collections, ragService.principals)
+      ) ++ Option.when(config.metrics.enabled && config.metrics.requireAuth)(MetricsRoutes.authedRoutes(ragService))
       ).reduce(_ <+> _)
 
       new RagboxApp(
@@ -246,15 +242,11 @@ object RagboxApp {
   private def oidcComponents(
     config: AppConfig,
     pool: HikariDataSource,
-    ragService: RAGService,
     httpClient: Resource[IO, Client[IO]]
   ): Resource[IO, Option[Oidc]] =
     (config.security.auth.mode, config.security.auth.oauth) match {
       case (AuthMode.OAuth, Some(oauth)) =>
         for {
-          _ <- Resource.eval(IO.fromOption(ragService.principals)(OidcError.ConfigurationError(
-            "AUTH_MODE=oauth needs permission-based RAG (the PostgreSQL SearchIndex), which is unavailable"
-          )))
           client <- httpClient
           sessions <- Resource.eval(SessionRegistry.create(oauth.sessionStorage, Some(pool), oauth.stateTtl))
           validator <- Resource.eval(OidcTokenValidatorImpl.create(oauth.provider, oauth.claimMapping))

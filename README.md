@@ -40,10 +40,10 @@ admin UI under **API Docs** (`/admin/api-docs`).
 | llm4s feature | Where ragbox uses it |
 |---|---|
 | Provider registry (`ProviderRegistry`, ServiceLoader provider modules) | Every LLM and embedding client is resolved by provider id (`openai/gpt-4o`, `anthropic/...`, `voyage`, `ollama`, or any module on the classpath); nothing in ragbox matches on provider names (`Llm4sPipeline`). |
-| `RAG` pipeline (`RAG.queryWithAnswer`, `RAGConfig`) | Search and answer generation, with per-call completion options (temperature), a minimum similarity (`RAGQueryOptions`), `[n]` citations and chat `history`; pipelines are pooled by their settings (`PipelinePool`). |
+| `RAG` pipeline (`RAG.queryWithPermissionsAndAnswer`, `RAGConfig`) | Search and answer generation, with per-call completion options (temperature), a minimum similarity (`RAGQueryOptions`), `[n]` citations and chat `history`; pipelines are pooled by their settings (`PipelinePool`). |
 | `ReliableClient` | Retries and a circuit breaker around every answer-model call. |
 | Streaming answers (`RAG.queryWithAnswerStreaming`) | `/query/stream` and the chat message stream: the contexts, then the answer as the LLM generates it, as Server-Sent Events. |
-| Pre-chunked ingest (`RAG.ingestChunks`, `SearchIndex.moveDocument`) | Each document is chunked once, with its collection's chunking, and llm4s indexes those chunks, replacing the document's previous version safely. |
+| Pre-chunked ingest (`SearchIndex.moveDocument`) | Each document is chunked once, with its collection's chunking, and llm4s indexes those chunks, replacing the document's previous version safely. |
 | PostgreSQL hybrid search (pgvector + full-text) and `FusionStrategy` | Default search mode with RRF or weighted fusion. |
 | Permission-aware `PgSearchIndex`, `PrincipalStore`, collections | Users, groups and collection permissions; permission-filtered hybrid retrieval, with the same fusion, reranking and query rewriting. |
 | Rerankers (`CohereReranker`, LLM reranking) and `LLMQueryRewriter` | `RAG_RERANKING_STRATEGY`, `RAG_QUERY_TRANSFORM`. |
@@ -140,7 +140,7 @@ Set `AUTH_MODE`:
 |---|---|---|
 | `open` (default) | Everyone, as administrator. With `API_KEY` set, only holders of that key or a `rat_` token. | Local development; a single trusted client |
 | `basic` | Users who log in with a password (`POST /api/v1/auth/login` returns a JWT, valid for `JWT_EXPIRATION`, default 24 h); the API key and `rat_` tokens. Needs `JWT_SECRET` (at least 32 characters) and `ADMIN_PASSWORD` (bootstrap admin `ADMIN_USERNAME`, default `admin`). | Small teams |
-| `oauth` | Users who sign in through an OIDC provider (session cookie); the API key and `rat_` tokens. Needs the PostgreSQL permission index. | Organisations with SSO |
+| `oauth` | Users who sign in through an OIDC provider (session cookie); the API key and `rat_` tokens. | Organisations with SSO |
 
 - **Access tokens** (`rat_...`, created by an admin with `POST /api/v1/tokens`) carry scopes
   (`documents:read`, `documents:write`, `sync:read`, `sync:write`, `query`, `admin`) and can be

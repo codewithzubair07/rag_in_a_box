@@ -65,7 +65,7 @@ class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
     val (routes, ragService) = createRoutes()
 
     // Add a document with chunks
-    ragService.ingestDocument("Test content for chunking.", "doc-1", Map("collection" -> "test")).unsafeRunSync()
+    ragService.ingestWithPermissions("test", "doc-1", "Test content for chunking.").unsafeRunSync()
 
     val request = Request[IO](Method.GET, uri"/api/v1/visibility/chunks")
     val response = routes.orNotFound.run(request).unsafeRunSync()
@@ -96,7 +96,7 @@ class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
     val (routes, ragService) = createRoutes()
 
     // Add a document
-    ragService.ingestDocument("Test document content.", "test-doc", Map("collection" -> "test")).unsafeRunSync()
+    ragService.ingestWithPermissions("test", "test-doc", "Test document content.").unsafeRunSync()
 
     val request = Request[IO](Method.GET, uri"/api/v1/visibility/chunks/test-doc")
     val response = routes.orNotFound.run(request).unsafeRunSync()
@@ -124,7 +124,7 @@ class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
     val (routes, ragService) = createRoutes()
 
     // Add a document
-    ragService.ingestDocument("Test document with multiple chunks.", "chunk-doc", Map("collection" -> "test")).unsafeRunSync()
+    ragService.ingestWithPermissions("test", "chunk-doc", "Test document with multiple chunks.").unsafeRunSync()
 
     val request = Request[IO](Method.GET, uri"/api/v1/visibility/chunks/chunk-doc/0")
     val response = routes.orNotFound.run(request).unsafeRunSync()

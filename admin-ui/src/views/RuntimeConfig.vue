@@ -23,7 +23,7 @@ const strategyNames = computed(() => configStore.chunkingStrategies.map(s => s.n
 type ConfigKey = keyof RuntimeConfig
 const configKeys = computed(() => (config.value ? (Object.keys(config.value) as ConfigKey[]) : []))
 
-// How the pipeline searches, and which settings do not take effect (e.g. fusion in permission mode)
+// How the pipeline searches, and which settings do not take effect
 const pipeline = ref<PipelineConfigResponse | null>(null)
 
 onMounted(() => {

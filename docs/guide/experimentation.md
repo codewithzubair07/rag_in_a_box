@@ -50,10 +50,10 @@ These can be set per experiment group with immediate effect:
 | `reranking` | Rerank candidates before top-k | none, cohere, llm |
 | `llmTemperature` | Temperature the answer is generated at | 0.0-2.0 |
 
-An experiment group runs with **all** of its settings, in permission mode too: topK and the
-temperature are passed with each query, and the others select an llm4s pipeline built for (and
-cached by) the group's settings, so a prompt or fusion experiment really compares two pipelines.
-The logged config snapshot records what each query ran with.
+An experiment group runs with **all** of its settings: topK and the temperature are passed with each
+query, and the others select an llm4s pipeline built for (and cached by) the group's settings, so a
+prompt or fusion experiment really compares two pipelines. The logged config snapshot records what
+each query ran with.
 
 ### Warm Parameters
 

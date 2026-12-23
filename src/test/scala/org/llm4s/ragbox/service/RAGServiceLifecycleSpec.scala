@@ -2,7 +2,7 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
-import org.llm4s.ragbox.testkit.{InMemoryChunkStore, InMemoryDocumentRegistry, TestFixtures}
+import org.llm4s.ragbox.testkit.{InMemoryChunkStore, InMemoryDocumentRegistry, StubSearchIndex, TestFixtures}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -18,7 +18,7 @@ class RAGServiceLifecycleSpec extends AnyFlatSpec with Matchers {
       override def close(): IO[Unit] = IO(closed.set(true))
     }
     val service = new RAGService(
-      TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, documentLock = lock
+      TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, new StubSearchIndex, documentLock = lock
     )
 
     service.close().unsafeRunSync()
@@ -27,7 +27,7 @@ class RAGServiceLifecycleSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "stop the RAG instance from being built afterwards" in {
-    val service = new RAGService(TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore)
+    val service = new RAGService(TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, new StubSearchIndex)
     service.close().unsafeRunSync()
 
     service.rag.attempt.unsafeRunSync().left.map(_.getMessage) shouldBe Left("RAG service is closed")

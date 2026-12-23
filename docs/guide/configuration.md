@@ -54,7 +54,6 @@ PostgreSQL with pgvector is required for vector storage.
 | `DATABASE_URL` | - | Alternative: full connection URL (overrides the settings above) |
 | `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup (see below) |
-| `PERMISSIONS_REQUIRED` | `false` | Fail startup if permission-based RAG cannot be initialized (see below) |
 
 ### Schema migrations
 
@@ -111,19 +110,6 @@ Format: `postgresql://[user[:password]@]host[:port][/database][?params]`
 
 Every database consumer (document registry, vector store, permission search
 index, auth, analytics) uses the same effective connection settings.
-
-### Permission-based RAG
-
-At startup the server initializes a permission-aware search index. If that fails
-(for example the database is unreachable or the schema cannot be migrated), the
-default behaviour is to log a warning and fall back to **legacy mode, in which
-queries ignore all document permissions**. Access tokens restricted to collections get
-`403` from search, query and chat in that mode. The startup log always states the
-actual mode (`Permission-based RAG: enabled` or `Permission-based RAG: DISABLED`).
-
-Set `PERMISSIONS_REQUIRED=true` (HOCON `permissions.required`) to make this a
-startup failure instead. This is recommended for any deployment that relies on
-document permissions.
 
 ---
 
@@ -233,10 +219,6 @@ embedding provider). See [Chunking](chunking.md).
 
 Search is hybrid: vectors in pgvector and BM25 keywords in PostgreSQL full-text search
 (llm4s `RAGConfig.withPgHybrid`), so the keyword index survives restarts.
-
-**Permission mode** searches the same way: fusion, keyword search, reranking and query transforms
-all apply to permission-filtered search, whose keyword half is PostgreSQL full-text search over
-the permission index's own table.
 
 ### Reranking
 
@@ -415,8 +397,8 @@ See [Authentication Guide](authentication.md) for detailed setup.
 ### OAuth / OIDC (`AUTH_MODE=oauth`)
 
 OAuth is configured only when `OAUTH_CLIENT_ID` is set; `AUTH_MODE=oauth` then also needs
-`OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI`, and permission mode (the groups claim maps to
-principals). See [OAuth configuration](../oauth-configuration.md) for provider walkthroughs.
+`OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI` (the groups claim maps to principals). See [OAuth
+configuration](../oauth-configuration.md) for provider walkthroughs.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -826,9 +808,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 - **Unchanged documents are not re-embedded,** including after a restart. Content hashes are
   kept in PostgreSQL. Documents deleted at a source while the server was down are removed on
   that source's next run.
-- **New `metadata` in a source's configuration reaches only new and changed documents.** In permission
-  mode another `collection` moves the unchanged ones too, which embeds them again; without permission
-  mode they stay where they are.
+- **New `metadata` in a source's configuration reaches only new and changed documents.** Another
+  `collection` moves the unchanged ones too, which embeds them again.
 - **A document that fails to update keeps its indexed version** when it cannot be read or
   embedded. The source's next run tries it again.
 - **Source names must stay stable.** A source's `name` identifies its documents. If you rename

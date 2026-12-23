@@ -8,7 +8,7 @@ import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.implicits._
-import org.llm4s.rag.permissions.{CollectionConfig, CollectionPath}
+import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.config.{DatabaseConfig, RuntimeConfigManager, RuntimeSettings}
 import org.llm4s.ragbox.model._
@@ -46,7 +46,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   "A runtime topK change" should "apply to the next query, without a restart" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val (before, after, searched) = run(liveService(db, permissions = false, llm = Some(llm)).use { live =>
+    val (before, after, searched) = run(liveService(db, llm = Some(llm)).use { live =>
       for {
         _ <- ingestAnimals(live.service)
         before <- live.service.queryWithAnswer("animal wild", topK = None)
@@ -62,7 +62,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   it should "still yield to a topK passed with the call" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val results = run(liveService(db, permissions = false).use { live =>
+    val results = run(liveService(db).use { live =>
       ingestAnimals(live.service) *>
         live.runtime.update(RuntimeConfigUpdateRequest(topK = Some(2))) *>
         live.service.search("animal wild", topK = Some(4))
@@ -73,7 +73,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   "A runtime system prompt change" should "be the system prompt of the next /query answer" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    val (first, second) = run(liveService(db, permissions = false, llm = Some(llm)).use { live =>
+    val (first, second) = run(liveService(db, llm = Some(llm)).use { live =>
       for {
         _ <- ingestAnimals(live.service)
         _ <- live.service.queryWithAnswer("zebra", topK = Some(1))
@@ -86,29 +86,14 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     second shouldBe "Answer like a pirate."
   }
 
-  it should "apply in permission mode too" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    val llm = FakeLLM()
-    val prompt = run(liveService(db, permissions = true, llm = Some(llm)).use { live =>
-      for {
-        _ <- live.service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have stripes.")
-        _ <- live.runtime.update(RuntimeConfigUpdateRequest(systemPrompt = Some("Be brief.")))
-        _ <- live.service.queryWithPermissionsAndAnswer(
-          "zebras", org.llm4s.rag.permissions.UserAuthorization.Anonymous, "*", topK = Some(1)
-        )
-      } yield systemPromptOfLastAnswer(llm)
-    })
-    prompt shouldBe "Be brief."
-  }
-
   "A runtime temperature and system prompt change" should "apply to the next chat answer" in withContainers { pg =>
     val db = freshDatabase(pg)
     val llm = FakeLLM()
-    run(liveService(db, permissions = false, llm = Some(llm)).use { live =>
+    run(liveService(db, llm = Some(llm)).use { live =>
       for {
         _ <- ingestAnimals(live.service)
         _ <- live.runtime.update(RuntimeConfigUpdateRequest(llmTemperature = Some(0.2), systemPrompt = Some("Chat prompt.")))
-        _ <- live.service.chatAnswer("zebra?", Seq.empty, permissions = None, topK = Some(1))
+        _ <- live.service.chatAnswer("zebra?", Seq.empty, UserAuthorization.Admin, "*", topK = Some(1))
       } yield ()
     })
     val (conversation, options) = llm.requests.last
@@ -118,11 +103,11 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   "Runtime settings" should "survive a restart, and follow the configuration file again once set back to it" in withContainers { pg =>
     val db = freshDatabase(pg)
-    run(liveService(db, permissions = false).use { live =>
+    run(liveService(db).use { live =>
       live.runtime.update(RuntimeConfigUpdateRequest(topK = Some(3), systemPrompt = Some("Persisted."), chunkSize = Some(800)))
     })
 
-    val (restored, lastModified, searched) = run(liveService(db, permissions = false).use { live =>
+    val (restored, lastModified, searched) = run(liveService(db).use { live =>
       for {
         current <- live.runtime.get
         _ <- ingestAnimals(live.service)
@@ -134,7 +119,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     searched.results should have size 3
 
     // Back to the configuration file's value: no stored row, so a file change would apply again
-    run(liveService(db, permissions = false).use(_.runtime.update(RuntimeConfigUpdateRequest(topK = Some(5)))))
+    run(liveService(db).use(_.runtime.update(RuntimeConfigUpdateRequest(topK = Some(5)))))
     val storedFields = run(connect(db).use { conn =>
       IO.blocking(Using.resource(conn.createStatement()) { stmt =>
         val rs = stmt.executeQuery("SELECT field FROM runtime_config ORDER BY field")
@@ -146,22 +131,19 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   it should "ignore a stored value that is no longer valid" in withContainers { pg =>
     val db = freshDatabase(pg)
-    run(liveService(db, permissions = false).use(_.runtime.update(RuntimeConfigUpdateRequest(rrfK = Some(10)))))
+    run(liveService(db).use(_.runtime.update(RuntimeConfigUpdateRequest(rrfK = Some(10)))))
     run(connect(db).use { conn =>
       IO.blocking(Using.resource(conn.createStatement())(_.execute("UPDATE runtime_config SET value = 'lots' WHERE field = 'rrfK'")))
     })
-    val restored = run(liveService(db, permissions = false).use(_.runtime.get))
+    val restored = run(liveService(db).use(_.runtime.get))
     restored.config.rrfK shouldBe 60
   }
 
-  "An update response" should "report every query setting as effective immediately, in permission mode too" in withContainers { pg =>
+  "An update response" should "report every query setting as effective immediately" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val (plain, permission) = run(
-      liveService(db, permissions = false).use(_.runtime.update(RuntimeConfigUpdateRequest(llmTemperature = Some(0.1), rrfK = Some(10))))
-        .flatMap(p => liveService(freshDatabase(pg), permissions = true).use(_.runtime.update(RuntimeConfigUpdateRequest(rrfK = Some(10)))).map(p -> _))
-    )
-    (plain.changes ++ permission.changes).map(_.field).sorted shouldBe Seq("llmTemperature", "rrfK", "rrfK")
-    (plain.changes ++ permission.changes).foreach { change =>
+    val changes = run(liveService(db).use(_.runtime.update(RuntimeConfigUpdateRequest(llmTemperature = Some(0.1), rrfK = Some(10))))).changes
+    changes.map(_.field).sorted shouldBe Seq("llmTemperature", "rrfK")
+    changes.foreach { change =>
       change.effectiveImmediately shouldBe true
       change.note shouldBe None
     }
@@ -173,7 +155,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   /** Two servers over `db`, neither checking for the other's changes unless the test does. */
   private def twoServers(db: DatabaseConfig, llm: Option[FakeLLM] = None): Resource[IO, (LiveService, LiveService)] =
-    (liveService(db, permissions = false), liveService(db, permissions = false, llm = llm)).tupled
+    (liveService(db), liveService(db, llm = llm)).tupled
 
   private def sql(db: DatabaseConfig)(statement: String): IO[Unit] =
     connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(statement))).void)
@@ -368,9 +350,10 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   "A collection's chunking config" should "change the chunks of documents ingested into it" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val (inSmall, inPlain) = run(liveService(db, permissions = false).use { live =>
+    val (inSmall, inPlain) = run(liveService(db).use { live =>
       for {
         _ <- live.collectionConfigs.put(CollectionChunkingConfig("small", targetSize = Some(150), maxSize = Some(200), overlap = Some(0)))
+        _ <- createPublic(live.service, "small", "plain")
         _ <- live.service.ingestDocument(longDocument, "in-small", Map("collection" -> "small"))
         _ <- live.service.ingestDocument(longDocument, "in-plain", Map("collection" -> "plain"))
         small <- chunkCount(live.service, "in-small")
@@ -381,12 +364,12 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     inSmall should be > inPlain * 2
   }
 
-  it should "apply in permission mode, and through the runtime chunk size elsewhere" in withContainers { pg =>
+  it should "apply to that collection only, and the runtime chunk size elsewhere" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val (inSmall, inDefault, afterRuntimeChange) = run(liveService(db, permissions = true).use { live =>
+    val (inSmall, inDefault, afterRuntimeChange) = run(liveService(db).use { live =>
       for {
         _ <- live.collectionConfigs.put(CollectionChunkingConfig("small", targetSize = Some(150), maxSize = Some(200), overlap = Some(0)))
-        _ <- IO.blocking(live.service.collections.get.create(CollectionConfig(CollectionPath.unsafe("small"))))
+        _ <- createPublic(live.service, "small")
         _ <- live.service.ingestWithPermissions("small", "in-small", longDocument)
         _ <- live.service.ingestWithPermissions(RAGService.DefaultCollection, "in-default", longDocument)
         small <- chunkCount(live.service, "in-small")
@@ -403,13 +386,14 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   it should "match file-type overrides case-insensitively, saved through the API as '.MD'" in withContainers { pg =>
     val db = freshDatabase(pg)
     val markdown = "# Zebras\n\nZebras have stripes.\n\n## Habitat\n\nZebras live in Africa.\n"
-    val (status, stored, effective, headings) = run(liveService(db, permissions = false).use { live =>
+    val (status, stored, effective, headings) = run(liveService(db).use { live =>
       val routes = CollectionConfigRoutes.routes(live.collectionConfigs, live.service.getDocumentRegistry, live.runtime, Access.of(live.service, _)).asAdmin.orNotFound
       val body = CollectionConfigUpdateRequest(strategy = Some("simple"), fileTypeStrategies = Some(Map(".MD" -> "markdown")))
       for {
         response <- routes.run(Request[IO](Method.PUT, uri"/api/v1/collections/docs/config").withEntity(body.asJson))
         stored <- live.collectionConfigs.get("docs")
         effective <- live.service.effectiveChunking(Some("docs"), Some("Guide.MD"))
+        _ <- createPublic(live.service, "docs")
         _ <- live.service.ingestDocument(markdown, "guide", Map("collection" -> "docs", "filename" -> "Guide.MD"))
         chunks <- live.service.getDocumentChunks("guide")
       } yield (response.status, stored, effective, chunks.toSeq.flatMap(_.chunks).flatMap(_.chunkMetadata.headings))
@@ -422,7 +406,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
 
   "Saving a collection config" should "validate it against the effective values" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val responses = run(liveService(db, permissions = false).use { live =>
+    val responses = run(liveService(db).use { live =>
       val routes = CollectionConfigRoutes.routes(live.collectionConfigs, live.service.getDocumentRegistry, live.runtime, Access.of(live.service, _)).asAdmin.orNotFound
       def put(body: CollectionConfigUpdateRequest): IO[(Status, String)] =
         routes.run(Request[IO](Method.PUT, uri"/api/v1/collections/c/config").withEntity(body.asJson))

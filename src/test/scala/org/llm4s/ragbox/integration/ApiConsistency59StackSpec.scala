@@ -17,7 +17,7 @@ import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
 
 /**
- * The follow-ups of #59 through the FULL application stack (permission mode over pgvector, the
+ * The follow-ups of #59 through the FULL application stack (over pgvector, the
  * API key as administrator, a configured ingestion source named `wiki`): 404s for missing
  * collections, the sync listing's `source` field and filter, API sync sources that collide with
  * ingestion sources, the similarity threshold in the query-log snapshot, and clearing fields
@@ -47,7 +47,7 @@ class ApiConsistency59StackSpec extends AnyFlatSpec with Matchers with PgVectorF
       )
       (for {
         ds <- pool(db)
-        rag <- permissionService(db, llm = Some(llm))
+        rag <- ragService(db, llm = Some(llm))
         app <- RagboxApp.resource(config, ds, rag)
       } yield app).use { ragbox =>
         WebSocketBuilder2[IO].flatMap(wsb => test(Fixture(ragbox.httpApp(wsb))))
@@ -258,8 +258,7 @@ class ApiConsistency59StackSpec extends AnyFlatSpec with Matchers with PgVectorF
       logged._2.hcursor.downField("configSnapshot").get[Double]("similarityThreshold") shouldBe Right(0.25)
       loggedWithout._2.hcursor.downField("configSnapshot").get[Option[Double]]("similarityThreshold") shouldBe Right(None)
       loggedWithout._2.hcursor.downField("configSnapshot").get[Int]("topK").isRight shouldBe true
-      // Permission mode searches as plain mode does: fusion, rrfK and reranking apply, and the
-      // snapshot records them, with the temperature the answer was generated at
+      // The snapshot records fusion, rrfK and reranking, with the temperature the answer was generated at
       val snapshot = loggedWithout._2.hcursor.downField("configSnapshot")
       snapshot.get[String]("searchMode") shouldBe Right("hybrid")
       snapshot.get[String]("fusionStrategy") shouldBe Right("rrf")
