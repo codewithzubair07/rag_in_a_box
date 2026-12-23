@@ -136,7 +136,7 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
           }
         }
         entries = generate(400, ids)
-        _ <- entries.toList.traverse_(service.getDocumentRegistry.put)
+        _ <- entries.toList.traverse_(service.getDocumentRegistry.put(_))
         users <- List(alice -> aliceAuth, bob -> bobAuth).traverse { case (user, auth) =>
           IO.blocking(collections.findAccessible(auth, CollectionPattern.All).toOption.get.map(_.path.value).toSet).map { accessible =>
             user -> ((e: DocumentEntry) =>
@@ -175,7 +175,7 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
           .withEntity(Json.obj("keepDocumentIds" -> keep.asJson, "dryRun" -> true.asJson, scope))).flatMap(_.as[Json])
       def pruned(answer: Json): Seq[String] = answer.hcursor.get[Seq[String]]("prunedIds").toOption.get
       for {
-        _ <- entries.toList.traverse_(service.getDocumentRegistry.put)
+        _ <- entries.toList.traverse_(service.getDocumentRegistry.put(_))
         _ <- callers.traverse_ { case (caller, admits) =>
           List("api", "wiki", "none-such").traverse_ { source =>
             dryRun(caller, "source" -> source.asJson).map { answer =>
@@ -200,7 +200,7 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     ragService(freshDatabase(pg)).use { service =>
       val entries = generate(100, Seq(1))
       for {
-        _ <- entries.toList.traverse_(service.getDocumentRegistry.put)
+        _ <- entries.toList.traverse_(service.getDocumentRegistry.put(_))
         pages <- (1 to 15).toList.traverse(p => get(service, TestAuth.Admin, Map("page" -> p.toString, "pageSize" -> "7")))
         last <- get(service, TestAuth.Admin, Map("page" -> Int.MaxValue.toString, "pageSize" -> "500"))
         nul <- List("search", "collection").traverse(p => get(service, TestAuth.Admin, Map(p -> "a\u0000b")))

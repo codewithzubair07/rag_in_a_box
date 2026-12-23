@@ -19,8 +19,10 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def get(documentId: String): IO[Option[DocumentEntry]] =
     IO.pure(documents.get(documentId))
 
-  override def put(entry: DocumentEntry): IO[Unit] =
-    IO(documents.update(entry.documentId, entry))
+  override def put(entry: DocumentEntry, text: Option[String]): IO[Unit] = IO {
+    val stored = text.isDefined || documents.get(entry.documentId).exists(e => e.textStored && e.contentHash == entry.contentHash)
+    documents.update(entry.documentId, entry.copy(textStored = stored))
+  }
 
   override def remove(documentId: String): IO[Unit] =
     IO(documents.remove(documentId)).void
@@ -69,8 +71,9 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def countByCollection(collection: String): IO[Int] =
     IO.pure(documents.values.count(_.collection.contains(collection)))
 
-  override def setAllHashes(contentHash: String): IO[Unit] =
-    IO(documents.mapValuesInPlace((_, entry) => entry.copy(contentHash = contentHash))).void
+  override def removeText(documentId: Option[String], contentHash: String): IO[Unit] =
+    IO(documents.mapValuesInPlace((id, entry) =>
+      if (documentId.forall(_ == id)) entry.copy(contentHash = contentHash, textStored = false) else entry)).void
 
   override def clear(): IO[Unit] =
     IO(documents.clear())

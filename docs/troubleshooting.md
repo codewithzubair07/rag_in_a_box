@@ -310,6 +310,7 @@ curl -X POST http://localhost:8080/api/v1/documents \
 1. **Request too large (413):**
    - Increase `MAX_BODY_SIZE_MB`
    - Split large documents
+   - `400` with `Document text too large`: the text is over `MAX_DOCUMENT_TEXT_MB`
 
 2. **Rate limited (429):**
    - Wait and retry (the response has a `Retry-After` header)

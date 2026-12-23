@@ -521,6 +521,21 @@ The limit applies to every request body, whatever the method: a larger `Content-
 refused up front, and bodies without one (chunked) are counted as they are read. Either way the
 answer is `413 Payload Too Large`.
 
+### Document Text Size
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MAX_DOCUMENT_TEXT_MB` | `50` | Longest text of one document, in MB (bytes of UTF-8, not characters), from 1 to 500 |
+
+The server [stores the text](../production-deployment.md#stored-texts) of each document. This limit
+protects the database and the server's memory from a single huge document. It applies to the extracted
+text, not the file, wherever the document comes from, and is checked before anything is embedded:
+
+- The API answers `400`. For documents sent through the API there is also a fixed limit of 10 MB of text, so
+  this setting matters there only when it is lower.
+- A run of an ingestion source counts the document as failed, logs why, and goes on. A version that is
+  already indexed is kept.
+
 ### Query Log Retention
 
 | Variable | Default | Description |

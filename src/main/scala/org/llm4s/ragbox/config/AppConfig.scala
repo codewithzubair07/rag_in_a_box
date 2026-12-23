@@ -28,7 +28,8 @@ final case class AppConfig(
   security: SecurityConfig,
   metrics: MetricsConfig,
   production: ProductionConfig,
-  queryLog: QueryLogConfig = QueryLogConfig()
+  queryLog: QueryLogConfig = QueryLogConfig(),
+  documents: DocumentsConfig = DocumentsConfig()
 ) {
   /**
    * Validate the configuration.
@@ -163,6 +164,10 @@ final case class AppConfig(
 
     queryLog.retentionDays.filter(_ < 1).foreach { days =>
       errors += s"QUERY_LOG_RETENTION_DAYS must be at least 1 (got $days); leave it unset to keep query logs forever"
+    }
+
+    if (documents.maxTextMb < 1 || documents.maxTextMb > DocumentsConfig.MaxTextMbLimit) {
+      errors += s"MAX_DOCUMENT_TEXT_MB must be from 1 to ${DocumentsConfig.MaxTextMbLimit} (got ${documents.maxTextMb})"
     }
 
     errors.toList
@@ -583,6 +588,24 @@ final case class QueryLogConfig(
 )
 
 /**
+ * Document settings.
+ *
+ * @param maxTextMb longest text of one document, in MB of UTF-8, whatever the document comes from
+ */
+final case class DocumentsConfig(
+  maxTextMb: Int = DocumentsConfig.DefaultMaxTextMb
+) {
+  def maxTextBytes: Long = maxTextMb.toLong * 1024 * 1024
+}
+
+object DocumentsConfig {
+  val DefaultMaxTextMb: Int = 50
+
+  /** PostgreSQL holds at most 1 GB in one value, and takes at most 1 GB with one statement. */
+  val MaxTextMbLimit: Int = 500
+}
+
+/**
  * Production hardening configuration.
  */
 final case class ProductionConfig(
@@ -838,6 +861,9 @@ object AppConfig {
       queryLog = QueryLogConfig(
         // A value that is not a number fails startup, rather than silently keeping entries forever
         retentionDays = getOptionalString(config, "query-log.retention-days").map(_ => config.getInt("query-log.retention-days"))
+      ),
+      documents = DocumentsConfig(
+        maxTextMb = getOptionalString(config, "documents.max-text-mb").fold(DocumentsConfig.DefaultMaxTextMb)(_ => config.getInt("documents.max-text-mb"))
       )
     )
   }

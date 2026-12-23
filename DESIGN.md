@@ -200,7 +200,8 @@ take the caller's principal and turn it into the authorization everything they r
   (`CollectionConfigRegistry.getEffective`: file-type override → collection config → runtime
   settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument`), then record its
   chunks in the **`ChunkStore`** (for visibility) and the document with its content hash in the
-  **`DocumentRegistry`**. Unchanged content is skipped. An update deletes nothing before the new
+  **`DocumentRegistry`**, together with its full text (see [Persistence](#persistence)). Unchanged
+  content is skipped. An update deletes nothing before the new
   version is embedded, so when embedding fails the old version stays searchable. While the stores
   change, the registered hash is `incomplete`, so an update that stops part way is indexed again by
   the next upsert.
@@ -268,7 +269,7 @@ retires the old pipeline in the pool.
 
 | Table | Owner component |
 |---|---|
-| `document_registry`, `sync_status` | `PgDocumentRegistry` (content hashes, owning source, sync time) |
+| `document_registry`, `sync_status` | `PgDocumentRegistry` (content hashes, full texts, owning source, sync time) |
 | `chunk_registry` | `PgChunkStore` |
 | `runtime_config`, `config_history` | `RuntimeConfigManager` |
 | `collection_configs` | `PgCollectionConfigRegistry` |
@@ -277,6 +278,20 @@ retires the old pipeline in the pool.
 | `experiments` | `ExperimentRegistry` |
 | `chat_sessions`, `chat_messages` | `ChatSessionRegistry` |
 | `oauth_sessions`, `oauth_auth_state` | `PgSessionRegistry` (`OAUTH_SESSION_STORAGE=postgresql`) |
+
+**The text of each document** is in `document_registry.full_text`, with a `revision` from a database
+sequence. Searches still use only the chunks; no endpoint returns the text.
+
+- It is written in the last step of an ingest, in the same statement as the content hash. So a failed
+  embedding changes nothing, and a write that stops later leaves the old text and the hash
+  `incomplete`.
+- `text_hash` is the content hash that the text was stored for. **The text is that of the indexed version
+  only if `text_hash = content_hash`.** A server from before texts were stored writes the
+  one but not the other, so its writes make the old text invalid.
+- An unchanged document without a valid text gets it, and is not embedded again.
+- A delete removes the text first. `PgDocumentRegistry` never selects the text.
+- `MAX_DOCUMENT_TEXT_MB` limits it, checked before anything is embedded.
+- PostgreSQL cannot store the character U+0000, so it is left out.
 
 ## Evaluation
 
