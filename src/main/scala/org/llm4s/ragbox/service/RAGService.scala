@@ -507,7 +507,7 @@ object RAGService {
       // collection by earlier versions are unsearchable until moved into one.
       migrated <- service.ensureDefaultCollection
       _ <- IO.whenA(migrated > 0)(
-        IO(logger.info(s"Moved $migrated vectors without a collection into theirs, or '$DefaultCollection'"))
+        IO(logger.info(s"Moved $migrated vectors indexed without permissions to the collection their document names, or '$DefaultCollection'"))
       )
       _ <- service.documents.registerUnregistered
       restored <- service.documents.restoreReaders

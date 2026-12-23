@@ -197,7 +197,7 @@ A series with labels appears when there is something to report: `llm4s_*` with t
 - **Dropped chunks.** What a search finds is checked against the stored documents: a chunk is left out if
   its document is deleted, in another collection, or closed to the caller. A few while documents change are
   normal. If the number keeps rising, the index and the documents disagree: the log names documents, at
-  most once a minute. Send them again, or delete them by id. A chunk found by meaning and by keywords counts twice.
+  most once a minute. Delete them by id and send them again. A chunk found by meaning and by keywords counts twice.
 - **Ingestion.** `source` is the name of a configured source, or `api:directory` or `api:url` for all
   runs requested with `POST /api/v1/ingest/directory` or `/url`. `outcome` is `ok`, `error` or
   `cancelled`. As in the API, a run is `ok` when it reached its end, even if documents failed: watch

@@ -164,7 +164,7 @@ registered in the collection the chunk is in, and `readableTo` admits the caller
 - An access token searches as an administrator within its collections, so its limit is the collection check.
 - During an update only readers of both versions find the document, and during a move nobody does.
 - No registry entry means deleted. At startup `DocumentIngestion.registerUnregistered` registers what early
-  versions indexed without an entry.
+  versions indexed without an entry, and logs the documents whose entry names another collection than their vectors are in.
 - Dropped chunks are counted in `ragbox_search_chunks_dropped_total`. They are not replaced by others, so a search can
   return fewer than topK.
 

@@ -667,9 +667,12 @@ changes for you.
 - **The server does not start without the permission tables.** The error says why. The database needs the
   `vector` extension, and the database user must be allowed to create tables.
 - **Documents indexed without permissions are kept**, and move to a collection at the first start: the
-  one their metadata names under `collection`, or else `default`, which everybody may query. A named
+  one they were sent with (`collection`), or else `default`, which everybody may query. A named
   collection that does not exist is created for administrators only, and a warning names it: set
   [who may query it](/api/permissions#collections).
+- **Some users can stop finding documents.** If you ran without permissions and then with them on an earlier
+  version, that version moved these documents to `default`, whatever collection they named, so everybody
+  could find them. They now go to their collection at the first start, by the same rules.
 - **The server does not start if such a document names an impossible collection**, such as `HR files` or
   one that has sub-collections. Nothing is changed. The error names the collections and has the SQL to
   move their documents to `default`.
@@ -688,8 +691,10 @@ and up to ten ids:
 
 - **Not registered, from a configured source of an early version:** it is registered now, so it is still found, and also
   listed. A sync that deletes what it does not list can now delete it.
-- **Registered in another collection than its vectors are in:** it is registered where searches found it. Send it
-  again to move it.
+- **Registered in another collection than its vectors are in**, and not one of the [documents that move to their
+  collection](#always-permissions): nothing says which is right, so neither is changed, and searches no longer find
+  it. Delete it by id, and send it again if you still want it. Only sending it again is not enough: it can count as
+  unchanged.
 - **Deleted by an old version that left its vectors, or never completely indexed:** searches no longer find it. Delete it
   by id to remove the vectors, or send it again.
 
