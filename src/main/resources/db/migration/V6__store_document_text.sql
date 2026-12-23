@@ -5,9 +5,9 @@
 -- server from before this migration, which does not know these columns.
 -- revision is set from the sequence with each text. All are NULL for documents indexed earlier,
 -- until they are next written. No defaults, so that the table is not rewritten.
-CREATE SEQUENCE document_revision_seq;
+CREATE SEQUENCE IF NOT EXISTS document_revision_seq;
 
 ALTER TABLE document_registry
-    ADD COLUMN full_text TEXT,
-    ADD COLUMN text_hash TEXT,
-    ADD COLUMN revision BIGINT;
+    ADD COLUMN IF NOT EXISTS full_text TEXT,
+    ADD COLUMN IF NOT EXISTS text_hash TEXT,
+    ADD COLUMN IF NOT EXISTS revision BIGINT;
