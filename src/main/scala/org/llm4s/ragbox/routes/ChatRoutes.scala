@@ -293,16 +293,19 @@ object ChatRoutes {
     private val collectionPattern = Some(session.collectionPattern)
     private val userId = Some(PermissionContext.userId(principal))
 
-    /** Log the answer (under `queryId`, if given) and store it as the reply, linked to its query-log entry. */
+    /**
+     * Log the answer (under `queryId`, if given) and store it as the reply, linked to its query-log
+     * entry. An answer that cannot be logged is stored without the link.
+     */
     def storeAnswer(answer: QueryResponse, totalLatencyMs: Int, queryId: Option[String]): IO[ChatMessageRecord] =
-      QueryLogging.logAnswer(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, answer, id = queryId)
+      QueryLogging.attempt(QueryLogging.logAnswer(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, answer, id = queryId))
         .flatMap(logId => chatRegistry.addMessage(
           sessionId = session.id,
           role = "assistant",
           content = answer.answer,
           contexts = Some(answer.contexts),
           usage = answer.usage,
-          queryLogId = Some(logId)
+          queryLogId = logId
         ))
 
     /**
@@ -318,8 +321,8 @@ object ChatRoutes {
         logId <- error match {
           case _: InvalidRequestError => IO.pure(None)
           case e =>
-            QueryLogging.logFailure(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, e, id = queryId)
-              .attempt.map(_.toOption)
+            QueryLogging.attempt(
+              QueryLogging.logFailure(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, e, id = queryId))
         }
         reply <- chatRegistry.addMessage(
           sessionId = session.id,

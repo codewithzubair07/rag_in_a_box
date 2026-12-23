@@ -227,9 +227,9 @@ object QueryRoutes {
     plan: QueryPlan,
     result: Either[Throwable, QueryResponse]
   ): IO[Unit] =
-    (result match {
+    result match {
       case Right(queryResponse) =>
-        QueryLogging.logAnswer(
+        QueryLogging.attempt(QueryLogging.logAnswer(
           queryLogRegistry,
           queryText = question,
           collectionPattern = Some(collectionPattern),
@@ -240,10 +240,10 @@ object QueryRoutes {
           configSnapshot = plan.snapshot,
           variant = plan.variant,
           id = Some(queryId)
-        ).void
+        )).void
       case Left(_: InvalidRequestError) => IO.unit
       case Left(e) =>
-        QueryLogging.logFailure(
+        QueryLogging.attempt(QueryLogging.logFailure(
           queryLogRegistry,
           queryText = question,
           collectionPattern = Some(collectionPattern),
@@ -254,8 +254,8 @@ object QueryRoutes {
           configSnapshot = plan.snapshot,
           variant = plan.variant,
           id = Some(queryId)
-        ).void
-    }).attempt.void
+        )).void
+    }
 
   /**
    * Resolve experiment traffic routing for a query.
