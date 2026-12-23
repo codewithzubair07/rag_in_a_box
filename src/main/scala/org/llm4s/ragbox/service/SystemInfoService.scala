@@ -58,7 +58,12 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         dimensions = config.embedding.dimensions,
         changeability = ChangeabilityInfo.cold
       ),
-      llm = VisibilityLLMConfig(model = config.llm.model, temperature = current.llmTemperature, changeability = ChangeabilityInfo.hot),
+      llm = VisibilityLLMConfig(
+        model = config.llm.model,
+        temperature = current.llmTemperature,
+        changeability = ChangeabilityInfo.hot,
+        modelChangeability = ChangeabilityInfo.restart
+      ),
       rag = DetailedRAGConfigInfo(
         chunkingStrategy = ConfigSetting("chunkingStrategy", current.chunkingStrategy, ChangeabilityInfo.warm),
         chunkSize = ConfigSetting("chunkSize", current.chunkSize.toString, ChangeabilityInfo.warm),
@@ -79,7 +84,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
       runtimeConfigurable = RuntimeConfigurableInfo(
         hotSettings = RuntimeConfigManager.HotSettings,
         warmSettings = RuntimeConfigManager.WarmSettings,
-        coldSettings = Seq("embeddingProvider", "embeddingModel", "databaseHost", "databasePort")
+        coldSettings = Seq("embeddingProvider", "embeddingModel", "llmModel", "databaseHost", "databasePort")
       )
     )
   }

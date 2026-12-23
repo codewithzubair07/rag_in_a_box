@@ -6,9 +6,11 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.http4s._
 import org.http4s.circe._
+import org.http4s.circe.CirceEntityCodec._
 import org.http4s.implicits._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
+import org.llm4s.ragbox.model.DetailedConfigResponse
 import org.llm4s.ragbox.testkit.{MockRAGService, TestFixtures}
 
 class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
@@ -45,6 +47,15 @@ class VisibilityRoutesSpec extends AnyFlatSpec with Matchers {
     response.status shouldBe Status.Ok
     val body = response.as[String].unsafeRunSync()
     body should include("changeability")
+  }
+
+  it should "say that the LLM's temperature can change at runtime, but not its model" in {
+    val (routes, _) = createRoutes()
+
+    val llm = routes.orNotFound.run(Request[IO](Method.GET, uri"/api/v1/visibility/config"))
+      .flatMap(_.as[DetailedConfigResponse]).unsafeRunSync().llm
+    llm.changeability.canChangeAtRuntime shouldBe true
+    llm.modelChangeability.canChangeAtRuntime shouldBe false
   }
 
   // ============================================================
