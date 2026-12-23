@@ -60,6 +60,25 @@ Create the name of the service account to use
 {{- end }}
 
 {{/*
+The separate metrics port, empty when it is off
+*/}}
+{{- define "ragbox.metricsPort" -}}
+{{- if .Values.config.metrics.enabled }}{{ .Values.config.metrics.port | default "" }}{{ end }}
+{{- end }}
+
+{{/*
+Pod annotations: the prometheus.io/* ones, if a scraper without credentials can use them, and podAnnotations
+*/}}
+{{- define "ragbox.podAnnotations" -}}
+{{- $scrape := dict }}
+{{- $port := include "ragbox.metricsPort" . }}
+{{- if and .Values.config.metrics.enabled (or $port (not .Values.config.metrics.requireAuth)) }}
+{{- $scrape = dict "prometheus.io/scrape" "true" "prometheus.io/port" ($port | default (toString .Values.config.server.port)) "prometheus.io/path" "/metrics" }}
+{{- end }}
+{{- with merge dict (.Values.podAnnotations | default dict) $scrape }}{{ toYaml . }}{{ end }}
+{{- end }}
+
+{{/*
 Create the name of the secret
 */}}
 {{- define "ragbox.secretName" -}}

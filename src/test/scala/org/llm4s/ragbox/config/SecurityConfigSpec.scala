@@ -157,4 +157,16 @@ class SecurityConfigSpec extends AnyFlatSpec with Matchers {
     load("").metrics.requireAuth shouldBe true
     load("metrics.require-auth = false").metrics.requireAuth shouldBe false
   }
+
+  "METRICS_PORT" should "be off unless set, and refused when it cannot work" in {
+    load("").metrics.port shouldBe None
+    load("""metrics.port = "" """).metrics.port shouldBe None
+    a[com.typesafe.config.ConfigException] should be thrownBy load("metrics.port = nine")
+
+    def errors(extra: String) = load(extra).validate().filter(_.contains("METRICS_PORT"))
+    errors("metrics { enabled = true, port = 9090 }") shouldBe empty
+    errors("metrics { enabled = true, port = 0 }") should have size 1
+    errors("metrics { enabled = true, port = 9090 }, server.port = 9090") should have size 1
+    errors("metrics.port = 9090") should have size 1
+  }
 }

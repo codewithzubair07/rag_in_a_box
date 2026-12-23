@@ -52,6 +52,8 @@ lazy val root = (project in file("."))
       "org.llm4s" %% "llm4s-anthropic" % llm4sVersion,
       "org.llm4s" %% "llm4s-voyage" % llm4sVersion,
       "org.llm4s" %% "llm4s-ollama" % llm4sVersion,
+      // Prometheus metrics of the model calls, and the Prometheus client for ragbox's own
+      "org.llm4s" %% "llm4s-observability-prometheus" % llm4sVersion,
 
       // HTTP server
       "org.http4s" %% "http4s-ember-server" % "0.23.39",

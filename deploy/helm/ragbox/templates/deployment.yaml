@@ -23,8 +23,8 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        {{- with .Values.podAnnotations }}
-        {{- toYaml . | nindent 8 }}
+        {{- with include "ragbox.podAnnotations" . }}
+        {{- . | nindent 8 }}
         {{- end }}
       labels:
         {{- include "ragbox.selectorLabels" . | nindent 8 }}
@@ -48,6 +48,11 @@ spec:
             - name: http
               containerPort: {{ .Values.config.server.port }}
               protocol: TCP
+            {{- with include "ragbox.metricsPort" . }}
+            - name: metrics
+              containerPort: {{ . }}
+              protocol: TCP
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "ragbox.configmapName" . }}

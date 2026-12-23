@@ -5,6 +5,7 @@ import cats.syntax.all._
 import fs2.Stream
 import org.llm4s.chunking.ChunkingConfig
 import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.rag.RAG
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.auth.{PermissionContext, Principal}
@@ -43,6 +44,7 @@ import javax.sql.DataSource
  *                          chunked with the runtime settings
  * @param documentLock      what keeps writes of one document apart across servers; `create` uses
  *                          PostgreSQL advisory locks
+ * @param llmMetrics        where the answer LLM's calls are counted and timed
  */
 class RAGService(
   config: AppConfig,
@@ -53,10 +55,11 @@ class RAGService(
   dataSource: Option[DataSource] = None,
   runtimeSettings: Option[RuntimeSettings] = None,
   collectionConfigs: Option[CollectionConfigRegistry] = None,
-  documentLock: DocumentLock = DocumentLock.none
+  documentLock: DocumentLock = DocumentLock.none,
+  llmMetrics: MetricsCollector = MetricsCollector.noop
 ) {
 
-  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings)
+  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, llmMetrics)
   private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
   private val queries = new QueryService(pipelines)
   private val stats = new StatsService(pipelines, documentRegistry, chunkStore)
@@ -443,6 +446,7 @@ object RAGService {
    * @param collectionConfigs per-collection chunking configs
    * @param documentLock one writer per document; by default PostgreSQL advisory locks over
    *                     connections of their own to `config.database`
+   * @param llmMetrics where the answer LLM's calls are counted and timed
    */
   def create(
     config: AppConfig,
@@ -451,14 +455,15 @@ object RAGService {
     providerRegistry: ProviderRegistry = ProviderRegistry.default,
     runtimeSettings: Option[RuntimeSettings] = None,
     collectionConfigs: Option[CollectionConfigRegistry] = None,
-    documentLock: Option[DocumentLock] = None
+    documentLock: Option[DocumentLock] = None,
+    llmMetrics: MetricsCollector = MetricsCollector.noop
   ): IO[RAGService] =
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
       lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
       index <- RagPipelines.blockingResult(VectorIndex.withExactFallback(searchIndex, dataSource, config.database.tableName))
-      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
+      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, llmMetrics)
       // Ingests that name no collection need the default one, and vectors left without a
       // collection by earlier versions are unsearchable until moved into one.
       migrated <- service.ensureDefaultCollection

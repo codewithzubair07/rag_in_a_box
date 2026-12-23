@@ -10,12 +10,14 @@ import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.slf4j.Slf4jFactory
 import org.typelevel.log4cats.Logger
 import cats.effect.std.Supervisor
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.registry.PgCollectionConfigRegistry
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
 import org.llm4s.ragbox.ingestion.{IngestionScheduler, IngestionService}
+import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.service.RAGService
 
 import javax.sql.DataSource
@@ -120,15 +122,19 @@ object Main extends IOApp {
       runtimeConfigManager <- Resource.eval(RuntimeConfigManager(config, dbPool))
       collectionConfigRegistry <- Resource.eval(PgCollectionConfigRegistry(dbPool))
 
+      metrics = Option.when(config.metrics.enabled)(new AppMetrics)
+
       ragService <- Resource.make(RAGService.create(
-        config, dbPool, searchIndex, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry)
+        config, dbPool, searchIndex, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry),
+        llmMetrics = metrics.fold(MetricsCollector.noop)(_.llm)
       ))(_.close())
 
       // Registries, services, routes and the middleware stack (shared with the full-stack tests)
       app <- RagboxApp.resource(
         config, dbPool, ragService,
         runtimeConfigManager = Some(runtimeConfigManager),
-        collectionConfigRegistry = Some(collectionConfigRegistry)
+        collectionConfigRegistry = Some(collectionConfigRegistry),
+        metrics = metrics
       )
 
       // Background tasks use the pool and the app's components, so they end before those are released
@@ -137,6 +143,17 @@ object Main extends IOApp {
       // Parse host and port
       host = Host.fromString(config.server.host).getOrElse(host"0.0.0.0")
       port = Port.fromInt(config.server.port).getOrElse(port"8080")
+
+      _ <- (config.metrics.port.flatMap(Port.fromInt), app.metricsApp).tupled.traverse_ { case (metricsPort, metricsApp) =>
+        EmberServerBuilder.default[IO]
+          .withHost(host)
+          .withPort(metricsPort)
+          .withHttpApp(metricsApp)
+          // Not the default 30 seconds: a scraper keeps its connection open
+          .withShutdownTimeout(1.second)
+          .build
+          .evalTap(_ => logger.info(s"Metrics served without sign-in on http://${config.server.host}:$metricsPort/metrics"))
+      }
 
       // Released first: it stops accepting connections, then waits for open ones up to the timeout
       shutdownTimeout = config.production.shutdown.timeoutSeconds.seconds

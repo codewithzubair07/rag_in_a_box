@@ -198,6 +198,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 |----------|---------|-------------|
 | `METRICS_ENABLED` | `false` | Enable Prometheus metrics at /metrics |
 | `METRICS_REQUIRE_AUTH` | `true` | `/metrics` for administrators only; `false` makes it public |
+| `METRICS_PORT` | unset | Also serve `/metrics`, without sign-in, on this port; keep it internal |
 | `LOG_LEVEL` | `INFO` | Level for the `org.llm4s` loggers and the root logger (DEBUG, INFO, WARN, ERROR) |
 | `LOG_FORMAT` | `console` | Log format (console, json) |
 
@@ -452,41 +453,11 @@ scrape_configs:
 Set `METRICS_REQUIRE_AUTH=false` only if `/metrics` cannot be reached from untrusted networks
 (collection names appear in its labels).
 
-Metrics:
+Or set `METRICS_PORT` (for example `9090`): the same metrics on a port of their own, without sign-in
+and with nothing else on it. Keep that port inside your network or cluster: do not publish it, and
+do not route an ingress or load balancer to it.
 
-```
-# Build info, document and chunk counts
-ragbox_info
-ragbox_documents_total
-ragbox_chunks_total
-ragbox_vectors_total
-ragbox_collections_total
-ragbox_stats_available
-
-# Per-collection metrics
-ragbox_collection_documents{collection="..."}
-ragbox_collection_chunks{collection="..."}
-
-# Health status
-ragbox_healthy
-ragbox_ready
-ragbox_component_status{component="..."}
-
-# JVM metrics
-ragbox_jvm_memory_used_bytes{area="heap"}
-ragbox_jvm_memory_used_bytes{area="nonheap"}
-ragbox_jvm_memory_committed_bytes{area="..."}
-ragbox_jvm_memory_max_bytes{area="..."}
-ragbox_jvm_threads_current
-ragbox_jvm_threads_daemon
-ragbox_jvm_threads_peak
-ragbox_jvm_gc_collection_count_total{gc="..."}
-ragbox_jvm_gc_collection_seconds_total{gc="..."}
-
-# System
-ragbox_uptime_seconds
-ragbox_jvm_available_processors
-```
+All metrics are listed in the [API reference](api/health.md#metrics).
 
 ### Alerting
 
@@ -494,6 +465,7 @@ There is no bundled Grafana dashboard; useful alerts are:
 
 - `ragbox_ready == 0` - Service not ready
 - `ragbox_component_status{component="database"} == 0` - Database unreachable
+- `time() - ragbox_stats_last_refresh_timestamp_seconds > 300` - The counts and the readiness are out of date
 - `rate(ragbox_jvm_gc_collection_seconds_total[5m]) > 0.1` - High GC pressure
 
 ## Scaling

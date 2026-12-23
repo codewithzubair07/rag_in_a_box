@@ -1,5 +1,6 @@
 package org.llm4s.ragbox.routes
 
+import org.http4s.Uri
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -7,7 +8,7 @@ import java.nio.file.{Files, Path, Paths}
 import scala.jdk.CollectionConverters._
 
 /**
- * Keeps `admin-ui/public/openapi.yaml` in step with the HTTP routes.
+ * Keeps `admin-ui/public/openapi.yaml`, and [[RouteTemplates]], in step with the HTTP routes.
  *
  * The routes are read from the http4s DSL patterns in the Scala sources in `src/main/scala/.../routes`
  * (`case GET -> Root / "api" / "v1" / "documents" / id`), so a new route is picked up without
@@ -117,5 +118,37 @@ class OpenApiCoverageSpec extends AnyFlatSpec with Matchers {
   it should "only document routes that exist" in {
     val extra = specOperations -- routes
     assert(extra.isEmpty, s"Operations in $specFile with no matching route:${show(extra)}")
+  }
+
+  "RouteTemplates" should "list exactly the application's routes, and the admin UI" in {
+    val listed = RouteTemplates.all.map { case (method, template) =>
+      method.name.toLowerCase -> template.replaceAll("\\{[^}]*\\}", "{}")
+    }.toSet
+    val expected = routes ++ Set("get" -> "/admin", "get" -> "/admin/{}")
+    assert((expected -- listed).isEmpty, s"Routes missing from RouteTemplates:${show(expected -- listed)}")
+    assert((listed -- expected).isEmpty, s"RouteTemplates with no matching route:${show(listed -- expected)}")
+  }
+
+  it should "find each route by a path of it" in {
+    RouteTemplates.all.foreach { case (method, template) =>
+      withClue(s"$method $template: ") {
+        RouteTemplates.of(method, Uri.Path.unsafeFromString(template.replaceAll("\\{[^}]*\\}", "x%2Fy"))) shouldBe template
+      }
+    }
+  }
+
+  it should "tell overlapping routes apart, and give everything else one label" in {
+    def of(method: org.http4s.Method, path: String) = RouteTemplates.of(method, Uri.Path.unsafeFromString(path))
+    import org.http4s.Method.{GET, PATCH, POST}
+    of(GET, "/api/v1/collections/eng/backend/stats") shouldBe "/api/v1/collections/{collection}/stats"
+    of(POST, "/api/v1/collections/eng/backend/config/preview") shouldBe "/api/v1/collections/{collection}/config/preview"
+    of(GET, "/api/v1/collections/eng/backend") shouldBe "/api/v1/collections/{collection}"
+    of(GET, "/api/v1/collections/eng%2Fstats") shouldBe "/api/v1/collections/{collection}"
+    of(GET, "/api/v1/experiments/running") shouldBe "/api/v1/experiments/running"
+    of(GET, "/api/v1/documents/a/b") shouldBe RouteTemplates.Unmatched
+    of(GET, "/api/v1/query") shouldBe RouteTemplates.Unmatched
+    of(PATCH, "/health") shouldBe RouteTemplates.Unmatched
+    of(GET, "/healthy") shouldBe RouteTemplates.Unmatched
+    of(GET, "/admin/assets/app.js") shouldBe "/admin/{file}"
   }
 }

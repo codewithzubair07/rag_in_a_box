@@ -4,7 +4,9 @@ import org.llm4s.config.NamedProviderConfig
 import org.llm4s.llmconnect.LLMClient
 import org.llm4s.llmconnect.config.ProviderConfig
 import org.llm4s.llmconnect.model.{AssistantMessage, Completion, CompletionOptions, Conversation, StreamedChunk, TokenUsage}
+import org.llm4s.llmconnect.provider.MetricsRecording
 import org.llm4s.llmconnect.spi.{ProviderBuildContext, ProviderConfigContext, ProviderConfigSpec, ProviderDescriptor}
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.types.ProviderModelTypes.{BaseUrl, ModelName, ProviderId}
 import org.llm4s.types.Result
 
@@ -65,8 +67,11 @@ final class FakeLLM {
     } else answer
   }
 
-  private final class Client extends LLMClient {
-    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
+  private final class Client(protected val metrics: MetricsCollector) extends LLMClient with MetricsRecording {
+    override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] =
+      withMetrics(Id, Model, answered(conversation, options), _.usage, _ => None)
+
+    private def answered(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
       calls.add(conversation -> options)
       beforeAnswer()
       val content = reply(conversation)
@@ -118,7 +123,7 @@ final class FakeLLM {
       Right(Config(section.model, section.baseUrl))
     }
 
-    override def build(config: ProviderConfig, context: ProviderBuildContext): Result[LLMClient] = Right(new Client)
+    override def build(config: ProviderConfig, context: ProviderBuildContext): Result[LLMClient] = Right(new Client(context.metrics))
   }
 }
 
