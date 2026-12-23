@@ -75,7 +75,8 @@ The document goes to `collection` or, when that is missing, to the collection it
 under the key `collection`; with neither, to the default collection. If the two differ, the
 `collection` field wins. The caller must be allowed to use that collection (`403` otherwise), and
 the stored metadata names it. In permission mode, when only the metadata names a collection and that
-one does not exist or cannot hold documents, the document goes to the default collection.
+one does not exist or cannot hold documents, the document goes to the default collection. When the
+`collection` field names such a collection, the answer is `400`.
 
 ---
 

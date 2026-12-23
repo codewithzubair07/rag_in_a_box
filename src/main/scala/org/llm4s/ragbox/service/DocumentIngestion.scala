@@ -443,6 +443,12 @@ final class DocumentIngestion(
   ): IO[DocumentUploadResponse] =
     for {
       path <- DocumentIngestion.parsePath(collectionPath)
+      index <- IO.fromOption(pipelines.searchIndex)(new IllegalStateException("Ingesting into a collection needs a SearchIndex"))
+      // llm4s refuses these too, but only after the document is embedded, and not as the caller's mistake
+      _ <- blockingResult(index.collections.get(path)).flatMap {
+        case None => IO.raiseError(InvalidRequestError(s"Collection not found: ${path.value}"))
+        case Some(found) => IO.raiseUnless(found.isLeaf)(InvalidRequestError(s"Collection '${path.value}' cannot hold documents: it is not a leaf"))
+      }
       chunks <- chunkContent(documentId, content, metadata, Some(path.value))
       embeddings <- pipelines.embed(chunks.map(_.content))
       embedded = chunks.zip(embeddings).map { case (chunk, embedding) =>
@@ -453,7 +459,6 @@ final class DocumentIngestion(
           metadata = ChunkMetadata.toRecordMetadata(chunk.metadata)
         )
       }
-      index <- IO.fromOption(pipelines.searchIndex)(new IllegalStateException("Ingesting into a collection needs a SearchIndex"))
       // The registry records documents in the default collection with no collection, which is
       // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
       registeredCollection = Option.when(path.value != DefaultCollection)(path.value)
