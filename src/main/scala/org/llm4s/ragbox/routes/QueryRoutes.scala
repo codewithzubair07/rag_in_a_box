@@ -17,7 +17,7 @@ import org.llm4s.ragbox.validation.InputValidation
 /**
  * HTTP routes for query operations.
  *
- * Supports permission-aware queries when SearchIndex is available. The permission identity is
+ * Answers and results come only from documents the caller may read. The permission identity is
  * the authenticated [[Principal]] (see [[PermissionContext]]); request headers are never
  * trusted for it.
  *
@@ -31,10 +31,9 @@ object QueryRoutes {
 
   def routes(ragService: RAGService, queryLogRegistry: QueryLogRegistryBase, config: Option[AppConfig] = None, experimentService: Option[ExperimentService] = None): AuthedRoutes[Principal, IO] =
     // Access tokens need the `query` scope, and may only query collections they are restricted to
-    Authz.retrievalPaths(ragService, "/api/v1/query", "/api/v1/search")(AuthedRoutes.of[Principal, IO] {
+    Authz.retrievalPaths("/api/v1/query", "/api/v1/search")(AuthedRoutes.of[Principal, IO] {
 
     // POST /api/v1/query - Search and generate answer
-    // Supports permission-aware queries when SearchIndex is available
     case (req @ POST -> Root / "api" / "v1" / "query") as principal =>
       for {
         body <- req.as[QueryRequest]
@@ -64,7 +63,6 @@ object QueryRoutes {
       } yield response
 
     // POST /api/v1/search - Search without answer generation
-    // Supports permission-aware search when SearchIndex is available
     case (req @ POST -> Root / "api" / "v1" / "search") as principal =>
       for {
         body <- req.as[SearchRequest]
@@ -149,10 +147,10 @@ object QueryRoutes {
 
   /**
    * Plan a query: assign it to an experiment group if an experiment applies (see
-   * [[resolveExperimentRouting]]), then layer the group's config over the request's overrides.
-   * Every setting in the plan is applied, in permission mode too: topK, the temperature and the
-   * similarity threshold are passed with the call, the rest select the pipeline (see
-   * `RAGService.queryWithAnswer`). The snapshot records them all.
+   * [[resolveExperimentRouting]]), then layer the group's config over the request's overrides. Every
+   * setting in the plan is applied: topK, the temperature and the similarity threshold are passed
+   * with the call, the rest select the pipeline (see `RAGService.answer`). The snapshot records them
+   * all.
    */
   private def planQuery(ragService: RAGService, experimentService: Option[ExperimentService], body: QueryRequest): IO[QueryPlan] =
     resolveExperimentRouting(experimentService, body.experimentId, body.collection).map { routing =>
@@ -191,7 +189,7 @@ object QueryRoutes {
     }
 
   /**
-   * Answer the query as `plan` says, permission-filtered when a SearchIndex is available. Without
+   * Answer the query as `plan` says, from what `principal` may read. Without
    * `includeMetadata` the contexts carry no metadata (`documentId` and `chunkIndex` remain).
    */
   private def runQuery(

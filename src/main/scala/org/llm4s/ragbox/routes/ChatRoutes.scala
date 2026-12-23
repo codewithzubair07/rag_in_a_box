@@ -48,7 +48,7 @@ object ChatRoutes {
     config: Option[AppConfig] = None
   ): AuthedRoutes[Principal, IO] =
     // Access tokens need the `query` scope for chat, and may only chat over their collections
-    Authz.retrievalPaths(ragService, "/api/v1/chat")(AuthedRoutes.of[Principal, IO] {
+    Authz.retrievalPaths("/api/v1/chat")(AuthedRoutes.of[Principal, IO] {
 
     // ============================================================
     // Session Endpoints

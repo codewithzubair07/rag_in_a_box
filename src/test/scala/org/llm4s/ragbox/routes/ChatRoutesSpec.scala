@@ -66,8 +66,7 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private def chat(
     db: DatabaseConfig,
     historyMessages: Int = 10,
-    // Permission mode, where collection-restricted tokens may chat
-    rag: MockRAGService = new MockRAGService() { override def hasPermissions: Boolean = true },
+    rag: MockRAGService = MockRAGService(),
     logs: InMemoryQueryLogRegistry = InMemoryQueryLogRegistry()
   ): Resource[IO, Chat] =
     pool(db).evalMap(ds => ChatSessionRegistry(ds)).map { registry =>
@@ -460,9 +459,9 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       val rag = new MockRAGService() {
         override def chatAnswer(
           question: String, history: Seq[ChatTurn],
-          permissions: Option[(org.llm4s.rag.permissions.UserAuthorization, String)], topK: Option[Int]
+          auth: org.llm4s.rag.permissions.UserAuthorization, collectionPattern: String, topK: Option[Int]
         ): IO[QueryResponse] =
-          IO { clockChange = -1.hour.toMillis } *> super.chatAnswer(question, history, permissions, topK)
+          IO { clockChange = -1.hour.toMillis } *> super.chatAnswer(question, history, auth, collectionPattern, topK)
       }
       val runtime = IORuntime.builder().setScheduler(clock, () => ()).build()
       val logged = try chat(freshDatabase(pg), rag = rag).use { c =>
@@ -505,7 +504,7 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       val rag = new MockRAGService() {
         override def chatAnswer(
           question: String, history: Seq[ChatTurn],
-          permissions: Option[(org.llm4s.rag.permissions.UserAuthorization, String)], topK: Option[Int]
+          auth: org.llm4s.rag.permissions.UserAuthorization, collectionPattern: String, topK: Option[Int]
         ): IO[QueryResponse] = asked.complete(()) *> IO.never
       }
       val (session, messages, logCount) = run(chat(freshDatabase(pg), rag = rag).use { c =>

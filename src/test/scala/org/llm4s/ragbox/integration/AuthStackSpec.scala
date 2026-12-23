@@ -43,7 +43,7 @@ class AuthStackSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private def withApp[A](db: DatabaseConfig, security: SecurityConfig)(test: (HttpApp[IO], RagboxApp) => IO[A]): A =
     (for {
       ds <- pool(db)
-      rag <- permissionService(db)
+      rag <- ragService(db)
       app <- RagboxApp.resource(testConfig(db).copy(security = security), ds, rag)
     } yield app).use { app =>
       WebSocketBuilder2[IO].flatMap(wsb => test(app.httpApp(wsb), app))

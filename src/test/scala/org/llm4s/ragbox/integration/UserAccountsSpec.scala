@@ -51,7 +51,7 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private def withApp[A](db: DatabaseConfig, auth: AuthConfig = this.auth)(test: (HttpApp[IO], RagboxApp) => IO[A]): A =
     (for {
       ds <- pool(db)
-      rag <- permissionService(db)
+      rag <- ragService(db)
       app <- RagboxApp.resource(testConfig(db).copy(security = SecurityConfig(apiKey = None, auth = auth)), ds, rag)
     } yield app).use(app => WebSocketBuilder2[IO].flatMap(wsb => test(app.httpApp(wsb), app))).unsafeRunSync()
 

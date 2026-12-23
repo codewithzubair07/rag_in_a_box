@@ -370,10 +370,10 @@ final case class LLMConfigInfo(
 
 /**
  * @param searchMode     always `hybrid`: the pipeline's hybrid search, combined as
- *                       `fusionStrategy` says, in permission mode too. Earlier versions reported
- *                       `vector` in permission mode; kept for their clients
+ *                       `fusionStrategy` says. Versions before llm4s 1.0 could report `vector`;
+ *                       kept for their clients
  * @param fusionApplies  whether `fusionStrategy` and `rrfK` affect search: always true; kept
- *                       for clients of earlier versions, which reported false in permission mode
+ *                       for clients of those versions, which could report false
  * @param reranking      reranking strategy: none, cohere or llm
  * @param queryTransform pre-retrieval query transform: none or llm-rewrite
  */
@@ -570,11 +570,11 @@ object ErrorResponse {
  * Configuration snapshot for experiment tracking.
  * Records the effective configuration a query ran with - only the settings that applied.
  *
- * Entries logged by versions before llm4s 1.0 in permission mode, where search was vector-only
- * then, record `searchMode = vector-only` and no `fusionStrategy`, `rrfK` or `reranking`; and no
+ * Entries logged by versions before llm4s 1.0, where search could be vector-only,
+ * record `searchMode = vector-only` and no `fusionStrategy`, `rrfK` or `reranking`; and no
  * entry of those versions records a temperature, as `/query` answers took none.
  *
- * @param fusionStrategy the fusion strategy (none in those earlier permission-mode entries)
+ * @param fusionStrategy the fusion strategy (none in those earlier vector-only entries)
  * @param llmTemperature the temperature the answer was generated at
  * @param similarityThreshold the minimum chunk similarity the query applied (none: no threshold, or
  *                            `keyword_only` fusion, which has no similarities)
@@ -582,7 +582,7 @@ object ErrorResponse {
  * @param reranking the reranking strategy (`none`, `cohere` or `llm`); none in entries logged
  *                  before it was recorded
  * @param searchMode `hybrid`: the pipeline's hybrid search ran, combined as `fusionStrategy`
- *                   says, then reranked. `vector-only` in those earlier permission-mode entries;
+ *                   says, then reranked. `vector-only` in some of those earlier entries;
  *                   none in entries logged before it was recorded
  */
 final case class QueryConfigSnapshot(
@@ -601,7 +601,7 @@ object QueryConfigSnapshot {
   /** The pipeline's hybrid search, combined as the fusion strategy says, then reranked: every search setting applies. */
   val HybridSearch: String = "hybrid"
 
-  /** Entries logged in permission mode by versions before llm4s 1.0, where search was vector-only. */
+  /** Entries logged by versions before llm4s 1.0, where search could be vector-only. */
   val VectorOnlySearch: String = "vector-only"
 }
 

@@ -26,7 +26,6 @@ final case class AppConfig(
   security: SecurityConfig,
   metrics: MetricsConfig,
   production: ProductionConfig,
-  permissions: PermissionsConfig = PermissionsConfig(),
   queryLog: QueryLogConfig = QueryLogConfig()
 ) {
   /**
@@ -548,17 +547,6 @@ final case class MetricsConfig(
 )
 
 /**
- * Permission-based RAG configuration.
- *
- * @param required when true, startup fails if the permission-aware SearchIndex cannot be
- *                 created or its schema cannot be initialized, instead of silently falling
- *                 back to non-permission mode (where queries ignore all permissions).
- */
-final case class PermissionsConfig(
-  required: Boolean = false
-)
-
-/**
  * Query log settings.
  *
  * @param retentionDays delete query log entries older than this many days; None keeps them forever
@@ -694,6 +682,11 @@ object AppConfig {
     parseConfig(config)
   }
 
+  /** Whether the removed setting `PERMISSIONS_REQUIRED` / `permissions.required` is still set to false. */
+  def setsPermissionsRequiredFalse(config: Config = ConfigFactory.load(), env: Map[String, String] = sys.env): Boolean =
+    (env.get("PERMISSIONS_REQUIRED") ++ getOptionalString(config, "permissions.required"))
+      .exists(value => Set("false", "no", "off").contains(value.trim.toLowerCase))
+
   private[config] def parseConfig(config: Config): AppConfig = {
     AppConfig(
       server = ServerConfig(
@@ -808,10 +801,6 @@ object AppConfig {
           allowedOrigins = stringList(config, "production.cors.allowed-origins"),
           allowAllOrigins = Try(config.getBoolean("production.cors.allow-all-origins")).getOrElse(false)
         )
-      ),
-      permissions = PermissionsConfig(
-        // Not wrapped in Try: an invalid PERMISSIONS_REQUIRED value should fail loudly
-        required = config.hasPath("permissions.required") && config.getBoolean("permissions.required")
       ),
       queryLog = QueryLogConfig(
         // A value that is not a number fails startup, rather than silently keeping entries forever

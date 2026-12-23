@@ -46,15 +46,12 @@ import scala.concurrent.duration._
 final class RagPipelines(
   config: AppConfig,
   val providerRegistry: ProviderRegistry,
-  val searchIndex: Option[SearchIndex],
+  val searchIndex: SearchIndex,
   runtimeSettings: Option[RuntimeSettings]
 ) {
   import RagPipelines.blockingResult
 
   private given ProviderRegistry = providerRegistry
-
-  /** Permission mode: a [[SearchIndex]] is configured. */
-  val hasPermissions: Boolean = searchIndex.isDefined
 
   // Model metadata bundled with llm4s: resolves context windows for LLM configs, prices tokens,
   // and is required (as a given) when building LLM clients and the RAG pipeline.

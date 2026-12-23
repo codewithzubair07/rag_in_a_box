@@ -24,7 +24,7 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
                    │  Routes ──▶ RAGService ──▶ PipelinePool ──▶ llm4s RAG (Llm4sPipeline)                  │
                    │         │               ├─▶ ChunkingService / CollectionConfigRegistry                  │
                    │         │               ├─▶ DocumentRegistry, ChunkStore                                │
-                   │         │               └─▶ llm4s SearchIndex (permission mode)                         │
+                   │         │               └─▶ llm4s SearchIndex                                           │
                    │         ├─▶ IngestionService (+ IngestionScheduler, IngestionPolicy)                    │
                    │         ├─▶ ExperimentService, SuggestionService, QueryLogRegistry                      │
                    │         ├─▶ ChatSessionRegistry, RuntimeConfigManager                                   │
@@ -60,9 +60,8 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
 2. Create the **connection pool** (`db/ConnectionPool`, HikariCP, `DB_POOL_SIZE`).
 3. Run **Flyway migrations** (`db/Migrations`) unless `DB_MIGRATE_ON_START=false`;
    `--migrate-only` runs them and exits, for deploy jobs.
-4. Create the llm4s **`PgSearchIndex`** over the same pool (permission mode). If it cannot be
-   created, the server falls back to legacy mode with a warning, or fails when
-   `PERMISSIONS_REQUIRED=true`.
+4. Create the llm4s **`PgSearchIndex`** over the same pool, with its tables (collections, principals).
+   If that fails, the server does not start: every query depends on them for access control.
 5. Create `RuntimeConfigManager`, `PgCollectionConfigRegistry` and **`RAGService`**.
 6. `RagboxApp.resource` builds the rest (registries, services, OIDC components in oauth mode,
    rate limiters) and assembles the routes; `RagboxApp.httpApp` is what Ember serves. Tests
@@ -138,20 +137,18 @@ group members administrators. Provider presets: Google, Azure AD, Okta, Keycloak
   (`/collections`, `/config`, runtime-config history);
 - `requireScope` for access-token scopes (`documents:read`, `documents:write`, `sync:read`,
   `sync:write`, `query`, `admin`);
-- `retrievalPaths` for the groups that retrieve content (query, search, chat): the `query` scope,
-  and 403 for a collection-restricted token without permission mode
-  (`RAGService.requireRetrieval`, which the retrieval methods check too);
+- `retrievalPaths` for the groups that retrieve content (query, search, chat): the `query` scope;
 - `requireIngester` (sync: admin, or a token with the sync scope);
 - `requireCollection` / `requirePattern` for collection-restricted tokens.
 
 Reads are filtered rather than refused where it makes sense: non-admins see only the
 collections, documents and chat sessions they may see, and get 404 for the rest.
 
-**Retrieval permissions** come from llm4s: in permission mode every query runs with the caller's
-`UserAuthorization` (`auth/PermissionContext`), built from the principal's user and groups, so
-the search index only returns chunks from collections whose `queryableBy` admits them and
-documents whose `readableBy` does. Administrators query unrestricted. The document endpoints apply
-the same rule to registry entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
+**Retrieval permissions** come from llm4s: every query runs with the caller's `UserAuthorization`
+(`auth/PermissionContext`), built from the principal's user and groups, so the search index only
+returns chunks from collections whose `queryableBy` admits them and documents whose `readableBy`
+does. Administrators query unrestricted. The document endpoints apply the same rule to registry
+entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
 
 ## RAG pipeline
 
@@ -178,29 +175,27 @@ Experiments use the same pool: a variant with different settings gets its own pi
 
 ### `RAGService`
 
-The facade the routes use. It delegates to `RagPipelines` (runtime settings, LLM, embedder,
-chunkers and the `PipelinePool`, shared by the others), `DocumentIngestion` (ingest, upsert,
-delete, prune; chunk store and registry; permission-mode collections), `QueryService` (search,
-answers and chat replies with their metrics), `StatsService` (statistics, chunks, sync status)
-and `SystemInfoService` (health, readiness, config views, providers). Methods such as `answer`,
-`searchAs`, `chatAs` and `upsertAs` take the caller's principal and pick the permission-filtered
-or plain path, so routes never branch on the mode.
+The facade the routes use. It delegates to `RagPipelines` (runtime settings, LLM, embedder, chunkers
+and the `PipelinePool`, shared by the others), `DocumentIngestion` (ingest, upsert, delete, prune;
+chunk store and registry; collections), `QueryService` (search, answers and chat replies with their
+metrics), `StatsService` (statistics, chunks, sync status) and `SystemInfoService` (health,
+readiness, config views, providers). Methods such as `answer`, `searchAs`, `chatAs` and `upsertAs`
+take the caller's principal and turn it into the authorization everything they read is filtered by.
 
 - **Ingest**: chunk the document once, with the chunking its collection resolves to
   (`CollectionConfigRegistry.getEffective`: file-type override → collection config → runtime
-  settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument` in permission
-  mode, `RAG.ingestChunks` otherwise), then record its chunks in the **`ChunkStore`** (for
-  visibility) and the document with its content hash in the **`DocumentRegistry`**. Unchanged
-  content is skipped. An update deletes nothing before the new version is embedded, so when
-  embedding fails the old version stays searchable. While the stores change, the registered hash
-  is `incomplete`, so an update that stops part way is indexed again by the next upsert.
-- **Query**: `RAG.queryWithAnswer` (`queryWithPermissionsAndAnswer` in permission mode) through a
-  pooled pipeline, with the call's own top-K and completion options (the temperature), inside
-  `QueryMetricsTracing.collect`, which attributes llm4s trace events (stage durations, embedding
-  usage, completion usage, cost) to the request. The query log records latency per stage, tokens,
-  cost, the experiment variant and failures. A similarity threshold is llm4s's
-  `RAGQueryOptions.minScore`; `QueryService` converts it from the API's cosine to llm4s's
-  `(1 + cosine) / 2`, and vector-only scores back.
+  settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument`), then record its
+  chunks in the **`ChunkStore`** (for visibility) and the document with its content hash in the
+  **`DocumentRegistry`**. Unchanged content is skipped. An update deletes nothing before the new
+  version is embedded, so when embedding fails the old version stays searchable. While the stores
+  change, the registered hash is `incomplete`, so an update that stops part way is indexed again by
+  the next upsert.
+- **Query**: `RAG.queryWithPermissionsAndAnswer` through a pooled pipeline, with the call's own
+  top-K and completion options (the temperature), inside `QueryMetricsTracing.collect`, which
+  attributes llm4s trace events (stage durations, embedding usage, completion usage, cost) to the
+  request. The query log records latency per stage, tokens, cost, the experiment variant and
+  failures. A similarity threshold is llm4s's `RAGQueryOptions.minScore`; `QueryService` converts it
+  from the API's cosine to llm4s's `(1 + cosine) / 2`, and vector-only scores back.
 - **Chat**: the same call, with the session's recent messages (`RAG_CHAT_HISTORY_MESSAGES`) as
   its `history`.
 - **Streaming**: `/query/stream` and the chat message stream use the `...Streaming` form of the
@@ -209,9 +204,6 @@ or plain path, so routes never branch on the mode.
 - **Uploads**: `TikaDocumentExtractor` extracts text from PDF, DOCX, HTML and text formats.
 - All llm4s calls are synchronous, so they run on the blocking pool (`IO.blocking`, or
   `IO.interruptible` for a stream, so a client that disconnects ends the model call).
-
-Permission mode searches as plain mode does: fusion, keyword search, reranking and query
-rewriting all apply to `queryWithPermissions`.
 
 ### Runtime configuration
 
@@ -255,9 +247,9 @@ retires the old pipeline in the pool.
 - **llm4s owns** its tables: the vector table (`PG_TABLE_NAME`, default `rag_embeddings`), the
   keyword table and the permission tables (`llm4s_collections`, `llm4s_principals`, ...). It
   creates them after the migrations run.
-- **`VectorIndex`** creates llm4s's HNSW index on an empty vector table at startup, under an advisory
-  lock. In permission mode it also repeats a vector search without the index when it found fewer than
-  topK chunks: pgvector filters after its index scan, which gives up at a limit, so a user who may read
+- **`VectorIndex`** creates llm4s's HNSW index on an empty vector table at startup, under an
+  advisory lock. It also repeats a vector search without the index when it found fewer than topK
+  chunks: pgvector filters after its index scan, which gives up at a limit, so a user who may read
   few documents would lose results.
 
 | Table | Owner component |

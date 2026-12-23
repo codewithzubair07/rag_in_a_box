@@ -8,7 +8,6 @@ import org.http4s.circe._
 import org.http4s.dsl.io._
 import org.llm4s.ragbox.auth.{Principal, TokenScope}
 import org.llm4s.ragbox.model.ErrorResponse
-import org.llm4s.ragbox.service.RAGService
 
 /**
  * Authorization checks for routes that receive an authenticated [[Principal]].
@@ -88,17 +87,15 @@ object Authz {
 
   /**
    * For route groups that retrieve content (query, search, chat): every request whose path starts
-   * with one of `prefixes` needs the `query` scope and must pass [[RAGService.requireRetrieval]],
-   * before the routes run. The prefixes must belong to `routes` alone, since other requests pass
-   * straight through.
+   * with one of `prefixes` needs the `query` scope, checked before the routes run. The prefixes must
+   * belong to `routes` alone, since other requests pass straight through.
    */
-  def retrievalPaths(ragService: RAGService, prefixes: String*)(routes: AuthedRoutes[Principal, IO]): AuthedRoutes[Principal, IO] =
+  def retrievalPaths(prefixes: String*)(routes: AuthedRoutes[Principal, IO]): AuthedRoutes[Principal, IO] =
     Kleisli { (ar: AuthedRequest[IO, Principal]) =>
       val path = ar.req.pathInfo.renderString
-      if (!prefixes.exists(p => path == p || path.startsWith(p + "/"))) routes(ar)
-      else if (!ar.context.hasScope(TokenScope.Query))
+      if (prefixes.exists(p => path == p || path.startsWith(p + "/")) && !ar.context.hasScope(TokenScope.Query))
         OptionT.liftF(forbidden(s"Access token is missing the '${TokenScope.Query}' scope"))
-      else OptionT.liftF(ragService.requireRetrieval(ar.context)).flatMap(_ => routes(ar))
+      else routes(ar)
     }
 
   /** 403 if a query `pattern` reaches collections outside the principal's restriction. */

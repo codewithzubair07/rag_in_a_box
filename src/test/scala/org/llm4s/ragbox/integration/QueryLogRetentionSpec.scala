@@ -113,7 +113,7 @@ class QueryLogRetentionSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
       val db = freshDatabase(pg)
       run((for {
         ds <- pool(db)
-        rag <- permissionService(db)
+        rag <- ragService(db)
         app <- RagboxApp.resource(testConfig(db).copy(queryLog = QueryLogConfig(retentionDays)), ds, rag)
         supervisor <- Supervisor[IO]
       } yield (app, supervisor)).use { case (app, supervisor) =>

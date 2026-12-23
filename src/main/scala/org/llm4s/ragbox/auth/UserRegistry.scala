@@ -204,7 +204,7 @@ class UserRegistry(dataSource: DataSource) {
     }
     rename("chat_sessions", "owner_id", s"user:$username")
     rename("query_logs", "user_id", username)
-    // llm4s's table, which only exists once the server has run in permission mode
+    // llm4s's table, which only exists once the server has started
     val stmt = connection.createStatement()
     try {
       val rs = stmt.executeQuery("SELECT to_regclass('llm4s_principals') IS NOT NULL")

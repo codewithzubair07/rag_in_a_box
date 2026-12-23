@@ -50,5 +50,5 @@ whether each one is configured.
    reranked.
 4. **Answer generation**: the LLM answers from the retrieved context.
 
-Collections, users and groups can restrict who may query what (permission mode), and every
+Collections, users and groups can restrict who may query what, and every
 query is logged for analytics and A/B experiments.

@@ -41,7 +41,7 @@ Scala library.
 ### Access control
 - **Auth modes**: open, basic (username/password with JWTs) and OAuth2/OIDC (Google, Azure AD,
   Okta, Keycloak, custom), plus a static API key and scoped `rat_` access tokens in any mode
-- **Permission mode**: hierarchical collections with `queryableBy` users/groups and per-document
+- **Permissions**: hierarchical collections with `queryableBy` users/groups and per-document
   `readableBy`, enforced at query time
 
 ### Operations

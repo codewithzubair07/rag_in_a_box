@@ -33,8 +33,7 @@ info:
       tokens, and everyone in open mode without an API key.
 
     Non-admin principals only see the collections their permissions (and, for access tokens,
-    their collection restriction) allow. Without permission mode, search, query and chat answer
-    403 to an access token restricted to collections.
+    their collection restriction) allow.
 
     ## Errors
 
@@ -683,9 +682,8 @@ paths:
       summary: Create or update a document with your own id (idempotent)
       description: |
         Auth: authenticated; access tokens need `documents:write` and access to the collection.
-        The document is re-indexed only if its content hash, its collection or, in permission mode,
-        its `readableBy` changed. It belongs to the sync
-        source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
+        The document is re-indexed only if its content hash, its collection or its `readableBy`
+        changed. It belongs to the sync source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
         ingestion source's name (a configured source, `api:url` or `api:directory:*`) is a 409:
         the two would prune each other's documents. If the document exists and the caller cannot
         read it (by collection and `readableBy`), the answer is a 403.
@@ -903,8 +901,7 @@ paths:
       tags: [Query]
       summary: Answer a question from the indexed documents
       description: |
-        Auth: authenticated; access tokens need `query` and may only query their collections
-        (403 for a collection-restricted token without permission mode).
+        Auth: authenticated; access tokens need `query` and may only query their collections.
         Retrieval is filtered by the principal's collection permissions. While an experiment is
         running, the query may be assigned to its variant configuration. The response's
         `queryId` identifies the query log entry, for `POST /feedback`.
@@ -965,7 +962,7 @@ paths:
     post:
       tags: [Query]
       summary: Retrieve matching chunks without generating an answer
-      description: "Auth: authenticated; access tokens need `query` and may only search their collections (403 for a collection-restricted token without permission mode)."
+      description: "Auth: authenticated; access tokens need `query` and may only search their collections."
       requestBody:
         required: true
         content:
@@ -2837,7 +2834,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     Forbidden:
-      description: Authenticated, but not allowed (not an admin, missing token scope, collection not allowed, or a collection-restricted token's search, query or chat without permission mode)
+      description: Authenticated, but not allowed (not an admin, missing token scope, or collection not allowed)
       content:
         application/json:
           schema:
@@ -3184,7 +3181,7 @@ components:
           description: Defaults to the `collection` key of `metadata`, else `default`
         readableBy:
           type: array
-          description: Principals allowed to read it (permission mode), e.g. `user:alice`, `group:eng`
+          description: Principals allowed to read it, e.g. `user:alice`, `group:eng`
           items:
             type: string
     DocumentUploadResponse:
@@ -3855,10 +3852,10 @@ components:
               type: integer
             searchMode:
               type: string
-              description: Always `hybrid` (the pipeline's hybrid search, combined as `fusionStrategy` says). Earlier versions reported `vector` in permission mode.
+              description: Always `hybrid` (the pipeline's hybrid search, combined as `fusionStrategy` says). Earlier versions could report `vector`.
             fusionApplies:
               type: boolean
-              description: Always true; earlier versions reported false in permission mode.
+              description: Always true; earlier versions could report false.
             reranking:
               type: string
             queryTransform:
@@ -4404,8 +4401,8 @@ components:
               nullable: true
               description: >-
                 hybrid: the pipeline's hybrid search, combined as fusionStrategy says, then
-                reranked. vector-only: a query logged in permission mode by an earlier version,
-                where search was vector-only then (fusionStrategy, rrfK and reranking are null).
+                reranked. vector-only: a query logged by an earlier version,
+                where search could be vector-only (fusionStrategy, rrfK and reranking are null).
                 Absent in queries logged before it was recorded.
         createdAt:
           type: string

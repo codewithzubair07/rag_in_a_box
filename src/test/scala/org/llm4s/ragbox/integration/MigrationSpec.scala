@@ -233,7 +233,8 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       val db = freshDatabase(pg, migrate = false)
       // What the last release before Flyway created at startup, then its llm4s tables and data
       execute(db, resource("db/legacy/in-code-ddl.sql"))
-      run(plainService(db).use(_.ingestDocument("Legacy content about pelicans.", "legacy-doc", Map("collection" -> "docs"))))
+      run(ragService(db).use(s => createPublic(s, "docs") *>
+        s.ingestDocument("Legacy content about pelicans.", "legacy-doc", Map("collection" -> "docs"))))
       execute(db,
         """INSERT INTO users (username, password_hash, role) VALUES ('admin', 'hash', 'admin');
           |INSERT INTO access_tokens (name, token_hash, token_prefix, scopes, created_by)
@@ -278,7 +279,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       contents() shouldBe before
 
       // The application works on the adopted database
-      val (entry, hits) = run(plainService(db).use { service =>
+      val (entry, hits) = run(ragService(db).use { service =>
         for {
           entry <- service.getDocumentRegistry.get("legacy-doc")
           hits <- service.search("pelicans", Some(3))

@@ -72,7 +72,7 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
     listener: IngestionEvent => IO[Unit] = _ => IO.unit,
     ingestion: IngestionConfig = config
   ): Resource[IO, IngestionService] =
-    plainService(db).map(rag => IngestionService(rag, ingestion, listener, IngestionLock.forDatabase(db)))
+    ragService(db).map(rag => IngestionService(rag, ingestion, listener, IngestionLock.forDatabase(db)))
 
   private def recording(events: ConcurrentLinkedQueue[IngestionEvent])(e: IngestionEvent): IO[Unit] =
     IO(events.add(e)).void

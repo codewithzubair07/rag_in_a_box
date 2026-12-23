@@ -95,11 +95,9 @@ export OAUTH_SESSION_STORAGE=postgres            # for more than one replica
 
 1. Register the application with the provider and set the redirect URI exactly as above
    (see [OAuth Configuration](oauth-configuration.md)).
-2. OAuth mode needs permission-based RAG (the PostgreSQL search index); the server refuses
-   to start in oauth mode without it.
-3. Set `API_KEY` (or create admin-scoped `rat_` tokens first, while still in open mode) if
+2. Set `API_KEY` (or create admin-scoped `rat_` tokens first, while still in open mode) if
    anything needs administrative API access and no SSO group is an admin group.
-4. Deploy. Browser users log in through `/api/v1/oauth/login`.
+3. Deploy. Browser users log in through `/api/v1/oauth/login`.
 
 **Rollback**: set `AUTH_MODE=open` and restart.
 

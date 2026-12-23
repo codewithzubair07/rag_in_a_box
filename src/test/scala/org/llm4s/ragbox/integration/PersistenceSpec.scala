@@ -319,7 +319,7 @@ class PersistenceSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   "RAGService" should "retry building the RAG pipeline after a startup failure instead of caching it" in withContainers { pg =>
     val db = freshDatabase(pg)
     // The embedding provider is unavailable for the startup (warm-up) build only
-    run(plainService(db, FakeEmbeddings(failFirstBuilds = 1)).use { service =>
+    run(ragService(db, FakeEmbeddings(failFirstBuilds = 1)).use { service =>
       for {
         withinCooldown <- service.search("anything", None).attempt
         notReady <- service.readinessCheck

@@ -26,9 +26,7 @@ This guide covers configuring OAuth2/OIDC authentication for RAG in a Box with v
 
 3. Start the application.
 
-OAuth mode needs permission-based RAG (the PostgreSQL search index with its permission
-schema), which is the default with PostgreSQL; the server refuses to start in oauth mode
-without it. `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI` are required,
+`OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI` are required,
 and startup fails with a configuration error if any of them is missing.
 
 ---

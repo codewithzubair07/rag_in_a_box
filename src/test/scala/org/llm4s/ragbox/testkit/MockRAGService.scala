@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.testkit
 
 import cats.effect.IO
+import org.llm4s.rag.permissions.{PrincipalId, UserAuthorization}
 import org.llm4s.ragbox.config._
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{DocumentEntry, DocumentRegistry}
@@ -20,7 +21,7 @@ class MockRAGService(
   config: AppConfig = TestFixtures.testAppConfig,
   val documentRegistry: InMemoryDocumentRegistry = InMemoryDocumentRegistry(),
   val chunkStore: InMemoryChunkStore = InMemoryChunkStore()
-) extends RAGService(config, documentRegistry, chunkStore, None) {
+) extends RAGService(config, documentRegistry, chunkStore, new StubSearchIndex) {
 
   // Default responses that can be overridden
   private var searchResponse: SearchResponse = SearchResponse(Seq.empty, 0)
@@ -86,7 +87,7 @@ class MockRAGService(
   // Override Core Methods
   // ============================================================
 
-  override def search(query: String, topK: Option[Int]): IO[SearchResponse] = {
+  override def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] = {
     searchCalls = searchCalls :+ (query, topK)
     errorToThrow match {
       case Some(e) => IO.raiseError(e)
@@ -94,7 +95,13 @@ class MockRAGService(
     }
   }
 
-  override def queryWithAnswer(question: String, topK: Option[Int], overrides: RAGService.SettingsOverride): IO[QueryResponse] = {
+  override def queryWithPermissionsAndAnswer(
+    question: String,
+    auth: UserAuthorization,
+    collectionPattern: String,
+    topK: Option[Int],
+    overrides: RAGService.SettingsOverride
+  ): IO[QueryResponse] = {
     queryCalls = queryCalls :+ (question, topK)
     overrideCalls = overrideCalls :+ overrides
     errorToThrow match {
@@ -107,7 +114,8 @@ class MockRAGService(
   override def chatAnswer(
     question: String,
     history: Seq[org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn],
-    permissions: Option[(org.llm4s.rag.permissions.UserAuthorization, String)],
+    auth: UserAuthorization,
+    collectionPattern: String,
     topK: Option[Int]
   ): IO[QueryResponse] = {
     chatCalls = chatCalls :+ (question -> history)
@@ -162,11 +170,14 @@ class MockRAGService(
     }
   }
 
-  override def ingestDocument(
-    content: String,
+  override def ingestWithPermissions(
+    collectionPath: String,
     documentId: String,
-    metadata: Map[String, String]
+    content: String,
+    metadata: Map[String, String],
+    readableBy: Set[PrincipalId]
   ): IO[DocumentUploadResponse] = {
+    val collection = Option(collectionPath).filterNot(_ == RAGService.DefaultCollection)
     ingestCalls = ingestCalls :+ (documentId, content, metadata)
     errorToThrow match {
       case Some(e) => IO.raiseError(e)
@@ -178,21 +189,23 @@ class MockRAGService(
           contentHash = hash,
           chunkCount = 3, // Mock chunk count
           metadata = metadata,
-          collection = metadata.get("collection"),
+          collection = collection,
           indexedAt = now,
           updatedAt = now
         )
         for {
           _ <- documentRegistry.put(entry)
-          _ <- chunkStore.store(documentId, createMockChunks(documentId, content, metadata.get("collection")))
+          _ <- chunkStore.store(documentId, createMockChunks(documentId, content, collection))
         } yield DocumentUploadResponse(documentId, 3, "Successfully ingested 3 chunks")
     }
   }
 
-  override def upsertDocument(
+  override def upsertWithPermissions(
+    collectionPath: String,
     documentId: String,
     content: String,
     metadata: Map[String, String],
+    readableBy: Set[PrincipalId],
     providedHash: Option[String],
     sourceId: Option[String],
     check: DocumentCheck
@@ -210,11 +223,11 @@ class MockRAGService(
       case Some(_) =>
         for {
           _ <- deleteDocument(documentId)
-          result <- ingestDocument(content, documentId, metadata)
+          result <- ingestWithPermissions(collectionPath, documentId, content, metadata, readableBy)
         } yield DocumentUpsertResponse(documentId, result.chunks, "updated", result.message)
 
       case None =>
-        ingestDocument(content, documentId, metadata).map { result =>
+        ingestWithPermissions(collectionPath, documentId, content, metadata, readableBy).map { result =>
           DocumentUpsertResponse(documentId, result.chunks, "created", result.message)
         }
     }.flatTap(_ => claim)

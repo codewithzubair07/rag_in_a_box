@@ -448,7 +448,7 @@ class RagBoxClient:
             filename: Optional filename for the document
             metadata: Optional metadata key-value pairs
             collection: Optional collection (default collection if omitted)
-            readable_by: Optional principals allowed to read it (permission mode)
+            readable_by: Optional principals allowed to read it
 
         Returns:
             ``{"documentId", "chunks", "message"}``
@@ -485,7 +485,7 @@ class RagBoxClient:
             filename: Filename sent to the server (defaults to the path's name)
             metadata: Optional metadata key-value pairs
             collection: Optional collection
-            readable_by: Optional principals allowed to read it (permission mode)
+            readable_by: Optional principals allowed to read it
 
         Returns:
             ``{"documentId", "chunks", "message"}``
