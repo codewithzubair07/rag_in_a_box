@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-max_ready_seconds=120
+max_ready_seconds=60
 max_image_mb=650
 
 quickstart=docs/getting-started/quickstart.md
