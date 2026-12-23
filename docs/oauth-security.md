@@ -69,7 +69,7 @@ ID tokens are validated using industry-standard checks:
 
 | Check | Description |
 |-------|-------------|
-| Signature | Verified against provider's JWKS public keys |
+| Signature | RS256 only, verified against provider's JWKS public keys |
 | Issuer | Must match the provider preset's issuer (or `OAUTH_ISSUER` for `custom`) |
 | Audience | Must include configured `OAUTH_CLIENT_ID` |
 | Expiration | Token must not be expired |

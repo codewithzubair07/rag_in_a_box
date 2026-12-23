@@ -78,7 +78,10 @@ describe('Permissions view', () => {
     await toggle('user:bob')
     await save()
 
-    expect(api.updatePermissions).toHaveBeenCalledWith('hr', { queryableBy: ['id:17', 'id:-4', 'id:1', 'user:bob'] })
+    expect(api.updatePermissions).toHaveBeenCalledWith('hr', {
+      queryableBy: ['id:17', 'id:-4', 'id:1', 'user:bob'],
+      expectedQueryableBy: [17, -4, 1]
+    })
   })
 
   it('removes an entry without a name only when asked to', async () => {
@@ -88,7 +91,16 @@ describe('Permissions view', () => {
     expect(wrapper.get('.dialog').text()).toContain('publicly accessible')
     await save()
 
-    expect(api.updatePermissions).toHaveBeenCalledWith('hr', { queryableBy: [] })
+    expect(api.updatePermissions).toHaveBeenCalledWith('hr', { queryableBy: [], expectedQueryableBy: [17] })
+  })
+
+  it('sends the empty list it started from for a public collection', async () => {
+    const { toggle, save } = await openDialog([])
+
+    await toggle('user:bob')
+    await save()
+
+    expect(api.updatePermissions).toHaveBeenCalledWith('hr', { queryableBy: ['user:bob'], expectedQueryableBy: [] })
   })
 
   it('has nothing to save until something changes', async () => {

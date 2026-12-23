@@ -12,7 +12,8 @@ import org.typelevel.log4cats.Logger
  *
  * Query parameters that can carry a credential or an OAuth secret (`api_key`, `access_token`,
  * `token`, `code`, `state`, ...) are logged as `***`, so a WebSocket `?access_token=` or an
- * OAuth callback's `?code=` never reaches the logs. A document id in the path that is a URL is
+ * OAuth callback's `?code=` never reaches the logs. So is the text of a document `search`: it can be
+ * a URL with a secret, or any part of one, encoded or not. A document id in the path that is a URL is
  * logged without its secrets ([[UrlPolicy.maskDocumentId]]).
  */
 object RequestLogger {
@@ -20,7 +21,7 @@ object RequestLogger {
   /** Query parameter names (case-insensitive) whose values are redacted. */
   val SensitiveParams: Set[String] = Set(
     "api_key", "apikey", "access_token", "id_token", "refresh_token", "token", "code", "state",
-    "password", "secret", "client_secret", "session_state"
+    "password", "secret", "client_secret", "session_state", "search"
   )
 
   private val Redacted = "***"

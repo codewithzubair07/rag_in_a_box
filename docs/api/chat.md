@@ -179,6 +179,10 @@ the LLM generates it, with the session's history, and the assistant message is s
 `answer` event is sent. `queryId` is the id of the answer's
 query-log entry, which the stored assistant message links to (`queryLogId`).
 
+If the query log cannot be written, the answer is still sent and stored (either endpoint), without a
+`queryLogId`. If the answer cannot be stored, the stream ends with an `error` event, and the other
+endpoint answers `500`.
+
 A failed answer (either endpoint) is stored as an error reply and logged in the query log as a
 failed query, as `/query` failures are, so analytics error rates include chat; the error reply's
 `queryLogId` points at that entry.

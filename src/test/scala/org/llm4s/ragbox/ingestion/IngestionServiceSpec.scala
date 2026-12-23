@@ -10,11 +10,12 @@ import ch.qos.logback.classic.spi.{ILoggingEvent, ThrowableProxyUtil}
 import ch.qos.logback.core.read.ListAppender
 import org.http4s._
 import org.http4s.implicits._
-import org.llm4s.rag.loader.{DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
+import org.llm4s.error.NetworkError
+import org.llm4s.rag.loader.{Document, DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
 import org.llm4s.rag.loader.s3.S3DocumentSource
 import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.routes.IngestionRoutes
-import org.llm4s.ragbox.testkit.MockRAGService
+import org.llm4s.ragbox.testkit.{LogCapture, MockRAGService}
 import org.llm4s.security.Secret
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -33,7 +34,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
       sourceId: String,
       documentId: String,
       content: String,
-      metadata: Map[String, String]
+      metadata: Map[String, String],
+      outdated: Map[String, String] => Boolean
     ): IO[DocumentUpsertResponse] =
       release.get.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
 
@@ -149,19 +151,19 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
 
   it should "keep the passwords in a malformed database URL out of the result, status, events and log" in {
     import scala.jdk.CollectionConverters._
-    // Each URL, with the error it should give; every password contains "s3" and ends in "cret"
+    // Each URL, with the error it should give; every password contains "vk9" and ends in "9kv", which no suite running in parallel logs
     val failures = Seq(
-      "jdbc:postgresql://db:notaport/kb?user=me&password=s3cret&sslmode=require" ->
+      "jdbc:postgresql://db:notaport/kb?user=me&password=vk99kv&sslmode=require" ->
         "Unable to parse URL jdbc:postgresql://db:notaport/kb?user=me&password=****&sslmode=require",
-      "jdbc:postgresql://db:/kb?sslpassword=s3@x:y;%zz cret" ->
+      "jdbc:postgresql://db:/kb?sslpassword=vk9@x:y;%zz 9kv" ->
         "Unable to parse URL jdbc:postgresql://db:/kb?sslpassword=****",
-      "jdbc:postgresql:/db/kb?password=s3cret" -> "Unable to parse URL jdbc:postgresql:/db/kb?password=****",
-      "jdbc:postgresql://me:s3cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
-      "jdbc:postgresql://me:s3/cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
-      "jdbc:postgresql://me:s3@x:cret@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
-      "postgres://me:s3cret@db/kb" -> "No suitable driver found for postgres://me:****@db/kb",
-      "jdbc:postgres://db/kb?password=s3cret" -> "No suitable driver found for jdbc:postgres://db/kb?password=****",
-      "jdbc:postgresql://127.0.0.1:1/kb?password=s3cret&sslmode=bogus" -> "Invalid sslmode value: bogus"
+      "jdbc:postgresql:/db/kb?password=vk99kv" -> "Unable to parse URL jdbc:postgresql:/db/kb?password=****",
+      "jdbc:postgresql://me:vk99kv@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "jdbc:postgresql://me:vk9/9kv@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "jdbc:postgresql://me:vk9@x:9kv@db/kb" -> "Unable to parse URL jdbc:postgresql://me:****@db/kb",
+      "postgres://me:vk99kv@db/kb" -> "No suitable driver found for postgres://me:****@db/kb",
+      "jdbc:postgres://db/kb?password=vk99kv" -> "No suitable driver found for jdbc:postgres://db/kb?password=****",
+      "jdbc:postgresql://127.0.0.1:1/kb?password=vk99kv&sslmode=bogus" -> "Invalid sslmode value: bogus"
     )
     val config = IngestionConfig(enabled = true, sources = failures.zipWithIndex.map { case ((url, _), i) =>
       DatabaseSourceConfig(name = s"db-$i", url = url, user = "u", password = "p", query = "SELECT 1")
@@ -203,8 +205,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     val logged = appLog.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
     expected.foreach(error => logged.mkString should include(error))
     (responses ++ logged ++ driverLog.asScala ++ events.asScala.map(_.toString)).foreach { text =>
-      text should not include "s3"
-      text should not include "cret"
+      text should not include "vk9"
+      text should not include "9kv"
     }
   }
 
@@ -256,7 +258,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     sources should include(s""""seed-urls":"$listed"""")
     oneShot.zip(masked).foreach { case (response, url) => response should include(s"URL '$url' refused") }
     val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
-    logged.flatMap("(?<=Ingestion policy refused URL ')https://\\*{4}[^']*".r.findFirstIn(_)) should contain theSameElementsAs masked
+    logged.flatMap("(?<=pages: could not ingest ')https://\\*{4}[^']*".r.findFirstIn(_)) should contain theSameElementsAs masked
     ((Seq(run, sources) ++ others ++ oneShot) ++ logged ++ events.asScala.map(_.toString)).foreach { text =>
       text should not include "qx7"
       text should not include "7xq"
@@ -302,7 +304,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
           sourceId: String,
           documentId: String,
           content: String,
-          metadata: Map[String, String]
+          metadata: Map[String, String],
+          outdated: Map[String, String] => Boolean
         ): IO[DocumentUpsertResponse] = IO(stored.add(documentId -> metadata)).as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
         override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(orphan))
         override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] =
@@ -349,7 +352,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
       sources should include(s""""seed-urls":"${shown.mkString(",")}"""")
       val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
       shown.takeRight(refused.size).foreach { url =>
-        logged.exists(_.contains(s"Ingestion policy refused URL '$url'")) shouldBe true
+        logged.exists(_.contains(s"pages: could not ingest '$url': Refused by ingestion policy: ")) shouldBe true
         responses.exists(_.contains(s"URL '$url' refused")) shouldBe true
       }
       responses.last should include("DecodingFailure at .urls: Wrong type, expecting 'array'")
@@ -359,6 +362,41 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
         text should not include "8zq"
       }
     } finally server.stop(0)
+  }
+
+  it should "log why each document failed, without the secrets in it, and only the first hundred of a run" in {
+    val secret = "wq5vz5qw"
+    val page = s"https://docs.example.com/a?token=$secret"
+    val ragService = new MockRAGService() {
+      override def upsertSourceDocument(
+        sourceId: String,
+        documentId: String,
+        content: String,
+        metadata: Map[String, String],
+        outdated: Map[String, String] => Boolean
+      ): IO[DocumentUpsertResponse] =
+        IO.raiseError(new RuntimeException(s"No embedding for $documentId\nfrom https://me:$secret@embeddings.example/v1"))
+    }
+    val service = IngestionService(ragService, IngestionConfig(enabled = true))
+    def run(results: LoadResult*): (Int, List[String]) =
+      LogCapture.of(classOf[IngestionService]).use(log =>
+        IO.realTimeInstant.flatMap(service.syncSource("failing", "failing", "url", FixedResultsLoader(results), removeUnlisted = false, _))
+          .flatMap(result => log.messages.map(result.documentsFailed -> _.filter(_.startsWith("failing: "))))
+      ).unsafeRunSync()
+
+    run(
+      LoadResult.success(Document(page, "text")),
+      LoadResult.failure(page, NetworkError(s"HTTP 403 for $page", None, "docs"))
+    ) shouldBe (2, List(
+      "failing: could not ingest 'https://docs.example.com/a?token=****': " +
+        "No embedding for https://docs.example.com/a?token=**** from https://****@embeddings.example/v1",
+      "failing: could not ingest 'https://docs.example.com/a?token=****': HTTP 403 for https://docs.example.com/a?token=****"
+    ))
+
+    val (failed, logged) = run((1 to 150).map(n => LoadResult.success(Document(s"doc-$n", "text")))*)
+    failed shouldBe 150
+    logged should have size 101
+    logged.last shouldBe "failing: more than 100 documents failed; the others are only counted"
   }
 
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {
@@ -473,7 +511,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
           sourceId: String,
           documentId: String,
           content: String,
-          metadata: Map[String, String]
+          metadata: Map[String, String],
+          outdated: Map[String, String] => Boolean
         ): IO[DocumentUpsertResponse] = IO.pure(DocumentUpsertResponse(documentId, 1, "created", "ok"))
         override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(s"$site/gone", s"$site/c"))
         override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO { deleted = deleted :+ documentId }

@@ -62,10 +62,10 @@ async function runAllSources() {
   try {
     const results = await ingestionApi.runAllSources()
     const totalDocs = results.reduce((sum, r) => sum + r.documentsAdded + r.documentsUpdated, 0)
-    const failures = results.filter(r => r.error).length
+    const failures = results.filter(r => r.error || r.documentsFailed > 0).length
 
     if (failures > 0) {
-      notification.warning(`Ingestion completed with ${failures} error(s). ${totalDocs} documents processed.`)
+      notification.warning(`Ingestion completed with errors in ${failures} source(s). ${totalDocs} documents processed.`)
     } else {
       notification.success(`Ingestion complete! ${totalDocs} documents processed.`)
     }
@@ -90,6 +90,8 @@ async function runSingleSource(sourceName: string) {
 
     if (result.error) {
       notification.error(`${sourceName} failed: ${result.error}`)
+    } else if (result.documentsFailed > 0) {
+      notification.warning(`${sourceName}: ${result.documentsFailed} document(s) failed, ${totalDocs} processed.`)
     } else {
       notification.success(`${sourceName} complete! ${totalDocs} documents processed.`)
     }

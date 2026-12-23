@@ -216,6 +216,18 @@ def test_query_sends_temperature(client):
 
 
 @responses.activate
+@pytest.mark.parametrize("falsy, sent", [({"top_k": 0}, {"topK": 0}), ({"collection": ""}, {"collection": ""})])
+def test_falsy_arguments_are_left_to_the_server_to_refuse(client, falsy, sent):
+    refusal = {"status": 400, "json": {"error": "bad_request", "message": "refused"}}
+    for path, question in (("query", "question"), ("query/stream", "question"), ("search", "query")):
+        responses.post(f"{BASE}/api/v1/{path}", match=[matchers.json_params_matcher({question: "q", **sent})], **refusal)
+    for method in (client.query, client.query_stream, client.search):
+        with pytest.raises(RagBoxError) as info:
+            method("q", **falsy)
+        assert info.value.status_code == 400
+
+
+@responses.activate
 def test_search_parses_results(client):
     responses.post(f"{BASE}/api/v1/search",
                    json={"results": [{"content": "c", "score": 0.5, "metadata": {"a": "b"}}], "count": 1, "keywordOnly": True})
@@ -378,6 +390,27 @@ def test_client_source_is_sent_on_upsert_and_sync(monkeypatch):
     )
     client.upsert(doc)
     assert client.sync(keep_ids=["d"])["source"] == "confluence"
+
+
+@responses.activate
+def test_an_empty_source_is_sent_and_not_taken_for_another_one(client):
+    doc = Document(id="d", content="text")
+    refusal = {"status": 400, "json": {"error": "bad_request", "message": "Invalid source ''"}}
+    responses.put(
+        f"{BASE}/api/v1/documents/d",
+        match=[matchers.json_params_matcher({"content": "text", "contentHash": doc.content_hash(), "source": ""})],
+        **refusal,
+    )
+    responses.post(
+        f"{BASE}/api/v1/sync", match=[matchers.json_params_matcher({"keepDocumentIds": [], "source": ""})], **refusal
+    )
+    confluence = RagBoxClient(BASE, source="confluence")
+    unnamed = RagBoxClient(BASE, source="")
+    for call in (
+        lambda: unnamed.upsert(doc), lambda: unnamed.sync(keep_ids=[]), lambda: confluence.sync(keep_ids=[], source=""),
+    ):
+        with pytest.raises(RagBoxError):
+            call()
 
 
 @responses.activate

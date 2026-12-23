@@ -22,7 +22,6 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
     override def create(username: String, passwordHash: String, role: UserRole) =
       cats.effect.IO.pure(User(1, username, passwordHash, role, java.time.Instant.now()))
     override def getByUsername(username: String) = cats.effect.IO.pure(None)
-    override def close() = cats.effect.IO.unit
   }
 
   private val mockRegistry = new MockUserRegistry()

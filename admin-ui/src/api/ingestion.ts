@@ -12,23 +12,15 @@ export async function runAllSources(): Promise<IngestResult[]> {
 }
 
 export async function runSource(sourceName: string): Promise<IngestResult> {
-  const response = await client.post<IngestResult>(`/ingest/run/${sourceName}`)
+  const response = await client.post<IngestResult>(`/ingest/run/${encodeURIComponent(sourceName)}`)
   return response.data
 }
 
-export async function ingestDirectory(path: string, params?: {
-  collection?: string
-  recursive?: boolean
-  patterns?: string[]
-}): Promise<{ documentsProcessed: number }> {
-  const response = await client.post('/ingest/directory', { path, ...params })
-  return response.data
-}
-
-export async function ingestUrl(url: string, params?: {
-  collection?: string
-  metadata?: Record<string, string>
-}): Promise<{ documentId: string }> {
-  const response = await client.post('/ingest/url', { url, ...params })
+/** Also resolves when the page failed or was empty: see the counts. The result does not say why. */
+export async function ingestUrl(url: string, metadata?: Record<string, string>): Promise<IngestResult> {
+  const response = await client.post<IngestResult>('/ingest/url', { urls: [url], metadata }, {
+    // The server tries a page that does not answer three times, 30 seconds each
+    timeout: 120000
+  })
   return response.data
 }

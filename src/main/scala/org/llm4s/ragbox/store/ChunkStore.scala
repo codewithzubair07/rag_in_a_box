@@ -58,9 +58,4 @@ trait ChunkStore {
    * Clear all chunks.
    */
   def clear(): IO[Unit]
-
-  /**
-   * Close any resources.
-   */
-  def close(): IO[Unit]
 }

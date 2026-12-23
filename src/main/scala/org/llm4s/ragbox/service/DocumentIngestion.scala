@@ -41,6 +41,7 @@ import scala.util.Using
  * registry are separate writes, so the registered hash is set to
  * [[DocumentIngestion.IncompleteHash]] before the first and to the new content's hash after the
  * last: an update that stops in between is indexed again by the next upsert, whatever its content.
+ * A delete that stops part way leaves its documents marked the same way.
  *
  * '''Access while a document is replaced.''' Search follows the vectors, the document endpoints the
  * registry, so in permission mode the registry never admits anyone the vectors would not: from
@@ -129,7 +130,7 @@ final class DocumentIngestion(
    */
   def deleteDocument(documentId: String, check: DocumentCheck = DocumentCheck.none): IO[Unit] =
     documentLock.withLock(documentId) {
-      documentRegistry.get(documentId).flatMap(check) *>
+      documentRegistry.get(documentId).flatMap(check) *> markIncomplete(documentId) *>
         deleteVectors(documentId) *> chunkStore.deleteByDocument(documentId) *> documentRegistry.remove(documentId)
     }
 
@@ -147,12 +148,12 @@ final class DocumentIngestion(
         blockingResult(index.collections.list()).flatMap(_.toList.traverse_(c => blockingResult(index.clearCollection(c.path))))
       case None => pipelines.withCurrent(r => blockingResult(r.clear()))
     }
-    documentLock.withAllLocked(clearVectors *> chunkStore.clear() *> documentRegistry.clear())
+    documentLock.withAllLocked(documentRegistry.setAllHashes(DocumentIngestion.IncompleteHash) *> clearVectors *> chunkStore.clear() *> documentRegistry.clear())
   }
 
   /**
-   * Upsert a document (idempotent create/update): indexed when it is new or its content changed,
-   * left alone when the content hash is unchanged.
+   * Upsert a document (idempotent create/update): indexed when it is new, or its content or
+   * collection changed, left alone otherwise.
    */
   def upsertDocument(
     documentId: String,
@@ -162,7 +163,7 @@ final class DocumentIngestion(
     sourceId: Option[String] = None,
     check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    upsertFrom(sourceId, documentId, content, metadata, providedHash, check)
+    upsertFrom(sourceId, documentId, content, metadata, providedHash, check, DocumentIngestion.inOtherCollection(metadata))
 
   /**
    * Upsert a document on behalf of an ingestion source, recording the source as its owner.
@@ -170,9 +171,18 @@ final class DocumentIngestion(
    * Change detection uses the persistent registry's content hash, so an unchanged document is
    * not re-embedded - also after a restart. The owner is what lets a source's sync remove only
    * its own documents (see [[listSourceDocumentIds]]).
+   *
+   * @param outdated whether the stored metadata must be replaced: the document is then indexed again
+   *                 even if its content is unchanged
    */
-  def upsertSourceDocument(sourceId: String, documentId: String, content: String, metadata: Map[String, String]): IO[DocumentUpsertResponse] =
-    upsertFrom(Some(sourceId), documentId, content, metadata, None)
+  def upsertSourceDocument(
+    sourceId: String,
+    documentId: String,
+    content: String,
+    metadata: Map[String, String],
+    outdated: Map[String, String] => Boolean = _ => false
+  ): IO[DocumentUpsertResponse] =
+    upsertFrom(Some(sourceId), documentId, content, metadata, None, outdated = outdated)
 
   /** IDs of the documents an ingestion source owns. */
   def listSourceDocumentIds(sourceId: String): IO[Seq[String]] =
@@ -184,7 +194,8 @@ final class DocumentIngestion(
     content: String,
     metadata: Map[String, String],
     providedHash: Option[String],
-    check: DocumentCheck = DocumentCheck.none
+    check: DocumentCheck = DocumentCheck.none,
+    outdated: Map[String, String] => Boolean = _ => false
   ): IO[DocumentUpsertResponse] =
     if (pipelines.hasPermissions)
       upsertWithPermissions(
@@ -194,9 +205,10 @@ final class DocumentIngestion(
         metadata = metadata,
         providedHash = providedHash,
         sourceId = sourceId,
-        check = check
+        check = check,
+        outdated = outdated
       )
-    else upsertWithoutPermissions(documentId, content, metadata, providedHash, sourceId, check)
+    else upsertWithoutPermissions(documentId, content, metadata, providedHash, sourceId, check, outdated)
 
   private def upsertWithoutPermissions(
     documentId: String,
@@ -204,13 +216,14 @@ final class DocumentIngestion(
     metadata: Map[String, String],
     providedHash: Option[String],
     sourceId: Option[String],
-    check: DocumentCheck
+    check: DocumentCheck,
+    outdated: Map[String, String] => Boolean
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
     // The registry is read and written under one lock, so the hash it is compared with is current
     documentLock.withLock(documentId) {
       documentRegistry.get(documentId).flatTap(check).flatMap {
-        case Some(existing) if existing.contentHash == contentHash =>
+        case Some(existing) if existing.contentHash == contentHash && !outdated(existing.metadata) =>
           claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
         case existing =>
           ingestAndRegister(documentId, content, contentHash, metadata, sourceId)
@@ -380,19 +393,6 @@ final class DocumentIngestion(
     )
 
   /**
-   * Delete the documents not in `keepDocumentIds` (garbage collection after a sync). A document
-   * that fails to delete, or changes before its lock is held, is skipped.
-   *
-   * @return how many were deleted
-   */
-  def pruneDocuments(keepDocumentIds: Set[String]): IO[Int] =
-    documentRegistry.findOrphans(keepDocumentIds)
-      // Every entry is read before the first delete, which may wait
-      .flatMap(_.toList.traverse(documentRegistry.get))
-      .flatMap(_.flatten.traverse(picked => deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)))
-      .map(_.count(identity))
-
-  /**
    * Ingest a document with permission controls.
    *
    * @param collectionPath collection for the document; [[RAGService.DefaultCollection]] for
@@ -430,6 +430,12 @@ final class DocumentIngestion(
   ): IO[DocumentUploadResponse] =
     for {
       path <- DocumentIngestion.parsePath(collectionPath)
+      index <- IO.fromOption(pipelines.searchIndex)(new IllegalStateException("Ingesting into a collection needs a SearchIndex"))
+      // llm4s refuses these too, but only after the document is embedded, and not as the caller's mistake
+      _ <- blockingResult(index.collections.get(path)).flatMap {
+        case None => IO.raiseError(InvalidRequestError(s"Collection not found: ${path.value}"))
+        case Some(found) => IO.raiseUnless(found.isLeaf)(InvalidRequestError(s"Collection '${path.value}' cannot hold documents: it is not a leaf"))
+      }
       chunks <- chunkContent(documentId, content, metadata, Some(path.value))
       embeddings <- pipelines.embed(chunks.map(_.content))
       embedded = chunks.zip(embeddings).map { case (chunk, embedding) =>
@@ -440,7 +446,6 @@ final class DocumentIngestion(
           metadata = ChunkMetadata.toRecordMetadata(chunk.metadata)
         )
       }
-      index <- IO.fromOption(pipelines.searchIndex)(new IllegalStateException("Ingesting into a collection needs a SearchIndex"))
       // The registry records documents in the default collection with no collection, which is
       // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
       registeredCollection = Option.when(path.value != DefaultCollection)(path.value)
@@ -481,6 +486,7 @@ final class DocumentIngestion(
    * whichever collection holds it (see [[ingestIntoCollection]]).
    *
    * @param sourceId the ingestion source upserting the document, recorded as its owner
+   * @param outdated see [[upsertSourceDocument]]
    */
   def upsertWithPermissions(
     collectionPath: String,
@@ -490,7 +496,8 @@ final class DocumentIngestion(
     readableBy: Set[PrincipalId] = Set.empty,
     providedHash: Option[String] = None,
     sourceId: Option[String] = None,
-    check: DocumentCheck = DocumentCheck.none
+    check: DocumentCheck = DocumentCheck.none,
+    outdated: Map[String, String] => Boolean = _ => false
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
 
@@ -503,7 +510,7 @@ final class DocumentIngestion(
     documentLock.withLock(documentId) {
       (DocumentIngestion.parsePath(collectionPath), documentRegistry.get(documentId).flatTap(check)).flatMapN {
         case (path, Some(existing))
-            if existing.contentHash == contentHash &&
+            if existing.contentHash == contentHash && !outdated(existing.metadata) &&
               existing.collection.getOrElse(DefaultCollection) == path.value &&
               existing.readableBy == readableBy.map(_.value) =>
           // Content, collection and access list unchanged - skip re-indexing
@@ -623,8 +630,8 @@ object DocumentIngestion {
   private val ExtractedMetadataKeys: Set[String] = Set("dc:title", "title", "dc:creator", "author")
 
   /**
-   * The registered hash of a document whose stores are being changed, or were when an update was
-   * interrupted. No content hashes to it, so the next upsert indexes the document again.
+   * The registered hash of a document whose stores are being changed, or were when an update or a
+   * delete was interrupted. No content hashes to it, so the next upsert indexes the document again.
    */
   val IncompleteHash: String = "incomplete"
 
@@ -646,6 +653,12 @@ object DocumentIngestion {
     if (a.isEmpty) b
     else if (b.isEmpty) a
     else Some(a.intersect(b)).filter(_.nonEmpty).getOrElse(Nobody)
+
+  /** Whether a document stored with other metadata is in another collection than `metadata` names. */
+  def inOtherCollection(metadata: Map[String, String])(stored: Map[String, String]): Boolean = {
+    def collection(m: Map[String, String]) = m.getOrElse("collection", RAGService.DefaultCollection)
+    collection(stored) != collection(metadata)
+  }
 
   /** SHA-256 of the content, for change detection. */
   def contentHash(content: String): String =

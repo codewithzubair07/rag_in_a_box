@@ -5,7 +5,7 @@ import cats.effect.unsafe.implicits.global
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.registry.DocumentEntry
-import org.llm4s.ragbox.service.RAGService
+import org.llm4s.ragbox.service.{InvalidRequestError, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -126,6 +126,24 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         f.holdsOnly(oldText)
       }
     }
+
+    for ((name, delete) <- Seq[(String, RAGService => IO[Unit])]("a delete" -> (_.deleteDocument("doc")), "deleting every document" -> (_.clearAll)))
+      it should s"index the same text again after $name stopped part way" in withContainers { pg =>
+        withFixture(freshDatabase(pg)) { f =>
+          f.upsert(oldText)
+
+          // The vectors are deleted, then the chunk store fails
+          f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+          an[Exception] should be thrownBy delete(f.service).unsafeRunSync()
+          f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+          f.vectorRows shouldBe empty
+
+          f.upsert(oldText) shouldBe "updated"
+          f.holdsOnly(oldText)
+          delete(f.service).unsafeRunSync()
+          f.entry shouldBe None
+        }
+      }
 
     it should "leave no chunks of a longer old version" in withContainers { pg =>
       withFixture(freshDatabase(pg)) { f =>
@@ -271,10 +289,16 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         put("doc", "old") shouldBe "created"
         val before = f.entry.get
 
-        a[RuntimeException] should be thrownBy put("doc", "missing")
+        an[InvalidRequestError] should be thrownBy put("doc", "missing")
+        f.entry shouldBe Some(before)
+
+        // Refused by the database, once the registry entry is written
+        createCollection(service, "new")
+        f.execute(s"ALTER TABLE ${db.tableName} ADD CONSTRAINT no_solar CHECK (content NOT LIKE '%solar%') NOT VALID")
+        a[RuntimeException] should be thrownBy put("doc", "new")
         f.entry shouldBe Some(before.copy(contentHash = "incomplete"))
 
-        a[RuntimeException] should be thrownBy put("new-doc", "missing")
+        a[RuntimeException] should be thrownBy put("new-doc", "new")
         service.getDocumentRegistry.listEntries().unsafeRunSync().map(_.documentId) shouldBe Seq("doc")
       }
     }.unsafeRunSync()

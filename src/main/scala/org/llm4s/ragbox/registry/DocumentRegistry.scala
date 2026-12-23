@@ -12,7 +12,7 @@ import java.time.Instant
  *
  * @param documentId Unique document identifier
  * @param contentHash Hash of the document content (the client's, or a SHA-256) for change detection;
- *                    `DocumentIngestion.IncompleteHash` while an update is unfinished
+ *                    `DocumentIngestion.IncompleteHash` while an update or a delete is unfinished
  * @param chunkCount Number of chunks created from the document
  * @param metadata Document metadata
  * @param collection Optional collection name for grouping documents;
@@ -224,14 +224,20 @@ trait DocumentRegistry {
     })
 
   /**
+   * Set the content hash of every document entry.
+   */
+  def setAllHashes(contentHash: String): IO[Unit]
+
+  /**
    * Clear all document entries.
    */
   def clear(): IO[Unit]
 
   /**
-   * Get documents not in the provided keep list.
+   * The entries of the documents not in `keepIds`, restricted like [[listEntriesPage]] to
+   * `collections` and, when given, to those sync source `source` owns.
    */
-  def findOrphans(keepIds: Set[String]): IO[Seq[String]]
+  def findOrphans(keepIds: Set[String], collections: CollectionScope, source: Option[String]): IO[Seq[DocumentEntry]]
 
   /**
    * Get sync status.
@@ -242,9 +248,4 @@ trait DocumentRegistry {
    * Mark sync as completed.
    */
   def markSyncComplete(): IO[Unit]
-
-  /**
-   * Close any resources.
-   */
-  def close(): IO[Unit]
 }

@@ -57,4 +57,13 @@ test.describe('Documents', () => {
     await expect(page.getByText('Content is required').first()).toBeVisible()
     await expect(page).toHaveURL(/\/documents\/upload$/)
   })
+
+  test('shows why the server refused a URL, without its secret', async ({ page }) => {
+    await page.goto('documents/upload')
+    await page.getByRole('tab', { name: 'URL' }).click()
+    await page.getByRole('textbox', { name: 'URL' }).fill('http://127.0.0.1/page?token=hidden')
+    await page.getByRole('button', { name: 'Ingest URL' }).click()
+    await expect(page.getByText(/page\?token=\*\*\*\*' refused: .* non-public address/)).toBeVisible()
+    await expect(page).toHaveURL(/\/documents\/upload$/)
+  })
 })

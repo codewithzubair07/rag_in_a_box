@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.ingestion
 
 import com.typesafe.config.Config
+import org.llm4s.rag.loader.internal.UrlNormalizer
 import org.llm4s.security.Secret
 
 import java.time.ZoneId
@@ -43,12 +44,15 @@ object DirectorySourceConfig {
 
 /**
  * URL source configuration.
+ *
+ * @param secretQueryParams Query parameters left out of document ids and metadata (see [[SecretQueryParams]])
  */
 final case class UrlSourceConfig(
   name: String,
   urls: Seq[String],
   metadata: Map[String, String] = Map.empty,
-  enabled: Boolean = true
+  enabled: Boolean = true,
+  secretQueryParams: Seq[String] = Seq.empty
 ) extends SourceConfig
 
 /**
@@ -111,6 +115,7 @@ object DatabaseSourceConfig {
  * @param sameDomainOnly Whether to restrict crawling to seed domains
  * @param metadata Additional metadata to attach to all documents
  * @param enabled Whether this source is enabled
+ * @param secretQueryParams Query parameters left out of document ids and metadata (see [[SecretQueryParams]])
  */
 final case class WebCrawlerSourceConfig(
   name: String,
@@ -124,7 +129,8 @@ final case class WebCrawlerSourceConfig(
   timeoutMs: Int = 30000,
   sameDomainOnly: Boolean = true,
   metadata: Map[String, String] = Map.empty,
-  enabled: Boolean = true
+  enabled: Boolean = true,
+  secretQueryParams: Seq[String] = Seq.empty
 ) extends SourceConfig
 
 /**
@@ -220,6 +226,32 @@ final case class IngestionConfig(
         else ""
       s"Ingestion source name '$name' is used by ${dups.size} sources; source names must be unique$hint"
     }
+
+  /**
+   * What is wrong with the `secret-query-params` of the sources (enabled or not): an entry that is not just a
+   * name, and URLs that differ only in the parameters left out, whose documents would replace each other.
+   * No message contains the value of an entry or of a parameter.
+   */
+  def secretQueryParamErrors: Seq[String] = {
+    val badNames = sources.collect {
+      case url: UrlSourceConfig => url.name -> url.secretQueryParams
+      case web: WebCrawlerSourceConfig => web.name -> web.secretQueryParams
+    }.filter(_._2.exists(name => name.isBlank || name.exists("?&;#=".contains(_)))).map { case (source, _) =>
+      s"Ingestion source '$source': secret-query-params takes names of query parameters, such as token, without a value"
+    }
+    // (source, the document id without the setting, the document id)
+    val ids = sources.flatMap {
+      case url: UrlSourceConfig => url.urls.map(u => (url.name, u, SecretQueryParams(url.secretQueryParams).strip(u)))
+      case web: WebCrawlerSourceConfig => web.seedUrls.map(UrlNormalizer.normalize(_)).map(u => (web.name, u, u))
+      case _ => Seq.empty
+    }
+    val sameId = ids.groupBy(_._3).toSeq.filter(_._2.map(_._2).distinct.size > 1).sortBy(_._1).map { case (id, same) =>
+      s"Ingestion sources ${same.map(_._1).distinct.map(n => s"'$n'").mkString(", ")}: several URLs become " +
+        s"'${UrlPolicy.maskSecrets(id)}' without their secret-query-params, so their documents would replace each other; " +
+        "keep one of them"
+    }
+    badNames ++ sameId
+  }
 
   /** Sources a run ingests from. */
   def activeSources: Seq[SourceConfig] = if (enabled) sources.filter(_.enabled) else Seq.empty
@@ -333,6 +365,10 @@ object IngestionConfig {
         entry.getKey -> entry.getValue.unwrapped().toString
       }.toMap
     }.getOrElse(Map.empty)
+    // Not in a Try, unlike the others: ignoring a mistake here would store the secrets
+    def secretQueryParams: Seq[String] =
+      if (config.hasPath("secret-query-params")) config.getStringList("secret-query-params").asScala.toSeq.map(_.trim)
+      else Seq.empty
 
     sourceType match {
       case "directory" =>
@@ -360,7 +396,8 @@ object IngestionConfig {
           name = name,
           urls = urls,
           metadata = metadata,
-          enabled = enabled
+          enabled = enabled,
+          secretQueryParams = secretQueryParams
         ))
 
       case "database" =>
@@ -417,7 +454,8 @@ object IngestionConfig {
             timeoutMs = timeoutMs,
             sameDomainOnly = sameDomainOnly,
             metadata = metadata,
-            enabled = enabled
+            enabled = enabled,
+            secretQueryParams = secretQueryParams
           ))
         } else {
           None

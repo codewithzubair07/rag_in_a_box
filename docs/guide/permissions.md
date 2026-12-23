@@ -177,6 +177,10 @@ This replaces the whole list. Deleting a principal does not take it out of the l
 without a name, and the admin UI shows it as, say, `Unknown user (id 17)`. To keep such an entry in an
 update, write it as `"id:17"`; see the [API reference](/api/permissions#update-permissions).
 
+If someone else changes the list while you edit it in the admin UI, your save is refused and the page
+shows the list as it is now. API clients get the same check by sending
+[`expectedQueryableBy`](/api/permissions#update-permissions).
+
 ### Public Collections
 
 Collections without `queryableBy` restrictions are public (accessible to all authenticated users).
@@ -276,6 +280,8 @@ Permissions, chat sessions and query log entries go by username. When you
   another, or if everyone may have access: an empty list admits everyone.
 - A gateway user with the same name ([trusted proxy headers](#trusted-proxy-headers)) is the same user
   to RAG in a Box, so they start with nothing too.
+
+A query that is still running when its user is deleted is logged without a user.
 
 Permissions given to `user:bob` after the delete do apply to a new user `bob`. Remove the name from
 the systems that send it, such as an ingester that puts it in `readableBy`.

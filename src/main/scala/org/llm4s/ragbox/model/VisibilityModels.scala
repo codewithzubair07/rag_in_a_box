@@ -47,6 +47,14 @@ object ChangeabilityInfo {
     affectsNewDocsOnly = false,
     description = "Requires restart and full re-indexing to change"
   )
+
+  val restart: ChangeabilityInfo = ChangeabilityInfo(
+    category = "cold",
+    canChangeAtRuntime = false,
+    requiresReindex = false,
+    affectsNewDocsOnly = false,
+    description = "Requires restart to change"
+  )
 }
 
 /**
@@ -70,11 +78,15 @@ final case class VisibilityEmbeddingConfig(
 
 /**
  * LLM configuration details for visibility API.
+ *
+ * @param changeability      of the temperature
+ * @param modelChangeability of the model
  */
 final case class VisibilityLLMConfig(
   model: String,
   temperature: Double,
-  changeability: ChangeabilityInfo
+  changeability: ChangeabilityInfo,
+  modelChangeability: ChangeabilityInfo
 ) derives Codec.AsObject
 
 /**

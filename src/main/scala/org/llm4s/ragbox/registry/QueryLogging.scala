@@ -2,9 +2,17 @@ package org.llm4s.ragbox.registry
 
 import cats.effect.IO
 import org.llm4s.ragbox.model.{QueryConfigSnapshot, QueryResponse}
+import org.typelevel.log4cats.Logger
+import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 /** Logs queries: answered ones with the metrics llm4s traced while answering, and failed ones. */
 object QueryLogging {
+
+  private val logger: Logger[IO] = Slf4jLogger.getLoggerFromName[IO]("org.llm4s.ragbox.registry.QueryLogging")
+
+  /** The id of the entry `log` writes, or None if it cannot be written: that never fails the query. */
+  def attempt(log: IO[String]): IO[Option[String]] =
+    log.map(Option(_)).handleErrorWith(e => logger.error(e)("A query could not be written to the query log").as(None))
 
   /** @return the query log id */
   def logAnswer(
@@ -17,7 +25,8 @@ object QueryLogging {
     experimentId: Option[String] = None,
     configSnapshot: Option[QueryConfigSnapshot] = None,
     variant: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String] = {
     val metrics = response.metrics
     registry.logQuery(
@@ -37,7 +46,8 @@ object QueryLogging {
       embeddingTokens = metrics.flatMap(_.embeddingTokens),
       costUsd = metrics.flatMap(_.costUsd),
       variant = variant,
-      id = id
+      id = id,
+      accountId = accountId
     )
   }
 
@@ -56,7 +66,8 @@ object QueryLogging {
     experimentId: Option[String] = None,
     configSnapshot: Option[QueryConfigSnapshot] = None,
     variant: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String] =
     registry.logQuery(
       queryText = queryText,
@@ -74,6 +85,7 @@ object QueryLogging {
       variant = variant,
       failed = true,
       errorMessage = Some(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
-      id = id
+      id = id,
+      accountId = accountId
     )
 }

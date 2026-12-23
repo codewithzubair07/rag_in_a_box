@@ -575,6 +575,9 @@ After the same upgrade, check that:
   [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
   `403` when their metadata uses the key `collection` for anything but a collection they can query:
   rename the key, or name the right one in the `collection` field.
+- without permission mode, clients that send an unchanged document again (`PUT /documents/{id}`,
+  `POST /ingest/url`, `POST /ingest/directory`) name the collection it is in. With another one, or
+  none, the document now moves there and is embedded again; it used to stay.
 - no ingester or script depends on an access token of a user you are about to delete: deleting a user
   now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
   fail with a `500`).
@@ -593,7 +596,8 @@ After the same upgrade, check that:
   metadata: delete them (`DELETE /api/v1/documents`, with their `documentIds`).
 - no `url` or `web` source has a secret in the query of a URL (`?token=...`). The log and the source
   listing used to show it: change the secret if others can read them. Its documents
-  [still contain it](/api/ingestion#sources).
+  [still contain it](/api/ingestion#sources), unless you name the parameter in the source's
+  [`secret-query-params`](/guide/configuration#secret-query-params).
 - no API client reads `rag.limitations` from `GET /api/v1/config` or `GET /api/v1/visibility/config`:
   it was always empty and is gone.
 - you know the names of the users you deleted before this release, and do not give one to a new user

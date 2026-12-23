@@ -23,8 +23,8 @@ import java.time.Instant
 import scala.util.Random
 
 /**
- * `GET /api/v1/documents` over a real database: its SQL gives exactly what filtering the whole
- * registry in memory gives, for every kind of caller.
+ * `GET /api/v1/documents` and `POST /api/v1/sync` over a real database: their SQL gives exactly
+ * what filtering the whole registry in memory gives, for every kind of caller.
  */
 class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
@@ -168,6 +168,42 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
         _ <- compare(service, entries, TestAuth.user("bob"), _ => true)
         _ <- compare(service, entries, TestAuth.token(Set("documents:read"), Some(Set("eng"))), tokenAdmits(Set("eng")))
       } yield ()
+    }.unsafeRunSync()
+  }
+
+  "POST /api/v1/sync" should "find what checking every document in memory did, without loading the others" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    plainService(db).use { service =>
+      val entries = generate(300, Seq(1)).zipWithIndex.map { case (e, i) =>
+        e.copy(sourceId = Seq(None, Some("api"), Some("a%"), Some("wiki"))(i % 4))
+      }
+      val keep = entries.map(_.documentId).filter(_.endsWith("5"))
+      val callers = List[(Principal, DocumentEntry => Boolean)](
+        TestAuth.Admin -> (_ => true), TestAuth.token(Set("sync:write")) -> (_ => true)
+      ) ++ tokens.map(t => TestAuth.token(Set("sync:write"), Some(t)) -> tokenAdmits(t))
+      def dryRun(caller: Principal, scope: (String, Json)): IO[Json] =
+        DocumentRoutes.routes(service).asPrincipal(caller).orNotFound.run(Request[IO](Method.POST, uri"/api/v1/sync")
+          .withEntity(Json.obj("keepDocumentIds" -> keep.asJson, "dryRun" -> true.asJson, scope))).flatMap(_.as[Json])
+      def pruned(answer: Json): Seq[String] = answer.hcursor.get[Seq[String]]("prunedIds").toOption.get
+      for {
+        _ <- entries.toList.traverse_(service.getDocumentRegistry.put)
+        _ <- callers.traverse_ { case (caller, admits) =>
+          List("api", "wiki", "none-such").traverse_ { source =>
+            dryRun(caller, "source" -> source.asJson).map { answer =>
+              withClue(s"${caller.collections} $source: ")(pruned(answer) should contain theSameElementsAs
+                entries.filter(e => admits(e) && e.sourceId.contains(source) && !keep.contains(e.documentId)).map(_.documentId))
+            }
+          }
+        }
+        all <- dryRun(TestAuth.Admin, "scope" -> "all".asJson)
+        // Entries of another source that cannot be read, to show that they are not loaded
+        _ <- connect(db).use(conn => IO.blocking(
+          conn.createStatement().executeUpdate("UPDATE document_registry SET indexed_at = NULL WHERE source_id = 'wiki'")))
+        api <- dryRun(TestAuth.Admin, "source" -> "api".asJson)
+      } yield {
+        pruned(all) should contain theSameElementsAs entries.map(_.documentId).filterNot(keep.contains)
+        pruned(api) should not be empty
+      }
     }.unsafeRunSync()
   }
 

@@ -245,8 +245,6 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
     }
   }
 
-  override def close(): IO[Unit] = IO.unit
-
   private def rowToChunkInfo(rs: ResultSet): ChunkInfo = {
     val metadataJson = rs.getString("metadata")
     val metadata: Map[String, String] = parse(metadataJson)

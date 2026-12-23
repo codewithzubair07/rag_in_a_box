@@ -729,6 +729,8 @@ export interface CreateCollectionRequest {
 export interface UpdatePermissionsRequest {
   /** External ids, or `id:<n>` to keep an entry of the current list */
   queryableBy: string[]
+  /** The list as it was read: the server answers 409 if it has changed since */
+  expectedQueryableBy?: number[]
 }
 
 // API response wrapper

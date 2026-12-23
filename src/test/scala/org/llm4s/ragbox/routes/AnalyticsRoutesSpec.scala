@@ -50,7 +50,8 @@ class AnalyticsRoutesSpec extends AnyFlatSpec with Matchers {
       variant: Option[String] = None,
       failed: Boolean = false,
       errorMessage: Option[String] = None,
-      id: Option[String] = None
+      id: Option[String] = None,
+      accountId: Option[Int] = None
     ) = IO {
       val logId = id.getOrElse(java.util.UUID.randomUUID().toString)
       val entry = QueryLogEntry(
@@ -137,7 +138,6 @@ class AnalyticsRoutesSpec extends AnyFlatSpec with Matchers {
       }
     }
 
-    override def close() = IO.unit
   }
 
   private def createRoutes(): (HttpRoutes[IO], MockQueryLogRegistry) = {

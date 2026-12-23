@@ -266,6 +266,29 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     }
   }
 
+  "A collection's queryableBy" should "show a user only their own principals" in withFixture(trusted = true) { f =>
+    // alice in the groups hr and staff, through a gateway
+    val alice: Request[IO] => Request[IO] = r => withUserHeaders("alice", "hr,staff")(asAdmin(r))
+    def ids(r: Request[IO] => Request[IO], path: String): IO[Set[Int]] =
+      f.run(r(get(path))).map { case (_, body) =>
+        (body +: body.hcursor.downField("collections").values.toList.flatten)
+          .find(_.hcursor.get[String]("path") == Right("hr")).get.hcursor.get[Set[Int]]("queryableBy").toOption.get
+      }
+    def idOf(principal: String): IO[Int] =
+      f.run(asAdmin(get(s"/api/v1/principals/lookup/$principal"))).map(_._2.hcursor.get[Int]("id").toOption.get)
+    for {
+      _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj(
+        "path" -> "hr".asJson, "queryableBy" -> List("user:alice", "user:bob", "group:hr", "group:board").asJson))))
+        .map(_ shouldBe Status.Created)
+      aliceId <- idOf("user:alice")
+      bobId <- idOf("user:bob")
+      hrId <- idOf("group:hr")
+      boardId <- idOf("group:board")
+      seen <- List("/api/v1/collections/hr", "/api/v1/collections/accessible", "/api/v1/collections/accessible?pattern=hr")
+        .traverse(path => (ids(alice, path), ids(as(f.bob), path), ids(asAdmin, path)).tupled)
+    } yield seen.distinct shouldBe List((Set(aliceId, hrId), Set(bobId), Set(aliceId, bobId, hrId, boardId)))
+  }
+
   // ------------------------------------------------------------ document readers (readableBy)
 
   /**
@@ -643,6 +666,25 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
 
   private def allWritten(collection: String, inMetadata: Option[String]) =
     List("create", "upload", "upsert").map((_, Status.Created, Some((collection, inMetadata))))
+
+  "A collection field that names no collection for documents" should "be a 400 that says so, and write nothing" in withFixture() { f =>
+    def refused(collection: String, r: Request[IO] => Request[IO]) =
+      writes(Some(collection), None).flatMap(_.traverse { case (_, request) => f.run(r(request)) })
+        .map(_.map { case (status, body) => status -> body.hcursor.get[String]("message").toOption.get }.distinct)
+    for {
+      _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "parent".asJson, "isLeaf" -> false.asJson)))).map(_ shouldBe Status.Created)
+      missing <- refused("missing", asAdmin)
+      parent <- refused("parent", asAdmin)
+      // Not told whether it exists
+      bob <- refused("missing", as(f.bob))
+      documents <- f.run(asAdmin(get("/api/v1/documents")))
+    } yield {
+      missing shouldBe List(Status.BadRequest -> "Collection not found: missing")
+      parent shouldBe List(Status.BadRequest -> "Collection 'parent' cannot hold documents: it is not a leaf")
+      bob.map(_._1) shouldBe List(Status.Forbidden)
+      documents._2.hcursor.get[Int]("total") shouldBe Right(0)
+    }
+  }
 
   List(true, false).foreach { permissions =>
     val mode = if (permissions) "in permission mode" else "without permission mode"
