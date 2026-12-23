@@ -173,6 +173,10 @@ curl -X PUT http://localhost:8080/api/v1/collections/finance/reports/permissions
   }'
 ```
 
+This replaces the whole list. Deleting a principal does not take it out of the lists: its entry stays,
+without a name, and the admin UI shows it as, say, `Unknown user (id 17)`. To keep such an entry in an
+update, write it as `"id:17"`; see the [API reference](/api/permissions#update-permissions).
+
 ### Public Collections
 
 Collections without `queryableBy` restrictions are public (accessible to all authenticated users).

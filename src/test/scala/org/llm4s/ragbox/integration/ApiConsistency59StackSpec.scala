@@ -98,6 +98,41 @@ class ApiConsistency59StackSpec extends AnyFlatSpec with Matchers with PgVectorF
     }
   }
 
+  // ------------------------------------------------------------ access lists
+
+  "PUT /collections/{path}/permissions" should "keep an entry whose principal was deleted, by its id" in withFixture { f =>
+    def ids(j: Json): Set[Int] = j.hcursor.get[Set[Int]]("queryableBy").toOption.get
+    def save(entries: String*): IO[(Status, Json)] =
+      f.run(put("/api/v1/collections/hr/permissions", Json.obj("queryableBy" -> entries.asJson)))
+    val read = f.run(get("/api/v1/collections/hr")).map(r => ids(r._2))
+    for {
+      created <- f.run(post("/api/v1/collections", Json.obj("path" -> "hr".asJson, "queryableBy" -> List("user:gone", "group:left").asJson)))
+      before = ids(created._2)
+      _ <- f.status(delete("/api/v1/principals/users/gone")).map(_ shouldBe Status.NoContent)
+      _ <- f.status(delete("/api/v1/principals/groups/left")).map(_ shouldBe Status.NoContent)
+      _ <- read.map(_ shouldBe before)
+      kept <- save((before.map(id => s"id:$id") + "user:alice").toSeq*)
+      _ <- IO {
+        before should have size 2
+        kept._1 shouldBe Status.Ok
+        ids(kept._2) should have size 3
+        before.subsetOf(ids(kept._2)) shouldBe true
+      }
+      // Someone removes one of them; a save that still counts on it changes nothing
+      left = before.head
+      _ <- save(s"id:$left").map(r => ids(r._2) shouldBe Set(left))
+      stale <- save(((before - left).map(id => s"id:$id") + "user:new").toSeq*)
+      unchanged <- read
+      noPrincipal <- f.status(get("/api/v1/principals/lookup/user:new"))
+      malformed <- f.status(put("/api/v1/collections/hr/permissions", Json.obj("queryableBy" -> List("17").asJson)))
+    } yield {
+      stale._1 shouldBe Status.Conflict
+      unchanged shouldBe Set(left)
+      noPrincipal shouldBe Status.NotFound
+      malformed shouldBe Status.BadRequest
+    }
+  }
+
   // ------------------------------------------------------------ sync sources
 
   private def upsert(id: String, source: Option[String]): Request[IO] =

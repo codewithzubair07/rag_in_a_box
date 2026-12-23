@@ -229,7 +229,7 @@ onMounted(() => {
         <v-card-title>Delete Principal</v-card-title>
         <v-card-text>
           Are you sure you want to delete <strong>{{ deletePrincipal?.externalId }}</strong>?
-          This will remove it from all collection permissions.
+          Collections that list it keep the entry, without a name, until you remove it there.
         </v-card-text>
         <v-card-actions>
           <v-spacer></v-spacer>

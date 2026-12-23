@@ -1,18 +1,24 @@
 import client from './client'
 import type { Principal, PrincipalListResponse } from '@/types/api'
 
-export async function getUsers(limit = 100, offset = 0): Promise<PrincipalListResponse> {
-  const response = await client.get<PrincipalListResponse>('/principals/users', {
-    params: { limit, offset }
-  })
-  return response.data
+/** Every principal at `path`: the server returns at most 1000 at a time. */
+async function getAll(path: string): Promise<PrincipalListResponse> {
+  const principals: Principal[] = []
+  for (;;) {
+    const { data } = await client.get<PrincipalListResponse>(path, {
+      params: { limit: 1000, offset: principals.length }
+    })
+    principals.push(...data.principals)
+    if (!data.principals.length || principals.length >= data.total) return { principals, total: data.total }
+  }
 }
 
-export async function getGroups(limit = 100, offset = 0): Promise<PrincipalListResponse> {
-  const response = await client.get<PrincipalListResponse>('/principals/groups', {
-    params: { limit, offset }
-  })
-  return response.data
+export async function getUsers(): Promise<PrincipalListResponse> {
+  return getAll('/principals/users')
+}
+
+export async function getGroups(): Promise<PrincipalListResponse> {
+  return getAll('/principals/groups')
 }
 
 export async function createUser(externalId: string): Promise<Principal> {

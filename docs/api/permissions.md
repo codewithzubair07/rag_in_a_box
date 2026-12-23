@@ -39,7 +39,7 @@ Principals are written as external ids: `user:alice@example.com` or `group:engin
 | GET | `/api/v1/principals/users?limit=100&offset=0` | List user principals |
 | GET | `/api/v1/principals/groups?limit=100&offset=0` | List group principals |
 | GET | `/api/v1/principals/lookup/{externalId}` | Look up e.g. `user:alice@example.com`; `404` when unknown, `400` for a malformed id |
-| DELETE | `/api/v1/principals/{type}/{externalId}` | `type` is `users`/`user` or `groups`/`group`. `204` |
+| DELETE | `/api/v1/principals/{type}/{externalId}` | `type` is `users`/`user` or `groups`/`group`. `204`. Access lists keep the entry, without a name |
 
 Create and lookup answer with a principal object; the list endpoints answer
 `{"principals": [...], "total": n}`.
@@ -61,7 +61,7 @@ collection's `queryableBy`, and (in oauth mode) when users log in.
 | GET | `/api/v1/collections/accessible?pattern=*` | Authenticated (tokens: `admin`) | Collections the caller may query |
 | GET | `/api/v1/collections/{path}` | Authenticated (tokens: `admin`) | One collection; `path` may contain slashes. `404` when it does not exist or the caller may not query it |
 | GET | `/api/v1/collections/{path}/stats` | Authenticated (tokens: `admin`) | Document and chunk counts. `404` when it does not exist or the caller may not query it |
-| PUT | `/api/v1/collections/{path}/permissions` | Admin | Replace `queryableBy`. `404` when it does not exist |
+| PUT | `/api/v1/collections/{path}/permissions` | Admin | Replace `queryableBy`. `404` when it does not exist; `409` for an `id:<n>` not in the list |
 | DELETE | `/api/v1/collections/{path}` | Admin | Delete a collection. `204`; `404` when it does not exist |
 
 `GET /api/v1/collections` itself is the [Documents API](/api/documents#collections) list of
@@ -107,8 +107,14 @@ PUT /api/v1/collections/{path}/permissions
 ```
 
 ```json
-{ "queryableBy": ["group:engineering"] }
+{ "queryableBy": ["group:engineering", "id:7"] }
 ```
+
+The list replaces the current one; an empty list makes the collection public.
+
+An entry already in the list can also be written `id:<n>`, with its number from the `queryableBy` of
+the response. That is the only way to keep an entry whose principal was deleted, since it has no name
+any more. `409` if that id is not in the list now, for example because someone else removed it.
 
 ### Stats
 

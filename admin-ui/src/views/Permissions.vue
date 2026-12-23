@@ -22,7 +22,7 @@ const createLoading = ref(false)
 // Edit permissions dialog
 const editDialog = ref(false)
 const editCollection = ref<CollectionPermission | null>(null)
-const editPermissions = ref<string[]>([])
+const editPermissions = ref<number[]>([])
 const editLoading = ref(false)
 
 // Delete confirmation
@@ -44,6 +44,21 @@ const principalIdToName = computed(() => {
     map.set(p.id, p.externalId)
   })
   return map
+})
+
+function principalName(id: number): string {
+  // A deleted principal stays in the lists. Groups have negative ids.
+  return principalIdToName.value.get(id) ?? `Unknown ${id > 0 ? 'user' : 'group'} (id ${id})`
+}
+
+const editOptions = computed(() => {
+  const ids = new Set([...principalIdToName.value.keys(), ...(editCollection.value?.queryableBy ?? [])])
+  return [...ids].map(id => ({ title: principalName(id), value: id }))
+})
+
+const editChanged = computed(() => {
+  const current = editCollection.value?.queryableBy ?? []
+  return editPermissions.value.length !== current.length || editPermissions.value.some(id => !current.includes(id))
 })
 
 async function loadData() {
@@ -90,24 +105,26 @@ async function handleCreate() {
 
 function openEditDialog(collection: CollectionPermission) {
   editCollection.value = collection
-  // Convert principal IDs back to external IDs
-  editPermissions.value = collection.queryableBy
-    .map(id => principalIdToName.value.get(id))
-    .filter((name): name is string => name !== undefined)
+  editPermissions.value = [...collection.queryableBy]
   editDialog.value = true
 }
 
 async function handleUpdatePermissions() {
   if (!editCollection.value) return
 
+  const current = editCollection.value.queryableBy
   editLoading.value = true
   try {
     await permissionsApi.updatePermissions(editCollection.value.path, {
-      queryableBy: editPermissions.value
+      // Existing entries go by id: they may have no name
+      queryableBy: editPermissions.value.map(id => (current.includes(id) ? `id:${id}` : principalName(id)))
     })
     editDialog.value = false
     await loadData()
   } catch (e) {
+    // The error is shown on the page, behind the dialog. Someone else may have changed the list: show it as it is now
+    editDialog.value = false
+    await loadData()
     error.value = getErrorMessage(e)
   } finally {
     editLoading.value = false
@@ -132,12 +149,6 @@ async function handleDelete() {
   } finally {
     deleteLoading.value = false
   }
-}
-
-function getPrincipalNames(ids: number[]): string[] {
-  return ids
-    .map(id => principalIdToName.value.get(id))
-    .filter((name): name is string => name !== undefined)
 }
 
 function getAccessLabel(collection: CollectionPermission): string {
@@ -216,12 +227,12 @@ onMounted(() => {
             <td>
               <div class="d-flex flex-wrap gap-1">
                 <v-chip
-                  v-for="name in getPrincipalNames(collection.queryableBy)"
-                  :key="name"
+                  v-for="id in collection.queryableBy"
+                  :key="id"
                   size="x-small"
                   variant="outlined"
                 >
-                  {{ name }}
+                  {{ principalName(id) }}
                 </v-chip>
                 <span v-if="collection.queryableBy.length === 0" class="text-grey text-caption">
                   {{ collection.isPublic ? 'Everyone' : 'None' }}
@@ -327,7 +338,7 @@ onMounted(() => {
         <v-card-text>
           <v-select
             v-model="editPermissions"
-            :items="principalOptions"
+            :items="editOptions"
             label="Queryable By"
             variant="outlined"
             multiple
@@ -359,6 +370,7 @@ onMounted(() => {
             color="primary"
             @click="handleUpdatePermissions"
             :loading="editLoading"
+            :disabled="!editChanged"
           >
             Save
           </v-btn>

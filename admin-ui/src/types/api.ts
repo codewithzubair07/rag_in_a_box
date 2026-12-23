@@ -727,6 +727,7 @@ export interface CreateCollectionRequest {
 }
 
 export interface UpdatePermissionsRequest {
+  /** External ids, or `id:<n>` to keep an entry of the current list */
   queryableBy: string[]
 }
 
