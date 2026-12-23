@@ -5,10 +5,14 @@ import cats.syntax.all._
 import fs2.Stream
 import org.llm4s.chunking.ChunkingConfig
 import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.metrics.MetricsCollector
+import org.llm4s.ragbox.metrics.AppMetrics
+import org.llm4s.ragbox.metrics.AppMetrics.{Outcome, QueryKind}
 import org.llm4s.rag.RAG
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.auth.{PermissionContext, Principal}
 import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
+import org.llm4s.ragbox.db.VectorIndex
 import org.llm4s.ragbox.service.Llm4sPipeline.{ChatTurn, PipelineSettings}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry}
@@ -21,53 +25,53 @@ import javax.sql.DataSource
  * services that share the llm4s components in [[RagPipelines]]:
  *
  *  - [[DocumentIngestion]]: ingest, upsert, delete and prune documents (chunking, embedding,
- *    permission-mode collections, the chunk store and the document registry)
+ *    collections, the chunk store and the document registry)
  *  - [[QueryService]]: search, answers and chat replies, with their metrics
  *  - [[StatsService]]: statistics, chunks and sync status (the visibility API)
  *  - [[SystemInfoService]]: health, readiness, configuration views and providers
  *
- * It also decides, in one place, how a request runs in permission mode: [[answer]], [[searchAs]]
- * and [[chatAs]] filter by the caller's permissions when a [[SearchIndex]] is configured, and
- * [[createDocument]] / [[upsertAs]] resolve access lists. Its methods are what tests override
- * (`MockRAGService`), so the composite ones go through the overridable ones.
+ * It also decides, in one place, what a request may read: [[answer]], [[searchAs]] and [[chatAs]]
+ * filter by the caller's permissions, and [[createDocument]] / [[upsertAs]] resolve access lists.
+ * Its methods are what tests override (`MockRAGService`), so the composite ones go through the
+ * overridable ones.
  *
+ * @param searchIndex       llm4s's index of the documents, with their collections and readers
  * @param providerRegistry  where the embedding provider is resolved; tests pass one holding a
  *                          deterministic in-process embedder
- * @param dataSource        the application's shared connection pool, for the permission-mode
- *                          schema setup in [[ensureDefaultCollection]]
+ * @param dataSource        the application's shared connection pool, for the
+ *                          collection setup in [[ensureDefaultCollection]]
  * @param runtimeSettings   the runtime-modifiable settings; `Main` passes the
  *                          `RuntimeConfigManager`. By default the configuration file's, fixed.
  * @param collectionConfigs per-collection chunking configs; without them every document is
  *                          chunked with the runtime settings
- * @param documentLock      what keeps writes of one document apart across servers; `create` and
- *                          `createWithPermissions` use PostgreSQL advisory locks
+ * @param documentLock      what keeps writes of one document apart across servers; `create` uses
+ *                          PostgreSQL advisory locks
+ * @param metrics           where queries and the answer LLM's calls are counted and timed
  */
 class RAGService(
   config: AppConfig,
   documentRegistry: DocumentRegistry,
   chunkStore: ChunkStore,
-  val searchIndex: Option[SearchIndex] = None,
+  val searchIndex: SearchIndex,
   providerRegistry: ProviderRegistry = ProviderRegistry.default,
   dataSource: Option[DataSource] = None,
   runtimeSettings: Option[RuntimeSettings] = None,
   collectionConfigs: Option[CollectionConfigRegistry] = None,
-  documentLock: DocumentLock = DocumentLock.none
+  documentLock: DocumentLock = DocumentLock.none,
+  metrics: Option[AppMetrics] = None
 ) {
 
-  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings)
+  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm))
   private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
-  private val queries = new QueryService(pipelines)
+  private val queries = new QueryService(pipelines, metrics)
   private val stats = new StatsService(pipelines, documentRegistry, chunkStore)
   private val system = new SystemInfoService(config, pipelines, documentRegistry)
 
-  /** PrincipalStore for user/group ids; only with a SearchIndex. */
-  def principals: Option[PrincipalStore] = searchIndex.map(_.principals)
+  /** PrincipalStore for user/group ids. */
+  def principals: PrincipalStore = searchIndex.principals
 
-  /** CollectionStore for the collection hierarchy; only with a SearchIndex. */
-  def collections: Option[CollectionStore] = searchIndex.map(_.collections)
-
-  /** Permission-based RAG is enabled (a SearchIndex is configured). */
-  def hasPermissions: Boolean = searchIndex.isDefined
+  /** CollectionStore for the collection hierarchy. */
+  def collections: CollectionStore = searchIndex.collections
 
   /** The runtime settings in effect now. */
   def currentSettings: RuntimeConfig = pipelines.current
@@ -91,19 +95,10 @@ class RAGService(
   // Permission-aware dispatch
   // ============================================================
 
-  /**
-   * Refuse a collection-restricted token without permissions, where retrieval cannot be limited to
-   * its collections. Every retrieval method checks this through [[authorizationFor]]; routes check
-   * it first too (`Authz.retrievalPaths`), since a started stream can no longer answer 403.
-   */
-  def requireRetrieval(principal: Principal): IO[Unit] =
-    IO.raiseWhen(!hasPermissions && principal.isCollectionRestricted)(ForbiddenError(RAGService.RestrictedTokenMessage))
+  /** The caller's llm4s authorization. */
+  def authorizationFor(principal: Principal): IO[UserAuthorization] = PermissionContext.authorization(principal, principals)
 
-  /** The caller's llm4s authorization in permission mode; None without permissions (see [[requireRetrieval]]). */
-  def authorizationFor(principal: Principal): IO[Option[UserAuthorization]] =
-    requireRetrieval(principal) *> principals.filter(_ => hasPermissions).traverse(ps => PermissionContext.authorization(principal, ps))
-
-  /** Answer `question` as `principal`: permission-filtered to `collectionPattern` in permission mode. */
+  /** Answer `question` as `principal`, from what they may read in `collectionPattern`. */
   def answer(
     principal: Principal,
     question: String,
@@ -111,10 +106,9 @@ class RAGService(
     topK: Option[Int],
     overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
   ): IO[QueryResponse] =
-    authorizationFor(principal).flatMap {
-      case Some(auth) => queryWithPermissionsAndAnswer(question, auth, collectionPattern, topK, overrides)
-      case None => queryWithAnswer(question, topK, overrides)
-    }
+    counted(QueryKind.Query, authorizationFor(principal).flatMap(queryWithPermissionsAndAnswer(question, _, collectionPattern, topK, overrides)))(
+      answered(QueryKind.Query, _)
+    )
 
   /** [[answer]], streamed as it is generated. */
   def answerStream(
@@ -124,33 +118,58 @@ class RAGService(
     topK: Option[Int],
     overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
   ): Stream[IO, AnswerEvent] =
-    Stream.eval(authorizationFor(principal)).flatMap { auth =>
-      streamAnswer(question, auth.map(_ -> collectionPattern), Nil, topK, overrides)
-    }
+    countedStream(QueryKind.Query, Stream.eval(authorizationFor(principal)).flatMap { auth =>
+      streamAnswer(question, auth, collectionPattern, Nil, topK, overrides)
+    })
 
-  /** Search as `principal`: permission-filtered to `collectionPattern` in permission mode. */
+  /** Search as `principal`, what they may read in `collectionPattern`. */
   def searchAs(principal: Principal, query: String, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
-    authorizationFor(principal).flatMap {
-      case Some(auth) => searchWithPermissions(query, auth, collectionPattern, topK)
-      case None => search(query, topK)
-    }
+    counted(QueryKind.Search, authorizationFor(principal).flatMap(searchWithPermissions(query, _, collectionPattern, topK)))(found =>
+      ended(QueryKind.Search, if (found.results.isEmpty) Outcome.NoResults else Outcome.Ok, found.keywordOnly)
+    )
 
-  /** A chat reply as `principal`, retrieving from `collectionPattern` in permission mode. */
+  /** A chat reply as `principal`, from what they may read in `collectionPattern`. */
   def chatAs(principal: Principal, question: String, history: Seq[ChatTurn], collectionPattern: String): IO[QueryResponse] =
-    authorizationFor(principal).flatMap { auth =>
-      chatAnswer(question, history, auth.map(_ -> collectionPattern), topK = None)
-    }
+    counted(QueryKind.Chat, authorizationFor(principal).flatMap(chatAnswer(question, history, _, collectionPattern, topK = None)))(
+      answered(QueryKind.Chat, _)
+    )
 
   /** [[chatAs]], streamed as it is generated. */
   def chatStreamAs(principal: Principal, question: String, history: Seq[ChatTurn], collectionPattern: String): Stream[IO, AnswerEvent] =
-    Stream.eval(authorizationFor(principal)).flatMap { auth =>
-      streamAnswer(question, auth.map(_ -> collectionPattern), history, topK = None, RAGService.SettingsOverride.Empty)
+    countedStream(QueryKind.Chat, Stream.eval(authorizationFor(principal)).flatMap { auth =>
+      streamAnswer(question, auth, collectionPattern, history, topK = None, RAGService.SettingsOverride.Empty)
+    })
+
+  private def ended(kind: QueryKind, outcome: Outcome, keywordOnly: Boolean = false): IO[Unit] =
+    metrics.traverse_(_.queryEnded(kind, outcome, keywordOnly))
+
+  private def answered(kind: QueryKind, answer: QueryResponse): IO[Unit] =
+    ended(kind, if (answer.contexts.isEmpty) Outcome.NoResults else Outcome.Ok, answer.keywordOnly)
+
+  /** A rejected request (invalid input) is not a query, and is not in the query log either. */
+  private def failed(kind: QueryKind, error: Throwable): IO[Unit] = error match {
+    case _: InvalidRequestError => IO.unit
+    case _ => ended(kind, Outcome.Error)
+  }
+
+  /** `query`, counted in the metrics when it ends: by `succeeded`, or as failed or cancelled. */
+  private def counted[A](kind: QueryKind, query: IO[A])(succeeded: A => IO[Unit]): IO[A] =
+    query.guaranteeCase {
+      case cats.effect.Outcome.Succeeded(result) => result.flatMap(succeeded)
+      case cats.effect.Outcome.Errored(e) => failed(kind, e)
+      case cats.effect.Outcome.Canceled() => ended(kind, Outcome.Cancelled)
     }
 
-  /**
-   * Ingest a new document: into `collection` (or the default one) with the `readableBy` access
-   * list in permission mode, plainly otherwise.
-   */
+  /** [[counted]] for a stream. One that stops before its answer is complete, without failing, lost its client. */
+  private def countedStream(kind: QueryKind, events: Stream[IO, AnswerEvent]): Stream[IO, AnswerEvent] =
+    Stream.bracket(IO.ref(ended(kind, Outcome.Cancelled)))(_.get.flatten).flatMap { count =>
+      events.evalTap {
+        case AnswerEvent.Completed(answer) => count.set(answered(kind, answer))
+        case _ => IO.unit
+      }.handleErrorWith(e => Stream.exec(count.set(failed(kind, e))) ++ Stream.raiseError[IO](e))
+    }
+
+  /** Ingest a new document into `collection` (or the default one) with the `readableBy` access list. */
   def createDocument(
     documentId: String,
     content: String,
@@ -158,16 +177,12 @@ class RAGService(
     collection: Option[String],
     readableBy: Option[Seq[String]]
   ): IO[DocumentUploadResponse] =
-    principals.filter(_ => hasPermissions) match {
-      case Some(ps) =>
-        RAGService.resolvePrincipals(readableBy.getOrElse(Nil), ps).flatMap { readers =>
-          ingestWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers)
-        }
-      case None => ingestDocument(content, documentId, metadata)
+    RAGService.resolvePrincipals(readableBy.getOrElse(Nil), principals).flatMap { readers =>
+      ingestWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers)
     }
 
   /**
-   * Upsert a document: into `collection` with the `readableBy` access list in permission mode.
+   * Upsert a document into `collection` (or the default one) with the `readableBy` access list.
    * `sourceId` is the sync source recorded as the document's owner (see `POST /sync`).
    */
   def upsertAs(
@@ -180,12 +195,8 @@ class RAGService(
     sourceId: Option[String] = None,
     check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    principals.filter(_ => hasPermissions) match {
-      case Some(ps) =>
-        RAGService.resolvePrincipals(readableBy.getOrElse(Nil), ps).flatMap { readers =>
-          upsertWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, providedHash, sourceId, check)
-        }
-      case None => upsertDocument(documentId, content, metadata, providedHash, sourceId, check)
+    RAGService.resolvePrincipals(readableBy.getOrElse(Nil), principals).flatMap { readers =>
+      upsertWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, providedHash, sourceId, check)
     }
 
   // ============================================================
@@ -195,9 +206,6 @@ class RAGService(
   def effectiveChunking(collection: Option[String], filename: Option[String]): IO[EffectiveCollectionConfig] =
     documents.effectiveChunking(collection, filename)
 
-  def ingestDocument(content: String, documentId: String, metadata: Map[String, String]): IO[DocumentUploadResponse] =
-    documents.ingestDocument(content, documentId, metadata)
-
   def extractText(content: Array[Byte], filename: String): IO[(String, Map[String, String])] =
     documents.extractText(content, filename)
 
@@ -205,20 +213,6 @@ class RAGService(
     documents.deleteDocument(documentId, check)
 
   def clearAll: IO[Unit] = documents.clearAll
-
-  def upsertDocument(documentId: String, content: String, metadata: Map[String, String], providedHash: Option[String]): IO[DocumentUpsertResponse] =
-    upsertDocument(documentId, content, metadata, providedHash, None)
-
-  /** Upsert a document, recording `sourceId` (when given) as its owner. */
-  def upsertDocument(
-    documentId: String,
-    content: String,
-    metadata: Map[String, String],
-    providedHash: Option[String],
-    sourceId: Option[String],
-    check: DocumentCheck = DocumentCheck.none
-  ): IO[DocumentUpsertResponse] =
-    documents.upsertDocument(documentId, content, metadata, providedHash, sourceId, check)
 
   def upsertSourceDocument(
     sourceId: String,
@@ -309,14 +303,6 @@ class RAGService(
   // Queries (QueryService)
   // ============================================================
 
-  def search(query: String, topK: Option[Int]): IO[SearchResponse] = queries.search(query, topK)
-
-  def queryWithAnswer(question: String, topK: Option[Int]): IO[QueryResponse] =
-    queryWithAnswer(question, topK, RAGService.SettingsOverride.Empty)
-
-  def queryWithAnswer(question: String, topK: Option[Int], overrides: RAGService.SettingsOverride): IO[QueryResponse] =
-    queries.answer(question, None, Nil, topK, overrides)
-
   def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
     queries.searchWithPermissions(query, auth, collectionPattern, topK)
 
@@ -327,7 +313,7 @@ class RAGService(
     topK: Option[Int],
     overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
   ): IO[QueryResponse] =
-    queries.answer(question, Some(auth -> collectionPattern), Nil, topK, overrides)
+    queries.answer(question, auth, collectionPattern, Nil, topK, overrides)
 
   /**
    * A chat reply: an answer with the session's earlier messages as conversation history, at the
@@ -336,10 +322,11 @@ class RAGService(
   def chatAnswer(
     question: String,
     history: Seq[ChatTurn],
-    permissions: Option[(UserAuthorization, String)],
+    auth: UserAuthorization,
+    collectionPattern: String,
     topK: Option[Int]
   ): IO[QueryResponse] =
-    queries.answer(question, permissions, history, topK, RAGService.SettingsOverride.Empty)
+    queries.answer(question, auth, collectionPattern, history, topK, RAGService.SettingsOverride.Empty)
 
   /**
    * An answer streamed as it is generated (see [[QueryService.answerStream]]): what [[answerStream]]
@@ -347,12 +334,13 @@ class RAGService(
    */
   def streamAnswer(
     question: String,
-    permissions: Option[(UserAuthorization, String)],
+    auth: UserAuthorization,
+    collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
     overrides: RAGService.SettingsOverride
   ): Stream[IO, AnswerEvent] =
-    queries.answerStream(question, permissions, history, topK, overrides)
+    queries.answerStream(question, auth, collectionPattern, history, topK, overrides)
 
   // ============================================================
   // Statistics and visibility (StatsService)
@@ -405,18 +393,10 @@ class RAGService(
 object RAGService {
 
   /**
-   * The collection documents go to in permission mode when they name none. It is llm4s
+   * The collection documents go to when they name none. It is llm4s
    * `PgSchemaManager`'s default collection: public and a leaf.
    */
   val DefaultCollection: String = "default"
-
-  /** Why [[RAGService.requireRetrieval]] refuses a token. */
-  val RestrictedTokenMessage: String =
-    "Access tokens restricted to collections cannot search, query or chat on this server: " +
-      "it runs without permission mode, so results cannot be limited to those collections"
-
-  /** Keyword table the pipeline uses in both modes (llm4s `PgConfig`'s default). */
-  val KeywordTableName: String = Llm4sPipeline.KeywordTableName
 
   /** Minimum time between attempts to build the RAG instance after a failure. */
   val RetryCooldownMillis: Long = 5000L
@@ -494,59 +474,43 @@ object RAGService {
 
   /**
    * Create a new RAGService with PostgreSQL-backed document registry and chunk store over the
-   * shared connection pool. Does not enable permission-based RAG.
-   */
-  def create(
-    config: AppConfig,
-    dataSource: DataSource,
-    providerRegistry: ProviderRegistry = ProviderRegistry.default,
-    runtimeSettings: Option[RuntimeSettings] = None,
-    collectionConfigs: Option[CollectionConfigRegistry] = None,
-    documentLock: Option[DocumentLock] = None
-  ): IO[RAGService] =
-    for {
-      registry <- PgDocumentRegistry(dataSource)
-      chunks <- PgChunkStore(dataSource)
-      lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
-      service = new RAGService(config, registry, chunks, None, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
-      _ <- warmUp(service)
-    } yield service
-
-  /**
-   * Create a new RAGService with permission-based RAG enabled.
-   * Requires a SearchIndex to be created and initialized first.
+   * shared connection pool.
    *
    * @param config Application configuration
    * @param dataSource The shared connection pool
-   * @param searchIndex Pre-configured SearchIndex for permission-aware operations
+   * @param searchIndex the llm4s search index, with its schema initialized
    * @param runtimeSettings the runtime-modifiable settings (see the class description)
    * @param collectionConfigs per-collection chunking configs
    * @param documentLock one writer per document; by default PostgreSQL advisory locks over
    *                     connections of their own to `config.database`
+   * @param metrics where queries, the answer LLM's calls and the document lock's connections are reported
    */
-  def createWithPermissions(
+  def create(
     config: AppConfig,
     dataSource: DataSource,
     searchIndex: SearchIndex,
     providerRegistry: ProviderRegistry = ProviderRegistry.default,
     runtimeSettings: Option[RuntimeSettings] = None,
     collectionConfigs: Option[CollectionConfigRegistry] = None,
-    documentLock: Option[DocumentLock] = None
+    documentLock: Option[DocumentLock] = None,
+    metrics: Option[AppMetrics] = None
   ): IO[RAGService] =
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
-      lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
-      service = new RAGService(config, registry, chunks, Some(searchIndex), providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock)
-      // Every ingest in permission mode needs the default collection, and vectors left without
-      // a collection by earlier versions are unsearchable until migrated into it.
+      lock <- documentLock.fold(DocumentLock.forDatabase(config.database, metrics.map(_.poolTracker)))(IO.pure)
+      index <- RagPipelines.blockingResult(VectorIndex.withExactFallback(searchIndex, dataSource, config.database.tableName))
+      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics)
+      // Ingests that name no collection need the default one, and vectors left without a
+      // collection by earlier versions are unsearchable until moved into one.
       migrated <- service.ensureDefaultCollection
       _ <- IO.whenA(migrated > 0)(
-        IO(logger.info(s"Migrated $migrated vectors without a collection into '$DefaultCollection'"))
+        IO(logger.info(s"Moved $migrated vectors without a collection into theirs, or '$DefaultCollection'"))
       )
       restored <- service.documents.restoreReaders
       _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest, $restored documents in the document registry")))
       _ <- warmUp(service)
+      _ <- VectorIndex.ensure(dataSource, config.database.tableName, Llm4sPipeline.embeddingDimensions(config, providerRegistry))
     } yield service
 
   /**

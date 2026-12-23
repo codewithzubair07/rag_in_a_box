@@ -42,7 +42,7 @@ describe('QueryConfigSnapshotView', () => {
     }
   })
 
-  it('shows a vector-only (permission mode) query without fusion or reranking, and says why', () => {
+  it('shows a vector-only query without fusion or reranking, and says why', () => {
     const wrapper = mount(QueryConfigSnapshotView, {
       props: {
         snapshot: {
@@ -58,7 +58,7 @@ describe('QueryConfigSnapshotView', () => {
       }
     })
 
-    expect(row(wrapper, 'searchMode').text()).toContain('vector-only (permission mode)')
+    expect(row(wrapper, 'searchMode').text()).toContain('vector-only')
     for (const key of ['fusionStrategy', 'rrfK', 'reranking']) {
       expect(row(wrapper, key).exists(), key).toBe(false)
     }

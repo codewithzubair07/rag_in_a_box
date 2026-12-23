@@ -34,5 +34,5 @@ object LlmUnavailableError {
 
   /** What API clients are told. */
   val ClientMessage: String =
-    "LLM not available. Set LLM_MODEL to a registered provider and its API key; the server log says why it could not be built."
+    "LLM not available. Set LLM_MODEL to a registered provider and its API key or workload identity; the server log says why it could not be built."
 }

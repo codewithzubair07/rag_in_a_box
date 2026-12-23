@@ -28,7 +28,7 @@ Thank you for your interest in contributing to RAG in a Box! This document provi
      -e POSTGRES_DB=ragdb \
      -v $(pwd)/scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql \
      -p 15432:5432 \
-     pgvector/pgvector:pg15
+     pgvector/pgvector:pg18
    ```
 
 3. **Configure environment**
@@ -68,7 +68,7 @@ rag_in_a_box/
 │   │   ├── types/         # TypeScript type definitions
 │   │   └── views/         # Page components
 │   └── package.json
-├── scripts/                # Database init scripts
+├── scripts/                # Database init script, quickstart check
 ├── sdk/python/            # Python SDK
 ├── docker-compose.yml     # Docker orchestration
 ├── Dockerfile             # Multi-stage Docker build
@@ -88,6 +88,8 @@ rag_in_a_box/
    ```bash
    sbt test
    ```
+   The database tests start PostgreSQL 18 in Docker. CI also runs `org.llm4s.ragbox.integration.*`
+   on the oldest supported version; to do the same, set `TEST_PG_VERSION=15`.
 
 3. **Build fat JAR**
    ```bash
@@ -142,6 +144,14 @@ rag_in_a_box/
 Build the complete Docker image:
 ```bash
 docker compose build
+```
+
+Check that the [quickstart](docs/getting-started/quickstart.md) works with this image, with a fake
+model provider (needs `jq`). The CI job `Quickstart` runs the same script, which runs the commands
+of the quickstart's "Verify", "Add a Document" and "Ask a Question" sections as written there, and
+sets the limits for the time to become ready and the image size:
+```bash
+scripts/quickstart-check.sh
 ```
 
 ### Database migrations

@@ -27,7 +27,9 @@ curl -s http://localhost:8080/health/ready | jq
 ```
 
 The endpoint answers `503` while not ready. Only the `database` and `rag_instance` checks
-decide readiness; `api_keys` is informational (`warning` when no provider key is set).
+decide readiness, and `llm_identity` with workload identity for the LLM (`error`: the file
+`LLM_AUTH_IDENTITY_TOKEN_FILE` is not there, is empty or cannot be read; the server log says which).
+`api_keys` is informational (`warning` when no provider key is set).
 
 Response example:
 ```json
@@ -188,13 +190,16 @@ kubectl logs -l app.kubernetes.io/component=api -n ragbox
    back and the server does not start. The database user needs permission to create tables, and
    the `vector` extension must exist (`scripts/init-db.sql` creates it; it needs a superuser).
 
-6. **`PERMISSIONS_REQUIRED=true` and the permission schema could not be initialised:**
+6. **The search index and its permission tables could not be created:**
    ```
-   ... Refusing to start without permission-based RAG because PERMISSIONS_REQUIRED=true
+   Cannot start: the search index and its permission tables could not be set up in the database: ...
    ```
-   Without `PERMISSIONS_REQUIRED` the server logs `Falling back to legacy RAG mode (no
-   permissions)` instead and starts; queries then ignore collection permissions, and
-   `AUTH_MODE=oauth` refuses to start.
+   Solution: Install the `vector` extension (`CREATE EXTENSION vector`, as a superuser) and let the
+   database user create tables in the schema (`GRANT CREATE ON SCHEMA public TO <user>`). Tables that
+   are already there must belong to that user.
+
+7. **`Documents indexed without permissions name collections that cannot hold documents`:** see
+   [Permissions always apply](production-deployment.md#always-permissions).
 
 ### Slow startup
 
@@ -233,9 +238,8 @@ kubectl logs -l app.kubernetes.io/component=api -n ragbox
    curl http://localhost:8080/api/v1/stats  # documentCount, chunkCount, collections
    ```
 
-2. Check permissions: in permission mode, a non-admin caller only sees collections it may
-   query, and an access token restricted to collections only those. `GET /api/v1/auth/me` shows
-   who the server thinks you are.
+2. Check permissions: a non-admin caller only sees collections it may query, and an access token
+   restricted to collections only those. `GET /api/v1/auth/me` shows who the server thinks you are.
 
 3. Check collection filter:
    ```bash
@@ -271,7 +275,8 @@ kubectl logs -l app.kubernetes.io/component=api -n ragbox
    WHERE tablename = 'rag_embeddings';
    ```
 
-   The table and its indexes are created by llm4s.
+   One of them should be a `USING hnsw` index. If not, see
+   [Vector Index](production-deployment.md#vector-index).
 
 2. Analyze table:
    ```sql
@@ -322,6 +327,14 @@ curl -X POST http://localhost:8080/api/v1/documents \
    - Check API key validity
    - Check provider rate limits
    - View logs for specific error
+
+### Documents gone from a source are still found
+
+The run may have held back the removals because the source listed nothing, or far fewer documents than
+before. The result has `removalsHeldBack` and `removalsHeldBackReason`, and the log a warning. If the
+source is wrong (a volume that is not mounted, a wrong S3 prefix), fix it and run it again. If the
+documents are really gone, approve the removal: see
+[Limit on removals](guide/configuration.md#removal-limit).
 
 ### Duplicate documents
 

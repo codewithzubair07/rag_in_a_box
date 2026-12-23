@@ -12,7 +12,8 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionLock, IngestionScheduler, IngestionService}
-import org.llm4s.ragbox.middleware.{Authenticator, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
+import org.llm4s.ragbox.metrics.AppMetrics
+import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
 import org.llm4s.ragbox.registry.{ChatSessionRegistry, ExperimentRegistry, PgCollectionConfigRegistry, QueryLogRegistry}
 import org.llm4s.ragbox.routes._
 import org.llm4s.ragbox.routes.WebSocketRoutes.BroadcastHub
@@ -43,6 +44,7 @@ final class RagboxApp private (
   val ingestionService: IngestionService,
   val hub: BroadcastHub,
   val oidc: Option[RagboxApp.Oidc],
+  val metrics: Option[AppMetrics],
   queryLogRegistry: QueryLogRegistry,
   routes: RagboxApp.Routes,
   limiters: RateLimitMiddleware.Limiters,
@@ -52,14 +54,14 @@ final class RagboxApp private (
   private val httpLogger: Logger[IO] = Slf4jLogger.getLoggerFromName[IO]("org.llm4s.ragbox.http")
 
   val authenticator: Authenticator =
-    Authenticator(config.security, authService, userRegistry, tokenRegistry, oidc.map(_.service))
+    Authenticator(config.security, authService, userRegistry, tokenRegistry, oidc.map(_.service), metrics)
 
   /**
    * The complete HTTP app: public routes, then every other route behind the [[authenticator]].
    * Errors any route raises are turned into responses by [[ErrorHandling]].
    * Outside the authenticator, from the inside out: rate limits (so failed authentication is
-   * limited too), the request-size limit, CORS, request logging (credentials redacted) and the
-   * removal of untrusted identity headers.
+   * limited too), the request-size limit, CORS, request logging (credentials redacted), the
+   * removal of untrusted identity headers and, when enabled, request metrics.
    */
   def httpApp(wsb: WebSocketBuilder2[IO]): HttpApp[IO] = {
     // Errors raised by any route (or the authenticator) become ErrorResponses here
@@ -84,14 +86,19 @@ final class RagboxApp private (
       else CORS.policy.withAllowOriginHostCi(origin => cors.allows(origin.toString))(limited)
 
     // Identity headers only count in trusted-proxy mode; otherwise nothing downstream sees them
-    Authenticator.stripIdentityHeaders(config.security.auth.trustedProxyHeaders)(
+    val app = Authenticator.stripIdentityHeaders(config.security.auth.trustedProxyHeaders)(
       RequestLogger(httpLogger)(withCors)
     )
+    metrics.fold(app)(HttpMetrics(_)(app))
   }
 
+  /** What the metrics port (`METRICS_PORT`) serves: `GET /metrics`, without sign-in, and nothing else. */
+  def metricsApp: Option[HttpApp[IO]] = metrics.map(MetricsRoutes.routes(_).orNotFound)
+
   /**
-   * Background work: the ingestion schedule, expired OAuth session/state cleanup and, when a
-   * retention age is configured, the deletion of old query log entries.
+   * Background work: the ingestion schedule, expired OAuth session/state cleanup, reading what the
+   * metrics need from the database and, when a retention age is configured, the deletion of old
+   * query log entries.
    * Runs until `supervisor` is released. (The rate limiters bound and expire their own entries.)
    */
   def startBackgroundTasks(supervisor: Supervisor[IO]): IO[Unit] = {
@@ -119,7 +126,8 @@ final class RagboxApp private (
         logger.info(s"Query log entries older than $days day(s) are deleted daily")
     }
 
-    startScheduler *> sessionCleanup *> queryLogCleanup
+    startScheduler *> sessionCleanup *> queryLogCleanup *>
+      metrics.traverse_(m => supervisor.supervise(m.refreshPeriodically(ragService)))
   }
 }
 
@@ -157,6 +165,7 @@ object RagboxApp {
    *                       Ember client
    * @param runtimeConfigManager the runtime settings `ragService` reads (created when not given)
    * @param collectionConfigRegistry the collection chunking configs `ragService` reads (created when not given)
+   * @param metrics the metrics `ragService` reports to (created when not given, if metrics are enabled)
    */
   def resource(
     config: AppConfig,
@@ -164,7 +173,8 @@ object RagboxApp {
     ragService: RAGService,
     oidcHttpClient: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build,
     runtimeConfigManager: Option[RuntimeConfigManager] = None,
-    collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None
+    collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None,
+    metrics: Option[AppMetrics] = None
   ): Resource[IO, RagboxApp] =
     for {
       logger <- Resource.eval(Slf4jLogger.create[IO])
@@ -183,16 +193,17 @@ object RagboxApp {
       _ <- Resource.eval(warnOfRestrictedAdmins(tokenRegistry, logger))
       authService <- Resource.eval(AuthService(userRegistry, config.security.auth))
       hub <- Resource.eval(BroadcastHub.create)
+      appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
       // Runs are coordinated with other replicas through advisory locks on dedicated connections
       ingestionService = IngestionService(
-        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database)
+        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics
       )
       chunkingService = ChunkingService(config, runtimeConfigManager)
       suggestionService = SuggestionService(queryLogRegistry, config, runtimeConfigManager)
       experimentRegistry <- Resource.eval(ExperimentRegistry(pool))
       experimentService = ExperimentService(experimentRegistry, pool)
       chatSessionRegistry <- Resource.eval(ChatSessionRegistry(pool))
-      oidc <- oidcComponents(config, pool, ragService, oidcHttpClient)
+      oidc <- oidcComponents(config, pool, oidcHttpClient)
       limiters <- Resource.eval(RateLimitMiddleware.createLimiters(RateLimitMiddleware.Config.from(config.production.rateLimit)))
     } yield {
       val public: HttpRoutes[IO] = Seq(
@@ -200,13 +211,8 @@ object RagboxApp {
         Some(AuthRoutes.publicRoutes(authService, config.security)),
         oidc.map(o => OAuthRoutes(o.service, o.config.session, o.config.stateTtl).routes),
         Some(StaticRoutes.routes),
-        Option.when(config.metrics.enabled && !config.metrics.requireAuth)(MetricsRoutes.routes(ragService))
+        appMetrics.filterNot(_ => config.metrics.requireAuth).map(MetricsRoutes.routes)
       ).flatten.reduce(_ <+> _)
-
-      val permissionRoutes = (ragService.principals, ragService.collections) match {
-        case (Some(ps), Some(cs)) => Seq(PrincipalRoutes.routes(ps), CollectionPermissionRoutes.routes(cs, ps))
-        case _ => Seq.empty
-      }
 
       // Order matters where paths overlap (e.g. /collections/...): same order as before
       val authed = (Seq(
@@ -223,13 +229,14 @@ object RagboxApp {
         ExperimentRoutes.routes(experimentService),
         ChatRoutes.routes(chatSessionRegistry, ragService, queryLogRegistry, Some(config)),
         AuthRoutes.routes(authService, userRegistry),
-        TokenRoutes.routes(tokenRegistry)
-      ) ++ permissionRoutes ++
-        Option.when(config.metrics.enabled && config.metrics.requireAuth)(MetricsRoutes.authedRoutes(ragService))
+        TokenRoutes.routes(tokenRegistry),
+        PrincipalRoutes.routes(ragService.principals),
+        CollectionPermissionRoutes.routes(ragService.collections, ragService.principals)
+      ) ++ appMetrics.filter(_ => config.metrics.requireAuth).map(MetricsRoutes.authedRoutes)
       ).reduce(_ <+> _)
 
       new RagboxApp(
-        config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc,
+        config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc, appMetrics,
         queryLogRegistry, Routes(public, authed), limiters, logger
       )
     }
@@ -246,15 +253,11 @@ object RagboxApp {
   private def oidcComponents(
     config: AppConfig,
     pool: HikariDataSource,
-    ragService: RAGService,
     httpClient: Resource[IO, Client[IO]]
   ): Resource[IO, Option[Oidc]] =
     (config.security.auth.mode, config.security.auth.oauth) match {
       case (AuthMode.OAuth, Some(oauth)) =>
         for {
-          _ <- Resource.eval(IO.fromOption(ragService.principals)(OidcError.ConfigurationError(
-            "AUTH_MODE=oauth needs permission-based RAG (the PostgreSQL SearchIndex), which is unavailable"
-          )))
           client <- httpClient
           sessions <- Resource.eval(SessionRegistry.create(oauth.sessionStorage, Some(pool), oauth.stateTtl))
           validator <- Resource.eval(OidcTokenValidatorImpl.create(oauth.provider, oauth.claimMapping))

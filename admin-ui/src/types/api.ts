@@ -405,6 +405,9 @@ export interface IngestResult {
   documentsFailed: number
   durationMs: number
   error?: string
+  /** Documents the source no longer lists, kept by its removal limit (0 normally) */
+  removalsHeldBack: number
+  removalsHeldBackReason?: string
 }
 
 export interface IngestionStatus {
@@ -427,8 +430,8 @@ export interface HealthResponse {
  * entries logged before them.
  */
 /**
- * The settings a logged query ran with. Queries logged in permission mode by earlier versions,
- * where search was vector-only then, have `searchMode` `vector-only` and null fusion, rrfK and
+ * The settings a logged query ran with. Queries logged by earlier versions,
+ * where search could be vector-only, can have `searchMode` `vector-only` and null fusion, rrfK and
  * reranking.
  */
 export interface QueryConfigSnapshot {
@@ -444,7 +447,7 @@ export interface QueryConfigSnapshot {
   rrfK?: number | null
   /** Reranking strategy: `none`, `cohere` or `llm` (null in `vector-only` entries). */
   reranking?: string | null
-  /** `hybrid`; `vector-only` in earlier permission-mode entries; null in entries logged before it was recorded. */
+  /** `hybrid`; `vector-only` in some earlier entries; null in entries logged before it was recorded. */
   searchMode?: QuerySearchMode | null
 }
 
@@ -582,7 +585,7 @@ export interface RAGConfigInfo {
   topK: number
   fusionStrategy: string
   rrfK: number
-  /** Always `hybrid` (earlier versions: `vector` in permission mode). */
+  /** Always `hybrid` (earlier versions could report `vector`). */
   searchMode: string
   /** Whether fusionStrategy and rrfK affect search */
   fusionApplies: boolean
@@ -593,7 +596,7 @@ export interface RAGConfigInfo {
 /** Scala `ConfigResponse` (GET /config). */
 export interface PipelineConfigResponse {
   embedding: { provider: string; model: string; dimensions?: number | null }
-  llm: { model: string; temperature: number }
+  llm: { model: string; temperature: number; authMethod: string }
   rag: RAGConfigInfo
   database: { host: string; port: number; database: string; tableName: string; connected: boolean }
 }

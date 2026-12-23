@@ -38,9 +38,15 @@ Every ingestion answers with one or more results:
   "documentsUnchanged": 140,
   "documentsFailed": 0,
   "durationMs": 5321,
-  "error": null
+  "error": null,
+  "removalsHeldBack": 0,
+  "removalsHeldBackReason": null
 }
 ```
+
+`removalsHeldBack` is the number of documents that the source no longer lists and that the run kept
+because of the source's [limit on removals](/guide/configuration#removal-limit) or `maxRemovals`;
+`removalsHeldBackReason` says why. Such a run is not a failure: `error` is `null` and the status `200`.
 
 A result with an `error` is returned with status `500`. The server log says why documents failed, for the
 first 100 of a run.
@@ -68,7 +74,8 @@ The path must be inside an allowed root (`INGEST_ALLOWED_ROOTS`, comma-separated
 configured directory sources such as `INGEST_DIR`). With no allowed roots the endpoint is
 disabled. Paths are compared after resolving symlinks. A path outside the allowed roots answers
 `400`. The normalised absolute path identifies the source, so `/data/docs` and `/data/docs/`
-share a sync history. Concurrent requests for the same source return `409 Conflict` on any replica.
+share a sync history: files that are gone from the directory are removed from the index, without a
+[limit](/guide/configuration#removal-limit). Concurrent requests for the same source return `409 Conflict` on any replica.
 
 ---
 
@@ -116,8 +123,12 @@ broadcast on the [WebSocket](/api/websocket).
 ## Run One Source {#run-source}
 
 ```
-POST /api/v1/ingest/run/{source}
+POST /api/v1/ingest/run/{source}?maxRemovals=120
 ```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `maxRemovals` | | Approves removals for this run only: it may remove up to this many documents, in place of the source's [limit](/guide/configuration#removal-limit), also when the source lists nothing. If there are more, it removes none. A whole number of at least 0, otherwise `400`. No effect on `url` and `database` sources, which do not remove unlisted documents |
 
 One result; `404` for an unknown source name, `409` when a run is in progress on this replica or
 the source is being run by another replica. The source configured from `INGEST_DIR` is named
@@ -141,7 +152,8 @@ GET /api/v1/ingest/status
 }
 ```
 
-`running`, `lastRun` and `lastResults` describe the replica that answers.
+`running`, `lastRun` and `lastResults` describe the replica that answers. `lastResults` has the last
+result of each source, from a run of all sources or of that one.
 
 ## Sources {#sources}
 

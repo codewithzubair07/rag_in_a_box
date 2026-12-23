@@ -171,6 +171,32 @@ jobs:
       - name: Build assembly JAR
         run: sbt assembly
 
+  # The backend job tests on the bundled PostgreSQL version. This runs only the database specs, on the
+  # oldest version supported as an external database.
+  oldest-postgres:
+    name: Oldest PostgreSQL
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # sbt-dynver derives the version from git tags
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'sbt'
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Run integration tests
+        run: sbt -batch "testOnly org.llm4s.ragbox.integration.*"
+        env:
+          TEST_PG_VERSION: '15'
+
   # Playwright end-to-end tests: the built admin UI against the real backend and
   # PostgreSQL, with a stub OpenAI-compatible API (admin-ui/e2e/support/stub-llm.mjs)
   # so no provider is called. Playwright starts the stub, the backend and the UI
@@ -182,7 +208,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_USER: rag
           POSTGRES_PASSWORD: rag
@@ -260,6 +286,28 @@ jobs:
             admin-ui/playwright-report
             admin-ui/test-results
           retention-days: 7
+
+  # The documented quickstart, with the real image and Docker Compose
+  quickstart:
+    name: Quickstart
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Fills the builder with the layers the Docker job cached on main, for the script's own build
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          cache-from: type=gha
+
+      - name: Follow the quickstart
+        run: scripts/quickstart-check.sh
 
   # Lint and render the Helm chart
   helm:
@@ -343,6 +391,24 @@ jobs:
           helm template ragbox deploy/helm/ragbox $common "${extra[@]}" --show-only templates/migration-job.yaml > /tmp/job.yaml
           grep -q 'name: JAVA_TOOL_OPTIONS' /tmp/job.yaml
           grep -q 'name: ragbox-extra-env' /tmp/job.yaml
+
+      - name: Lint and render chart with and without the metrics port
+        run: |
+          set -euo pipefail
+          common="--set secrets.security.jwtSecret=ci-jwt-secret-0123456789abcdef0123456789 --set secrets.security.adminPassword=ci-admin-password --set postgresql.auth.password=ci-db-password"
+          # Off, /metrics needs credentials, which an annotation cannot give
+          helm template ragbox deploy/helm/ragbox $common > /tmp/defaults.yaml
+          if grep -E 'prometheus.io|METRICS_PORT' /tmp/defaults.yaml; then
+            echo "default render contains scrape annotations or a metrics port"; exit 1
+          fi
+          helm lint deploy/helm/ragbox $common --set config.metrics.port=9090
+          helm template ragbox deploy/helm/ragbox $common --set config.metrics.port=9090 > /tmp/metrics.yaml
+          grep -q 'prometheus.io/port: "9090"' /tmp/metrics.yaml
+          grep -q 'METRICS_PORT: "9090"' /tmp/metrics.yaml
+          grep -q 'containerPort: 9090' /tmp/metrics.yaml
+          # Not reachable through the Service
+          helm template ragbox deploy/helm/ragbox $common --set config.metrics.port=9090 --show-only templates/service.yaml > /tmp/service.yaml
+          if grep -E '9090|metrics' /tmp/service.yaml; then echo "the Service has the metrics port"; exit 1; fi
 
   # Install the Python SDK and run its tests (HTTP mocked with `responses`)
   python-sdk:

@@ -3,10 +3,11 @@ package org.llm4s.ragbox.service
 import org.llm4s.chunking.{ChunkerFactory, DocumentChunker}
 import org.llm4s.config.NamedProviderConfig
 import org.llm4s.error.ConfigurationError
-import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
+import org.llm4s.llmconnect.{EmbeddingClient, LLMClient, LlmClientOptions}
 import org.llm4s.llmconnect.config.{EmbeddingModelConfig, EmbeddingProviderConfig, ProviderConfig}
 import org.llm4s.llmconnect.model.{AssistantMessage, Message, UserMessage}
 import org.llm4s.llmconnect.spi.{EmbeddingBuildContext, EmbeddingConfigContext, EmbeddingProviderSection, ProviderBuildContext, ProviderConfigContext, ProviderRegistry}
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RAGConfig
 import org.llm4s.rag.permissions.SearchIndex
@@ -14,9 +15,9 @@ import org.llm4s.rag.transform.LLMQueryRewriter
 import org.llm4s.reliability.{ReliabilityConfig, ReliableClient}
 import org.llm4s.reranker.{CohereReranker, RerankProviderConfig}
 import org.llm4s.trace.Tracing
-import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName}
+import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName, ProviderId}
 import org.llm4s.types.Result
-import org.llm4s.ragbox.config.{AppConfig, QueryTransformSettings, RerankingSettings}
+import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, LLMConfig, QueryTransformSettings, RerankingSettings}
 
 /**
  * How ragbox assembles its llm4s pipeline from [[AppConfig]]: every provider is resolved through
@@ -32,29 +33,67 @@ object Llm4sPipeline {
    * Build the answer LLM client: resolve the configured provider id through the registry, let its
    * descriptor turn ragbox's settings into the provider's config, then build the client. llm4s's
    * clients send one request per call, so it is wrapped in a [[ReliableClient]] (retries with
-   * backoff, and a circuit breaker).
+   * backoff, and a circuit breaker). Both report to `metrics`.
    *
    * @return the client and the provider config it was built from, or the reason it could not be built
    */
-  def llmClient(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): Result[(LLMClient, ProviderConfig)] = {
+  def llmClient(
+    config: AppConfig,
+    registry: ProviderRegistry,
+    metrics: MetricsCollector = MetricsCollector.noop
+  )(using ModelRegistryService): Result[(LLMClient, ProviderConfig)] = {
     val id = registry.canonicalId(config.llm.providerId)
-    val apiKey = config.apiKeys.getKey(id.asString)
+    val section = llmSection(config, id)
     for {
       descriptor <- registry.resolve(id)
       _ <- Either.cond(
-        !descriptor.configSpec.requiresApiKey || apiKey.isDefined,
+        !descriptor.configSpec.requiresApiKey || section.apiKey.isDefined || section.auth.isDefined,
         (),
         ConfigurationError(s"LLM provider '${id.asString}' needs an API key, and none is configured")
       )
-      section = NamedProviderConfig(
-        provider = id,
-        model = ModelName(config.llm.modelName),
-        baseUrl = config.llm.baseUrl.map(BaseUrl(_)),
-        apiKey = apiKey.map(key => ApiKey(key.reveal))
-      )
       providerConfig <- descriptor.buildConfig(section, ProviderConfigContext.of(id.asString))
-      client <- descriptor.build(providerConfig, ProviderBuildContext.of())
-    } yield (ReliableClient(client, id.asString, ReliabilityConfig.default), providerConfig)
+      client <- descriptor.build(providerConfig, ProviderBuildContext.of(LlmClientOptions(metrics)))
+    } yield (ReliableClient(client, id.asString, ReliabilityConfig.default).withMetrics(metrics), providerConfig)
+  }
+
+  /** The answer LLM's settings as llm4s takes them. With workload identity, no API key is passed. */
+  private def llmSection(config: AppConfig, id: ProviderId): NamedProviderConfig = {
+    val auth = config.llm.workloadIdentity
+    NamedProviderConfig(
+      provider = id,
+      model = ModelName(config.llm.modelName),
+      baseUrl = config.llm.baseUrl.map(BaseUrl(_)),
+      apiKey = if (auth.isDefined) None else config.apiKeys.getKey(id.asString).map(key => ApiKey(key.reveal)),
+      auth = auth
+    )
+  }
+
+  /**
+   * What is wrong with the answer LLM's workload identity settings, naming their environment
+   * variables; empty without any. Whether the token file can be read is not checked: a sidecar may
+   * still have to write it, so that is part of readiness.
+   */
+  def llmAuthErrors(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): List[String] = {
+    val id = registry.canonicalId(config.llm.providerId)
+    val tokenFile = LLMConfig.authEnvVar(LLMConfig.TokenFileKey)
+    if (config.llm.auth.isEmpty) Nil
+    else registry.resolve(id).fold(e => List(s"LLM_MODEL: ${e.message}"), { descriptor =>
+      val keys = LLMConfig.TokenFileKey +: descriptor.configSpec.authExtras.map(_.name)
+      val unused = config.llm.auth.keySet.diff(keys.toSet).toList.sorted.map(LLMConfig.authEnvVar)
+      if (keys.sizeIs == 1) List(s"LLM_AUTH_* is set, but LLM provider '${id.asString}' does not support workload identity")
+      else if (unused.nonEmpty) unused.map(name => s"$name is set, but LLM provider '${id.asString}' does not use it")
+      else if (config.llm.workloadIdentity.isEmpty) List(s"$tokenFile must be set when another LLM_AUTH_* setting is")
+      // llm4s, too, refuses both. A key that the embeddings use is not the LLM's
+      else if (config.apiKeys.getKey(id.asString).isDefined && registry.canonicalEmbeddingId(config.embedding.providerId) != id)
+        List(s"${ApiKeysConfig.envVarFor(id.asString)} and $tokenFile are both set; the LLM uses only one of them, remove the other")
+      else descriptor.buildConfig(llmSection(config, id), ProviderConfigContext.of(id.asString)).left.toOption.toList.map { error =>
+        // llm4s names its own configuration paths, which ragbox does not use
+        val path = s"llm4s.providers.${id.asString}"
+        keys.foldLeft(error.message.replace(s"$path.baseUrl", "LLM_BASE_URL")) { (message, key) =>
+          message.replace(s"$path.auth.$key", LLMConfig.authEnvVar(key))
+        }
+      }
+    })
   }
 
   /**
@@ -87,17 +126,15 @@ object Llm4sPipeline {
   /**
    * The llm4s [[RAGConfig]] for ragbox's settings.
    *
-   * Storage is PostgreSQL for both halves of hybrid search in both modes (`withPgHybrid`): vectors
-   * in pgvector and BM25 keywords in PostgreSQL full-text search, so keyword search survives a
-   * restart. In permission mode the [[SearchIndex]] is attached as well: llm4s then searches
-   * through it (`queryWithPermissions`), with the same fusion, reranking and query transforms, and
-   * its keyword half is PostgreSQL full-text search over the index's own table.
+   * llm4s searches through the [[SearchIndex]] (`queryWithPermissions`): vectors in pgvector, and
+   * keywords by PostgreSQL full-text search over the same table. `withPgHybrid` keeps the pipeline's
+   * own stores, which hold no documents, in PostgreSQL too.
    *
    * The answer temperature is not here: every answer passes its completion options with the call.
    */
   def ragConfig(
     config: AppConfig,
-    searchIndex: Option[SearchIndex],
+    searchIndex: SearchIndex,
     llm: Option[LLMClient],
     tracing: Tracing
   ): Result[RAGConfig] = {
@@ -114,12 +151,12 @@ object Llm4sPipeline {
       .withTracing(tracing)
 
     val db = config.database
-    val stored = searchIndex.fold(base)(base.withSearchIndex).withPgHybrid(
+    val stored = base.withSearchIndex(searchIndex).withPgHybrid(
       connectionString = db.connectionString,
       user = db.effectiveUser,
       password = db.effectivePassword,
       vectorTableName = db.tableName,
-      keywordTableName = searchIndex.flatMap(_.pgConfig).map(_.keywordTableName).getOrElse(KeywordTableName)
+      keywordTableName = searchIndex.pgConfig.map(_.keywordTableName).getOrElse(KeywordTableName)
     )
 
     def needsLlm(feature: String): Result[LLMClient] =
@@ -142,7 +179,7 @@ object Llm4sPipeline {
 
   /**
    * The embedding client and model ragbox embeds with outside a pipeline: for the semantic
-   * chunker, which embeds sentences to find its boundaries, and for permission-mode ingests
+   * chunker, which embeds sentences to find its boundaries, and for ingests
    * ([[RagPipelines.embed]]). Built the way llm4s's `RAG` builds its own.
    */
   def embedder(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): Result[(EmbeddingClient, EmbeddingModelConfig)] = {
@@ -156,6 +193,16 @@ object Llm4sPipeline {
       (EmbeddingClient(provider).withProviderId(id), EmbeddingModelConfig(providerConfig.model, dims))
     }
   }
+
+  /**
+   * The length of the vectors the configured embedding model returns, if known. llm4s's model table
+   * comes first: llm4s sends `embedding.dimensions` to no provider, so it cannot shorten a known
+   * model's vectors, and only says what an unknown model returns.
+   */
+  def embeddingDimensions(config: AppConfig, registry: ProviderRegistry): Option[Int] =
+    registry.resolveEmbedding(registry.canonicalEmbeddingId(config.embedding.providerId)).toOption
+      .flatMap(_.dimensionsOf(ModelName(config.embedding.model)))
+      .orElse(config.embedding.dimensions)
 
   /**
    * A chunker for `strategy`, built the way llm4s's `RAG` builds its own: the semantic chunker

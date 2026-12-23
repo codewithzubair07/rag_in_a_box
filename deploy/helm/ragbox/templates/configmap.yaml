@@ -99,6 +99,9 @@ data:
   # Observability
   METRICS_ENABLED: {{ .Values.config.metrics.enabled | quote }}
   METRICS_REQUIRE_AUTH: {{ .Values.config.metrics.requireAuth | quote }}
+  {{- with include "ragbox.metricsPort" . }}
+  METRICS_PORT: {{ . | quote }}
+  {{- end }}
   LOG_LEVEL: {{ .Values.config.logging.level | quote }}
   LOG_FORMAT: {{ .Values.config.logging.format | quote }}
   {{- with .Values.ingestion }}

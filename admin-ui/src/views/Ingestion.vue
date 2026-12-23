@@ -15,6 +15,8 @@ const loading = ref(false)
 const runningSource = ref<string | null>(null)
 const runningAll = ref(false)
 const error = ref<AppError | null>(null)
+const removalDialog = ref(false)
+const removalToApprove = ref<IngestResult | null>(null)
 
 // Polling interval for status updates
 let statusInterval: ReturnType<typeof setInterval> | null = null
@@ -63,9 +65,12 @@ async function runAllSources() {
     const results = await ingestionApi.runAllSources()
     const totalDocs = results.reduce((sum, r) => sum + r.documentsAdded + r.documentsUpdated, 0)
     const failures = results.filter(r => r.error || r.documentsFailed > 0).length
+    const heldBack = results.filter(r => r.removalsHeldBack > 0).length
 
     if (failures > 0) {
       notification.warning(`Ingestion completed with errors in ${failures} source(s). ${totalDocs} documents processed.`)
+    } else if (heldBack > 0) {
+      notification.warning(`Removals held back in ${heldBack} source(s). ${totalDocs} documents processed.`)
     } else {
       notification.success(`Ingestion complete! ${totalDocs} documents processed.`)
     }
@@ -81,17 +86,19 @@ async function runAllSources() {
   }
 }
 
-async function runSingleSource(sourceName: string) {
+async function runSingleSource(sourceName: string, maxRemovals?: number) {
   runningSource.value = sourceName
   error.value = null
   try {
-    const result = await ingestionApi.runSource(sourceName)
+    const result = await ingestionApi.runSource(sourceName, maxRemovals)
     const totalDocs = result.documentsAdded + result.documentsUpdated
 
     if (result.error) {
       notification.error(`${sourceName} failed: ${result.error}`)
     } else if (result.documentsFailed > 0) {
       notification.warning(`${sourceName}: ${result.documentsFailed} document(s) failed, ${totalDocs} processed.`)
+    } else if (result.removalsHeldBack > 0) {
+      notification.warning(`${sourceName}: ${result.removalsHeldBack} removal(s) held back, ${totalDocs} documents processed.`)
     } else {
       notification.success(`${sourceName} complete! ${totalDocs} documents processed.`)
     }
@@ -106,6 +113,17 @@ async function runSingleSource(sourceName: string) {
     runningSource.value = null
     wsStore.clearIngestionProgress(sourceName)
   }
+}
+
+function askToRemove(result: IngestResult) {
+  removalToApprove.value = result
+  removalDialog.value = true
+}
+
+function removeHeldBack() {
+  removalDialog.value = false
+  const result = removalToApprove.value
+  if (result) runSingleSource(result.sourceName, result.removalsHeldBack)
 }
 
 function getSourceIcon(sourceType: string): string {
@@ -152,7 +170,7 @@ function getResultSummary(result: IngestResult): string {
 
 function getResultColor(result: IngestResult): string {
   if (result.error) return 'error'
-  if (result.documentsFailed > 0) return 'warning'
+  if (result.documentsFailed > 0 || result.removalsHeldBack > 0) return 'warning'
   return 'success'
 }
 
@@ -317,6 +335,28 @@ onUnmounted(() => {
               </span>
             </div>
 
+            <!-- Outside the chain above: progress stays on screen after a run -->
+            <v-alert
+              v-if="(getResultForSource(source.name)?.removalsHeldBack ?? 0) > 0"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              class="mt-2"
+            >
+              <strong>{{ getResultForSource(source.name)!.removalsHeldBack }} removal(s) held back.</strong>
+              {{ getResultForSource(source.name)!.removalsHeldBackReason }}
+              <template v-slot:append>
+                <v-btn
+                  size="small"
+                  variant="outlined"
+                  :disabled="isAnyRunning || !source.enabled"
+                  @click="askToRemove(getResultForSource(source.name)!)"
+                >
+                  Review removal
+                </v-btn>
+              </template>
+            </v-alert>
+
             <template v-slot:append>
               <v-btn
                 icon
@@ -394,7 +434,7 @@ onUnmounted(() => {
             <td>{{ formatDuration(result.durationMs) }}</td>
             <td>
               <v-chip :color="getResultColor(result)" size="x-small">
-                {{ result.error ? 'Error' : 'Success' }}
+                {{ result.error ? 'Error' : result.removalsHeldBack > 0 ? 'Removals held back' : 'Success' }}
               </v-chip>
             </td>
           </tr>
@@ -412,5 +452,25 @@ onUnmounted(() => {
         </tfoot>
       </v-table>
     </v-card>
+
+    <!-- Held-back Removal Confirmation Dialog -->
+    <v-dialog v-model="removalDialog" max-width="450">
+      <v-card v-if="removalToApprove">
+        <v-card-title>Remove {{ removalToApprove.removalsHeldBack }} document(s)?</v-card-title>
+        <v-card-text>
+          <p>
+            <strong>{{ removalToApprove.sourceName }}</strong> is run again, and may remove up to
+            <strong>{{ removalToApprove.removalsHeldBack }}</strong> document(s) that it no longer lists.
+            If there are more, none are removed.
+          </p>
+          <p class="text-error mt-2">Check the source first: to get the documents back, they must be embedded again.</p>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer></v-spacer>
+          <v-btn @click="removalDialog = false">Cancel</v-btn>
+          <v-btn color="error" @click="removeHeldBack">Remove up to {{ removalToApprove.removalsHeldBack }}</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>

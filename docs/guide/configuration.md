@@ -54,7 +54,6 @@ PostgreSQL with pgvector is required for vector storage.
 | `DATABASE_URL` | - | Alternative: full connection URL (overrides the settings above) |
 | `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup (see below) |
-| `PERMISSIONS_REQUIRED` | `false` | Fail startup if permission-based RAG cannot be initialized (see below) |
 
 ### Schema migrations
 
@@ -112,26 +111,13 @@ Format: `postgresql://[user[:password]@]host[:port][/database][?params]`
 Every database consumer (document registry, vector store, permission search
 index, auth, analytics) uses the same effective connection settings.
 
-### Permission-based RAG
-
-At startup the server initializes a permission-aware search index. If that fails
-(for example the database is unreachable or the schema cannot be migrated), the
-default behaviour is to log a warning and fall back to **legacy mode, in which
-queries ignore all document permissions**. Access tokens restricted to collections get
-`403` from search, query and chat in that mode. The startup log always states the
-actual mode (`Permission-based RAG: enabled` or `Permission-based RAG: DISABLED`).
-
-Set `PERMISSIONS_REQUIRED=true` (HOCON `permissions.required`) to make this a
-startup failure instead. This is recommended for any deployment that relies on
-document permissions.
-
 ---
 
 ## LLM Settings
 
 Configure the language model for answer generation. The provider is resolved through
 llm4s's `ProviderRegistry`, so any llm4s provider on the classpath can be named; ragbox
-ships with OpenAI, Anthropic and Ollama. If the LLM cannot be built (unknown provider,
+ships with OpenAI, Anthropic, Ollama and llm4s's OpenAI-compatible providers. If the LLM cannot be built (unknown provider,
 missing API key), the server logs the llm4s error and runs without answer generation:
 search still works, answers fail with a configuration error.
 
@@ -167,6 +153,56 @@ LLM_MODEL=anthropic/claude-sonnet-4-5
 LLM_MODEL=ollama/llama3.1
 LLM_BASE_URL=http://localhost:11434
 ```
+
+### Workload Identity {#llm-workload-identity}
+
+Instead of an API key, the LLM can sign in with the identity of the workload: a token in a file,
+such as a SPIFFE JWT-SVID or a Kubernetes service account token. llm4s exchanges it for a
+short-lived access token, and reads the file again for each exchange, so a renewed token is used
+without a restart. Something else has to write the file and keep it fresh, such as `spiffe-helper`
+or the kubelet.
+
+**The server is not free of static keys yet.** This is for the answer LLM only: a hosted embedding
+provider still needs its own API key, until
+[llm4s/llm4s#4295](https://github.com/llm4s/llm4s/issues/4295).
+
+| Variable | Provider | Description |
+|----------|----------|-------------|
+| `LLM_AUTH_IDENTITY_TOKEN_FILE` | all | The file with the identity token (use an absolute path) |
+| `LLM_AUTH_TOKEN_URL` | `openai-compatible` (required) | The RFC 8693 token endpoint |
+| `LLM_AUTH_CLIENT_ID` | `openai-compatible`, `openai` | Client id sent with the exchange, if needed |
+| `LLM_AUTH_SCOPE` | `openai-compatible` | Scope to ask for, if needed |
+| `LLM_AUTH_AUDIENCE` | `openai-compatible` | Audience to ask for, if needed |
+| `LLM_AUTH_IDENTITY_PROVIDER_ID` | `openai` (required) | OpenAI workload identity provider |
+| `LLM_AUTH_SERVICE_ACCOUNT_ID` | `openai` (required), `anthropic` | Service account to act as |
+| `LLM_AUTH_FEDERATION_RULE_ID` | `anthropic` (required) | Anthropic federation rule |
+| `LLM_AUTH_ORGANIZATION_ID` | `anthropic` (required) | Anthropic organization |
+| `LLM_AUTH_WORKSPACE_ID` | `anthropic` | Anthropic workspace |
+
+They are the keys of llm4s's `auth` block. Databricks, for example:
+
+```bash
+LLM_MODEL=openai-compatible/<serving endpoint name>
+LLM_BASE_URL=https://<workspace>.cloud.databricks.com/serving-endpoints
+LLM_AUTH_IDENTITY_TOKEN_FILE=/var/run/secrets/llm/token
+LLM_AUTH_TOKEN_URL=https://<workspace>.cloud.databricks.com/oidc/v1/token
+LLM_AUTH_CLIENT_ID=<service principal UUID>
+LLM_AUTH_SCOPE=all-apis
+```
+
+- The access token goes to `LLM_BASE_URL`: it and `LLM_AUTH_TOKEN_URL` must belong to the same trusted
+  service. Both must be `https` (`http` only for a loopback address). With `openai` and `anthropic`,
+  `LLM_BASE_URL` can only be the vendor's own API.
+- The server does not start with a setting missing, wrong or not used by the provider, nor with an API
+  key for the LLM's provider as well. The exception is a key that the embeddings use: with OpenAI for
+  both, `OPENAI_API_KEY` is for the embeddings and the LLM uses its identity.
+- The server starts without the token file, but is [not ready](/api/health#ready) until it can read it.
+- A token that the provider refuses shows only when a question is asked: the answer fails, and the
+  server log says why.
+
+On Kubernetes, see [Helm Deployment](helm-deployment.md#llm-workload-identity).
+
+### Listing Providers
 
 `GET /api/v1/config/providers` lists every registered provider, whether ragbox has what it
 needs to use it, and its models - live from the provider's model-listing API when it has one
@@ -233,10 +269,6 @@ embedding provider). See [Chunking](chunking.md).
 
 Search is hybrid: vectors in pgvector and BM25 keywords in PostgreSQL full-text search
 (llm4s `RAGConfig.withPgHybrid`), so the keyword index survives restarts.
-
-**Permission mode** searches the same way: fusion, keyword search, reranking and query transforms
-all apply to permission-filtered search, whose keyword half is PostgreSQL full-text search over
-the permission index's own table.
 
 ### Reranking
 
@@ -415,8 +447,8 @@ See [Authentication Guide](authentication.md) for detailed setup.
 ### OAuth / OIDC (`AUTH_MODE=oauth`)
 
 OAuth is configured only when `OAUTH_CLIENT_ID` is set; `AUTH_MODE=oauth` then also needs
-`OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI`, and permission mode (the groups claim maps to
-principals). See [OAuth configuration](../oauth-configuration.md) for provider walkthroughs.
+`OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI` (the groups claim maps to principals). See [OAuth
+configuration](../oauth-configuration.md) for provider walkthroughs.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -527,6 +559,7 @@ the chart and the manifests; Docker Compose `stop_grace_period`, 10 seconds by d
 |----------|---------|-------------|
 | `METRICS_ENABLED` | `false` | Enable Prometheus metrics at `/metrics` |
 | `METRICS_REQUIRE_AUTH` | `true` | Serve `/metrics` to administrators only (e.g. `Authorization: Bearer <API_KEY>` or an admin-scoped `rat_` token). `false` makes it public |
+| `METRICS_PORT` | unset | Also serve `/metrics` on this port, without sign-in and with nothing else. For a scraper inside your network: never expose it, as it shows the names of collections and ingestion sources. Needs `METRICS_ENABLED=true` |
 
 ---
 
@@ -637,6 +670,7 @@ ingestion {
       path = "/data/docs"
       patterns = ["*.md", "*.txt", "*.pdf"]
       recursive = true
+      # removal-limit-percent = 20  # see "Limit on removals" below
     }
 
     # URL source
@@ -722,6 +756,43 @@ configured sources would get the same document id, such as `page?token=a` and `p
 parameter that selects the page. Pages found by a crawl are not checked: a `web` source stores
 `https://docs.example.com/page` under that id, so do not let it crawl a page that a `url` source also has.
 
+### Limit on removals {#removal-limit}
+
+A volume that is not mounted or a wrong S3 prefix looks like a source whose documents are gone.
+So a run of a directory, web or S3 source removes **nothing** when:
+
+- the source lists no documents at all, however few it had; or
+- it no longer lists more than 20% of the documents it had before the run, and at least 10.
+
+The run still adds and updates documents, and does not count as failed. Its result has the number of
+documents kept (`removalsHeldBack`) and the reason, the log has a warning, and the admin UI shows both.
+Every later run holds them back again, until the source lists the documents again or you approve the removal.
+
+**Approving a removal.** Check the source first. Then use **Review removal** on the Ingestion page, or:
+
+```bash
+curl -X POST "http://localhost:8080/api/v1/ingest/run/local-docs?maxRemovals=120" \
+  -H "X-API-Key: $API_KEY"
+```
+
+This lists the source again and removes up to 120 documents, in this run only. If there are more, it
+removes none. See [Run One Source](/api/ingestion#run-source).
+
+**Settings** of each directory, web or S3 source in `application.conf`:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `removal-limit-percent` | `20` | Hold back when more than this share of the documents would go (0 to 100, a whole number). With `100` only an empty listing is held back |
+| `removal-limit-min` | `10` | Fewer removals than this are not held back, except for an empty listing (at least 1) |
+| `removal-limit` | `true` | `false` switches the limit off, for an empty listing too |
+
+The server does not start with an invalid value. There are no environment variables: the `INGEST_DIR`
+source has the defaults. To change them, unset `INGEST_DIR` and configure a directory source named
+`env-directory` with the same path; it keeps its documents.
+
+The limit does not apply to `POST /api/v1/ingest/directory`, nor to the documents a client prunes with
+`POST /api/v1/sync`.
+
 ### Ingestion policy (allowed directories and URLs)
 
 The one-shot endpoints `POST /api/v1/ingest/directory` and `POST /api/v1/ingest/url` take a
@@ -767,7 +838,7 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 
 - **Each source syncs only its own documents.** ragbox records which source ingested each
   document. When a directory, web or S3 source no longer lists a document, that source's next
-  run removes it. Other sources' documents, and documents uploaded through the API, are never
+  run removes it, up to a [limit](#removal-limit). Other sources' documents, and documents uploaded through the API, are never
   removed. URL and database sources add and update documents but never remove them, except that a URL
   source replaces documents when [`secret-query-params`](#secret-query-params) changes their ids.
 - **A web source removes nothing when its crawl reaches `max-pages`.** Pages beyond the limit may
@@ -776,8 +847,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   a page already crawled) or fail. To have removed pages cleaned up, set `max-pages` above the
   size of the site. A crawl with a failed page also removes nothing.
 - **`max-depth` limits what a web source covers.** A page that can no longer be reached within
-  `max-depth` links of a seed URL is treated as no longer listed, and removed, even if it still
-  exists.
+  `max-depth` links of a seed URL is treated as no longer listed, and removed (up to the
+  [limit](#removal-limit)), even if it still exists.
 - **Database sources read their query in batches** of 500 rows, in one transaction that stays open
   until the last row is ingested. If the source database sets
   `idle_in_transaction_session_timeout`, allow for the time it takes to embed a batch. A query
@@ -788,9 +859,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 - **Unchanged documents are not re-embedded,** including after a restart. Content hashes are
   kept in PostgreSQL. Documents deleted at a source while the server was down are removed on
   that source's next run.
-- **New `metadata` in a source's configuration reaches only new and changed documents.** In permission
-  mode another `collection` moves the unchanged ones too, which embeds them again; without permission
-  mode they stay where they are.
+- **New `metadata` in a source's configuration reaches only new and changed documents.** Another
+  `collection` moves the unchanged ones too, which embeds them again.
 - **A document that fails to update keeps its indexed version** when it cannot be read or
   embedded. The source's next run tries it again.
 - **Source names must stay stable.** A source's `name` identifies its documents. If you rename

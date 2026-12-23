@@ -483,6 +483,100 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     closed shouldBe true
   }
 
+  /**
+   * Sync a source that has `owned` documents in the index and still lists all but `gone` of them, and `added`
+   * new ones. Returns the result, how many documents were deleted, and the warnings.
+   */
+  private def syncWithRemovals(
+    owned: Int,
+    gone: Int,
+    added: Int = 0,
+    limit: Option[RemovalLimit] = Some(RemovalLimit()),
+    maxRemovals: Option[Int] = None
+  ): (IngestionResult, Int, List[String]) = {
+    val index = scala.collection.concurrent.TrieMap.from((1 to owned).map(n => s"doc-$n" -> ()))
+    val service = new MockRAGService() {
+      override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO(index.keys.toSeq)
+      override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO(index.remove(documentId)).void
+      override def upsertSourceDocument(
+        sourceId: String,
+        documentId: String,
+        content: String,
+        metadata: Map[String, String],
+        outdated: Map[String, String] => Boolean
+      ): IO[DocumentUpsertResponse] =
+        IO(index.put(documentId, ())).map(old => DocumentUpsertResponse(documentId, 1, if (old.isEmpty) "created" else "unchanged", "ok"))
+    }
+    val listed = ((gone + 1) to owned).map(n => s"doc-$n") ++ (1 to added).map(n => s"new-$n")
+    val loader = FixedResultsLoader(listed.map(id => LoadResult.success(Document(id, "text"))))
+    LogCapture.of(classOf[IngestionService]).use(log =>
+      IO.realTimeInstant.flatMap(IngestionService(service, IngestionConfig()).syncSource(
+        "limited", "limited", "directory", loader, removeUnlisted = true, _, removalLimit = limit, maxRemovals = maxRemovals
+      )).flatMap(result => log.messages.map(m => (result, owned + added - index.size, m.filter(_.startsWith("limited: ")))))
+    ).unsafeRunSync()
+  }
+
+  private def assertRemoved(run: (IngestionResult, Int, List[String]), count: Int): Unit = {
+    val (result, deleted, warnings) = run
+    (deleted, result.documentsDeleted, result.removalsHeldBack, result.removalsHeldBackReason) shouldBe (count, count, 0, None)
+    warnings shouldBe empty
+  }
+
+  private def assertHeldBack(run: (IngestionResult, Int, List[String]), count: Int, reason: String): Unit = {
+    val (result, deleted, warnings) = run
+    (deleted, result.documentsDeleted, result.removalsHeldBack) shouldBe (0, 0, count)
+    result.removalsHeldBackReason shouldBe Some(reason)
+    // Like the other reasons to remove nothing, not a failed run
+    result.error shouldBe None
+    warnings shouldBe List(s"limited: $reason")
+  }
+
+  "The removal limit" should "hold back every removal when the source lists nothing, however small it is" in {
+    for (owned <- Seq(1, 3, 50))
+      assertHeldBack(syncWithRemovals(owned, gone = owned), owned,
+        s"Removed nothing: the source listed no documents, and has $owned in the index")
+    assertRemoved(syncWithRemovals(owned = 0, gone = 0), 0)
+  }
+
+  it should "hold back removals above the share, from the minimum number on" in {
+    def reason(gone: Int, owned: Int, percent: Int = 20) =
+      s"Removed nothing: the source no longer lists $gone of its $owned documents, more than its limit of $percent%"
+    // Around the minimum of 10, far above the share
+    assertRemoved(syncWithRemovals(owned = 12, gone = 9), 9)
+    assertHeldBack(syncWithRemovals(owned = 12, gone = 10), 10, reason(10, 12))
+    assertHeldBack(syncWithRemovals(owned = 12, gone = 11), 11, reason(11, 12))
+    // Around the share of 20%, above the minimum
+    assertRemoved(syncWithRemovals(owned = 100, gone = 19), 19)
+    assertRemoved(syncWithRemovals(owned = 100, gone = 20), 20)
+    assertHeldBack(syncWithRemovals(owned = 100, gone = 21), 21, reason(21, 100))
+    // The source's own settings
+    assertHeldBack(syncWithRemovals(owned = 100, gone = 6, limit = Some(RemovalLimit(percent = 5, min = 2))), 6, reason(6, 100, 5))
+    assertRemoved(syncWithRemovals(owned = 100, gone = 99, limit = Some(RemovalLimit(percent = 100))), 99)
+  }
+
+  it should "take the share of the documents the source had before the run, and still add documents" in {
+    val run = syncWithRemovals(owned = 40, gone = 30, added = 500)
+    assertHeldBack(run, 30, "Removed nothing: the source no longer lists 30 of its 40 documents, more than its limit of 20%")
+    (run._1.documentsAdded, run._1.documentsUnchanged) shouldBe (500, 10)
+  }
+
+  it should "not apply when it is off" in {
+    assertRemoved(syncWithRemovals(owned = 50, gone = 40, limit = None), 40)
+    assertRemoved(syncWithRemovals(owned = 50, gone = 50, limit = None), 50)
+  }
+
+  it should "give way to an approved number of removals, and no more" in {
+    def reason(max: Int, gone: Int) = s"Removed nothing: the source no longer lists $gone document(s), and this run may remove $max"
+    for (gone <- Seq(30, 50)) { // 50: an empty listing
+      assertHeldBack(syncWithRemovals(owned = 50, gone = gone, maxRemovals = Some(gone - 1)), gone, reason(gone - 1, gone))
+      assertRemoved(syncWithRemovals(owned = 50, gone = gone, maxRemovals = Some(gone)), gone)
+      assertRemoved(syncWithRemovals(owned = 50, gone = gone, maxRemovals = Some(gone + 1)), gone)
+    }
+    // Also where the limit alone would let them go
+    assertHeldBack(syncWithRemovals(owned = 50, gone = 1, maxRemovals = Some(0)), 1, reason(0, 1))
+    assertHeldBack(syncWithRemovals(owned = 50, gone = 5, limit = None, maxRemovals = Some(4)), 5, reason(4, 5))
+  }
+
   /** The paths removed by a crawl, limited to `maxPages`, of a four-page site when `/gone` and `/c` are indexed. */
   private def removedByCrawl(maxPages: Int): Seq[String] = {
     val pages = Map(

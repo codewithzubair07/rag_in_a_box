@@ -178,7 +178,9 @@ ingestion {
 
 Documents go into the collection named by the source's `metadata.collection`, or `default`.
 Each S3 source only removes the documents it ingested itself when objects disappear from the
-bucket (see [How sources are synced](configuration.md#how-sources-are-synced)).
+bucket (see [How sources are synced](configuration.md#how-sources-are-synced)). When the bucket or
+prefix lists nothing, or much less than before, the run removes nothing until you approve it (see
+[Limit on removals](configuration.md#removal-limit)).
 
 ## Manual Trigger
 

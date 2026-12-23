@@ -8,6 +8,7 @@ import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RAG
 import org.llm4s.rag.RAG.RAGConfigOps
@@ -46,15 +47,13 @@ import scala.concurrent.duration._
 final class RagPipelines(
   config: AppConfig,
   val providerRegistry: ProviderRegistry,
-  val searchIndex: Option[SearchIndex],
-  runtimeSettings: Option[RuntimeSettings]
+  val searchIndex: SearchIndex,
+  runtimeSettings: Option[RuntimeSettings],
+  llmMetrics: MetricsCollector
 ) {
   import RagPipelines.blockingResult
 
   private given ProviderRegistry = providerRegistry
-
-  /** Permission mode: a [[SearchIndex]] is configured. */
-  val hasPermissions: Boolean = searchIndex.isDefined
 
   // Model metadata bundled with llm4s: resolves context windows for LLM configs, prices tokens,
   // and is required (as a given) when building LLM clients and the RAG pipeline.
@@ -75,7 +74,7 @@ final class RagPipelines(
   private lazy val llmClient: Option[LLMClient] =
     modelRegistry.flatMap { registry =>
       given ModelRegistryService = registry
-      Llm4sPipeline.llmClient(config, providerRegistry)
+      Llm4sPipeline.llmClient(config, providerRegistry, llmMetrics)
     } match {
       case Right((client, _)) =>
         RagPipelines.logger.info(s"LLM '${config.llm.model}' resolved through the llm4s provider registry")

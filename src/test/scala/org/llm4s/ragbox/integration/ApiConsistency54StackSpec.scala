@@ -18,7 +18,7 @@ import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
 
 /**
- * The API consistency fixes of #54 through the FULL application stack (permission mode over
+ * The API consistency fixes of #54 through the FULL application stack (over
  * pgvector, basic auth with the users alice and bob, the API key as administrator):
  * nested collection paths on every per-collection endpoint, the read-only config preview for
  * any user, query-log ids from /query and the stream with owner-only feedback, 413/429 as
@@ -53,7 +53,7 @@ class ApiConsistency54StackSpec extends AnyFlatSpec with Matchers with PgVectorF
       val llm = FakeLLM()
       (for {
         ds <- pool(db)
-        rag <- permissionService(db, llm = Some(llm))
+        rag <- ragService(db, llm = Some(llm))
         app <- RagboxApp.resource(configure(testConfig(db, Some(llm)).copy(security = security)), ds, rag)
       } yield app).use { ragbox =>
         for {

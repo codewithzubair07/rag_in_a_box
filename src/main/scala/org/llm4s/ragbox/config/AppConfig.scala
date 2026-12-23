@@ -3,11 +3,13 @@ package org.llm4s.ragbox.config
 import cats.effect.IO
 import com.typesafe.config.{Config, ConfigFactory, ConfigUtil}
 import org.llm4s.chunking.ChunkerFactory
+import org.llm4s.llmconnect.auth.{AuthConfig => LlmAuthConfig, IdentitySource}
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.FusionStrategy
 import org.llm4s.ragbox.auth.{ClaimMappingConfig, OAuthConfig, OAuthSessionConfig, OAuthSessionStorage, OidcProviderConfig, OidcProviders}
 import org.llm4s.ragbox.ingestion.IngestionConfig
 
+import java.nio.file.Path
 import scala.util.Try
 
 /**
@@ -26,7 +28,6 @@ final case class AppConfig(
   security: SecurityConfig,
   metrics: MetricsConfig,
   production: ProductionConfig,
-  permissions: PermissionsConfig = PermissionsConfig(),
   queryLog: QueryLogConfig = QueryLogConfig()
 ) {
   /**
@@ -71,6 +72,12 @@ final case class AppConfig(
     // CORS origins must be origins (scheme://host[:port]), bare host names or *
     production.cors.allowedOrigins.filterNot(CorsConfig.isValidOrigin).foreach { o =>
       errors += s"ALLOWED_ORIGINS entry '$o' is not an origin (expected e.g. https://app.example.com or *)"
+    }
+
+    metrics.port.foreach { port =>
+      if (port < 1 || port > 65535) errors += s"METRICS_PORT must be between 1 and 65535 (got $port)"
+      if (port == server.port) errors += s"METRICS_PORT must not be the server's own port ($port)"
+      if (!metrics.enabled) errors += "METRICS_PORT needs METRICS_ENABLED=true"
     }
 
     // Rate limiting
@@ -148,6 +155,7 @@ final case class AppConfig(
     // Each source's documents are tracked by its name: duplicates would prune each other's
     ingestion.duplicateSourceNameErrors.foreach(errors += _)
     ingestion.secretQueryParamErrors.foreach(errors += _)
+    ingestion.removalLimitErrors.foreach(errors += _)
 
     if (rag.chat.historyMessages < 0) {
       errors += s"RAG_CHAT_HISTORY_MESSAGES must be non-negative (got ${rag.chat.historyMessages})"
@@ -252,12 +260,21 @@ final case class EmbeddingConfig(
  *                so any registered provider works. A bare model name means OpenAI.
  * @param baseUrl the provider's endpoint, when it is not the provider's default (Ollama, an
  *                OpenAI-compatible gateway, ...)
+ * @param auth    workload identity instead of an API key: the keys of llm4s's `auth` block that are
+ *                set (checked at startup by `Llm4sPipeline.llmAuthErrors`)
  */
 final case class LLMConfig(
   model: String,
   temperature: Double,
-  baseUrl: Option[String] = None
+  baseUrl: Option[String] = None,
+  auth: Map[String, String] = Map.empty
 ) {
+  /** [[auth]] as llm4s takes it, when a token file is set. */
+  def workloadIdentity: Option[LlmAuthConfig] =
+    auth.get(LLMConfig.TokenFileKey).map { file =>
+      LlmAuthConfig(IdentitySource.File(Path.of(file).toAbsolutePath.normalize), auth - LLMConfig.TokenFileKey)
+    }
+
   /** The provider id part of [[model]] (`openai` when it names none). */
   def providerId: String = model.split("/", 2) match {
     case Array(provider, _) => provider.trim.toLowerCase
@@ -269,6 +286,15 @@ final case class LLMConfig(
     case Array(_, name) => name.trim
     case _ => model.trim
   }
+}
+
+object LLMConfig {
+
+  /** llm4s's `auth` key for the file with the identity token. */
+  val TokenFileKey: String = "identityTokenFile"
+
+  /** The environment variable of an `auth` key: `LLM_AUTH_TOKEN_URL` for `tokenUrl`. */
+  def authEnvVar(key: String): String = "LLM_AUTH_" + key.replaceAll("([A-Z])", "_$1").toUpperCase
 }
 
 final case class RAGSettings(
@@ -543,18 +569,8 @@ final case class SecurityConfig(
  */
 final case class MetricsConfig(
   enabled: Boolean,
-  requireAuth: Boolean = true  // serve /metrics to administrators only (e.g. Bearer API_KEY)
-)
-
-/**
- * Permission-based RAG configuration.
- *
- * @param required when true, startup fails if the permission-aware SearchIndex cannot be
- *                 created or its schema cannot be initialized, instead of silently falling
- *                 back to non-permission mode (where queries ignore all permissions).
- */
-final case class PermissionsConfig(
-  required: Boolean = false
+  requireAuth: Boolean = true, // serve /metrics to administrators only (e.g. Bearer API_KEY)
+  port: Option[Int] = None     // also serve it, without sign-in, on this port and nothing else there
 )
 
 /**
@@ -693,6 +709,11 @@ object AppConfig {
     parseConfig(config)
   }
 
+  /** Whether the removed setting `PERMISSIONS_REQUIRED` / `permissions.required` is still set to false. */
+  def setsPermissionsRequiredFalse(config: Config = ConfigFactory.load(), env: Map[String, String] = sys.env): Boolean =
+    (env.get("PERMISSIONS_REQUIRED") ++ getOptionalString(config, "permissions.required"))
+      .exists(value => Set("false", "no", "off").contains(value.trim.toLowerCase))
+
   private[config] def parseConfig(config: Config): AppConfig = {
     AppConfig(
       server = ServerConfig(
@@ -719,7 +740,12 @@ object AppConfig {
       llm = LLMConfig(
         model = config.getString("llm.model"),
         temperature = config.getDouble("llm.temperature"),
-        baseUrl = getOptionalString(config, "llm.base-url")
+        baseUrl = getOptionalString(config, "llm.base-url"),
+        auth = {
+          import scala.jdk.CollectionConverters._
+          val keys = if (config.hasPath("llm.auth")) config.getObject("llm.auth").keySet.asScala.toSeq else Nil
+          keys.flatMap(key => getOptionalString(config, s"llm.auth.$key").map(key -> _.trim)).filter(_._2.nonEmpty).toMap
+        }
       ),
       rag = RAGSettings(
         chunking = ChunkingSettings(
@@ -782,7 +808,8 @@ object AppConfig {
       metrics = MetricsConfig(
         enabled = Try(config.getBoolean("metrics.enabled")).getOrElse(false),
         // Not wrapped in Try: an invalid METRICS_REQUIRE_AUTH must not silently expose /metrics
-        requireAuth = !config.hasPath("metrics.require-auth") || config.getBoolean("metrics.require-auth")
+        requireAuth = !config.hasPath("metrics.require-auth") || config.getBoolean("metrics.require-auth"),
+        port = getOptionalString(config, "metrics.port").map(_ => config.getInt("metrics.port"))
       ),
       production = ProductionConfig(
         rateLimit = RateLimitConfig(
@@ -807,10 +834,6 @@ object AppConfig {
           allowedOrigins = stringList(config, "production.cors.allowed-origins"),
           allowAllOrigins = Try(config.getBoolean("production.cors.allow-all-origins")).getOrElse(false)
         )
-      ),
-      permissions = PermissionsConfig(
-        // Not wrapped in Try: an invalid PERMISSIONS_REQUIRED value should fail loudly
-        required = config.hasPath("permissions.required") && config.getBoolean("permissions.required")
       ),
       queryLog = QueryLogConfig(
         // A value that is not a number fails startup, rather than silently keeping entries forever

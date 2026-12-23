@@ -124,6 +124,19 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     done.lastResults.flatMap(_.error).mkString should include("broken")
   }
 
+  "Startup" should "stop, saying what to do, when the database user may not create the permission tables" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val limited = db.copy(user = "limited", password = org.llm4s.security.Secret("limited-password"))
+    val failed = (connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(
+      "CREATE ROLE limited LOGIN PASSWORD 'limited-password'; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO limited"
+    )))) *> Main.server(config(limited, IngestionConfig())).use_.attempt).unsafeRunSync()
+    val message = failed.left.toOption.get.getMessage
+    message should startWith("Cannot start: the search index and its permission tables could not be set up")
+    message should include("CREATE EXTENSION vector")
+    message should include("user 'limited' may create tables")
+    message should not include "limited-password"
+  }
+
   "Stopping the server" should "answer the request in progress, then close the pool" in withContainers { pg =>
     val (response, pooledAfter) = withGate(pg) { (db, gate) =>
       Main.server(config(db, gatedIngestion(db))).allocated.flatMap { case (server, stop) =>

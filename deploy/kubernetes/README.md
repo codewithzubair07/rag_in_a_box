@@ -36,6 +36,9 @@ kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=ragbox -n ragbo
 kubectl apply -f ingress.yaml
 ```
 
+PostgreSQL is now version 18, and does not start on the volume of an older version. See
+[how to move the data or stay on 15](../../docs/production-deployment.md#postgres-18).
+
 ## Files
 
 | File | Description |
@@ -94,12 +97,15 @@ Adjust based on your workload.
 
 ### Prometheus
 
-The API pods are annotated for Prometheus scraping:
+`/metrics` needs an administrator's credential. For a Prometheus that finds pods by their
+annotations, which cannot send one, set `METRICS_PORT: "9090"` in `configmap.yaml` and annotate the
+pods in `api.yaml`. That port serves `/metrics` without sign-in: keep it out of the Service and the
+ingress.
 
 ```yaml
 annotations:
   prometheus.io/scrape: "true"
-  prometheus.io/port: "8080"
+  prometheus.io/port: "9090"
   prometheus.io/path: "/metrics"
 ```
 

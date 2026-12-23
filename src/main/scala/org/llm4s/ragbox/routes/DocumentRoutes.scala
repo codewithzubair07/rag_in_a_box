@@ -24,8 +24,7 @@ import java.util.UUID
 /**
  * HTTP routes for document management.
  *
- * Supports both legacy (no permissions) and permission-aware document ingestion.
- * When PrincipalStore is provided, documents can specify readableBy principals.
+ * Documents go into a collection and can name the principals who may read them (`readableBy`).
  */
 object DocumentRoutes {
 
@@ -181,8 +180,8 @@ object DocumentRoutes {
     }
 
   /**
-   * Ingest a new document under a fresh id: into its collection (or the default one) with its
-   * access list in permission mode, plainly otherwise. Responds 201 with the upload response.
+   * Ingest a new document under a fresh id, into its collection (or the default one) with its
+   * access list. Responds 201 with the upload response.
    */
   private def createDocument(
     ragService: RAGService,
@@ -246,7 +245,7 @@ object DocumentRoutes {
    * `principal` may use it and the existing documents `ids` (see [[requireWriteAccess]]).
    *
    * The collection is the request's `collection` or else the metadata's; `None` is the default one.
-   * In permission mode a metadata value that is no collection holding documents means the default one.
+   * A metadata value that is no collection holding documents means the default one.
    */
   private def writeInto(
     ragService: RAGService,
@@ -266,10 +265,9 @@ object DocumentRoutes {
     }
   }
 
-  /** Whether documents can go into `collection`: without permission mode into any, otherwise into an existing leaf. */
+  /** Whether documents can go into `collection`: it must exist and be a leaf. */
   private def holdsDocuments(ragService: RAGService, collection: String): IO[Boolean] =
-    ragService.collections.forallM(store =>
-      CollectionPath.create(collection).toOption.existsM(path => blockingResult(store.get(path)).map(_.exists(_.isLeaf))))
+    CollectionPath.create(collection).toOption.existsM(path => blockingResult(ragService.collections.get(path)).map(_.exists(_.isLeaf)))
 
   private def syncState(entry: DocumentEntry, includeHash: Boolean = true, includeUpdatedAt: Boolean = true): DocumentSyncState =
     DocumentSyncState(
@@ -293,7 +291,7 @@ object DocumentRoutes {
   def routes(ragService: RAGService, ingestionSources: Set[String] = Set.empty): AuthedRoutes[Principal, IO] = AuthedRoutes.of[Principal, IO] {
 
     // GET /api/v1/collections - Names of the collections that have documents (those the caller may
-    // see). This is the one GET /api/v1/collections; the permission-mode collection objects with
+    // see). This is the one GET /api/v1/collections; the collection objects with
     // their access lists are GET /api/v1/collections/accessible (CollectionPermissionRoutes).
     case GET -> Root / "api" / "v1" / "collections" as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
@@ -303,7 +301,6 @@ object DocumentRoutes {
       }
 
     // POST /api/v1/documents - Upload document
-    // Supports permission-aware ingestion when readableBy is provided and SearchIndex is available
     case (req @ POST -> Root / "api" / "v1" / "documents") as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsWrite) { for {
         body <- req.as[DocumentUploadRequest]
@@ -400,7 +397,6 @@ object DocumentRoutes {
       }
 
     // PUT /api/v1/documents/:id - Upsert document (idempotent)
-    // Supports permission-aware ingestion when collection and readableBy are provided
     case (req @ PUT -> Root / "api" / "v1" / "documents" / id) as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsWrite) { for {
         body <- req.as[DocumentUpsertRequest]

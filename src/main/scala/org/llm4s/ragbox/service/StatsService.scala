@@ -39,16 +39,15 @@ final class StatsService(pipelines: RagPipelines, documentRegistry: DocumentRegi
     }
 
   /**
-   * The vectors llm4s stores. In permission mode llm4s refuses `RAG.stats` and counts by
-   * collection, which every vector there belongs to.
+   * The vectors llm4s stores. It refuses `RAG.stats` with a `SearchIndex` and counts by collection,
+   * which every vector belongs to.
    */
-  private def vectorCount: IO[Long] = pipelines.searchIndex match {
-    case None => pipelines.withCurrent(r => blockingResult(r.stats)).map(_.vectorCount)
-    // shortcut: one count query per collection; ask llm4s for a grouped count if thousands of collections make it slow
-    case Some(index) =>
-      blockingResult(index.collections.list())
-        .flatMap(_.traverse(c => blockingResult(index.collections.countChunks(c.path))))
-        .map(_.sum)
+  // shortcut: one count query per collection; ask llm4s for a grouped count if thousands of collections make it slow
+  private def vectorCount: IO[Long] = {
+    val collections = pipelines.searchIndex.collections
+    blockingResult(collections.list())
+      .flatMap(_.traverse(c => blockingResult(collections.countChunks(c.path))))
+      .map(_.sum)
   }
 
   /** Document and chunk count of each collection ("default": documents without one). */

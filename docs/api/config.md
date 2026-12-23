@@ -33,7 +33,7 @@ GET /api/v1/config
 ```json
 {
   "embedding": { "provider": "openai", "model": "text-embedding-3-small", "dimensions": 1536 },
-  "llm": { "model": "openai/gpt-4o", "temperature": 0.1 },
+  "llm": { "model": "openai/gpt-4o", "temperature": 0.1, "authMethod": "api_key" },
   "rag": {
     "chunkingStrategy": "sentence",
     "chunkSize": 800,
@@ -56,9 +56,12 @@ GET /api/v1/config
 }
 ```
 
-`rag.searchMode` is always `hybrid` (vector + keyword search, combined as `fusionStrategy` says)
-and `fusionApplies` always `true`, in permission mode too; earlier versions reported `vector` and
-`false` there, and both fields are kept for their clients.
+`llm.authMethod` is how the server signs in to the LLM's provider: `api_key`, `workload_identity` or
+`none`.
+
+`rag.searchMode` is always `hybrid` (vector + keyword search, combined as `fusionStrategy` says) and
+`fusionApplies` always `true`; earlier versions could report `vector` and `false`, and both fields
+are kept for their clients.
 
 These settings are static: they change only with a restart with new environment variables. Use
 the [runtime settings](#runtime) for live changes.
@@ -72,7 +75,8 @@ GET /api/v1/config/providers
 ```
 
 The LLM and embedding providers registered with llm4s's provider registry, with the models
-llm4s knows for each and whether the provider is usable (its API key is set, or it needs none).
+llm4s knows for each and whether the provider is usable (it has the API key and base URL it needs; the
+LLM's [workload identity](/guide/configuration#llm-workload-identity) replaces its key).
 
 ```json
 {
@@ -207,8 +211,6 @@ A description of each runtime setting:
   }
 ]
 ```
-
-Descriptions end with where a setting does not apply (e.g. fusion in permission mode).
 
 ---
 

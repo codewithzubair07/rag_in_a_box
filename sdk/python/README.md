@@ -268,7 +268,7 @@ doc = Document(
     content="Document text content",
     metadata={"key": "value"},   # string values
     collection="docs",           # optional; default collection if omitted
-    readable_by=["alice"],       # optional; permission mode only
+    readable_by=["alice"],       # optional
 )
 ```
 

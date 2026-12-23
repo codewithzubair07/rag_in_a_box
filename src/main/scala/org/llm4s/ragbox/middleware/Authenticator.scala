@@ -2,6 +2,7 @@ package org.llm4s.ragbox.middleware
 
 import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
+import cats.syntax.all._
 import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
@@ -10,6 +11,7 @@ import org.http4s.headers.{Authorization, `WWW-Authenticate`}
 import org.http4s.server.AuthMiddleware
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AuthMode, SecurityConfig}
+import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.model.ErrorResponse
 import org.typelevel.ci.CIStringSyntax
 
@@ -64,6 +66,7 @@ import java.security.MessageDigest
  *                            change, stops working immediately
  * @param validateSession     looks up an OIDC session by id (oauth mode)
  * @param oauthAdminGroups    OIDC groups whose members are administrators
+ * @param metrics             where requests with a credential that is not valid are counted
  */
 final class Authenticator(
   security: SecurityConfig,
@@ -72,7 +75,8 @@ final class Authenticator(
   lookupUser: Int => IO[Option[User]],
   validateSession: Option[String => IO[Option[OAuthSessionData]]] = None,
   oauthAdminGroups: Set[String] = Set.empty,
-  sessionCookieName: String = OAuthSessionConfig().cookieName
+  sessionCookieName: String = OAuthSessionConfig().cookieName,
+  metrics: Option[AppMetrics] = None
 ) {
 
   import Authenticator._
@@ -154,7 +158,7 @@ final class Authenticator(
 
   private def checkApiKey(key: String): Either[AuthFailure, Principal] =
     if (apiKeyMatches(key)) Right(Principal.ApiKeyAdmin)
-    else Left(AuthFailure.Invalid("Invalid API key"))
+    else Left(AuthFailure.Invalid("Invalid API key", "api_key"))
 
   private def apiKeyMatches(candidate: String): Boolean =
     apiKeyDigest.exists(expected => MessageDigest.isEqual(expected, digest(candidate)))
@@ -163,23 +167,23 @@ final class Authenticator(
     if (token.startsWith(AccessTokenPrefix))
       validateAccessToken(token).map {
         case Some(accessToken) => Right(Principal.accessToken(accessToken))
-        case None => Left(AuthFailure.Invalid("Invalid, revoked or expired access token"))
+        case None => Left(AuthFailure.Invalid("Invalid, revoked or expired access token", "access_token"))
       }
     else if (apiKeyMatches(token)) IO.pure(Right(Principal.ApiKeyAdmin))
     else if (mode == AuthMode.Basic && token.count(_ == '.') == 2) jwt(token)
-    else IO.pure(Left(AuthFailure.Invalid("Invalid credentials")))
+    else IO.pure(Left(AuthFailure.Invalid("Invalid credentials", "api_key")))
 
   private def jwt(token: String): IO[Either[AuthFailure, Principal]] =
     validateJwt(token) match {
       case valid: TokenValidationResult.Valid =>
         lookupUser(valid.userId).map {
           case Some(user) if !valid.isForCurrentPassword(user) =>
-            Left(AuthFailure.Invalid("Password changed. Please log in again."))
+            Left(AuthFailure.Invalid("Password changed. Please log in again.", "login_token"))
           case Some(user) => Right(Principal.passwordUser(user))
-          case None => Left(AuthFailure.Invalid("User no longer exists"))
+          case None => Left(AuthFailure.Invalid("User no longer exists", "login_token"))
         }
-      case TokenValidationResult.Expired => IO.pure(Left(AuthFailure.Invalid("Token expired")))
-      case TokenValidationResult.Invalid(_) => IO.pure(Left(AuthFailure.Invalid("Invalid token")))
+      case TokenValidationResult.Expired => IO.pure(Left(AuthFailure.Invalid("Token expired", "login_token")))
+      case TokenValidationResult.Invalid(_) => IO.pure(Left(AuthFailure.Invalid("Invalid token", "login_token")))
     }
 
   private def session(sessionId: String): IO[Either[AuthFailure, Principal]] =
@@ -187,13 +191,17 @@ final class Authenticator(
       case Some(validate) =>
         validate(sessionId).map {
           case Some(data) => Right(Principal.oidcUser(data, oauthAdminGroups))
-          case None => Left(AuthFailure.Invalid("Session expired or invalid. Please log in again."))
+          case None => Left(AuthFailure.Invalid("Session expired or invalid. Please log in again.", "session"))
         }
       case None => IO.pure(Left(AuthFailure.Missing))
     }
 
   private val onFailure: AuthedRoutes[AuthFailure, IO] = Kleisli { (ar: AuthedRequest[IO, AuthFailure]) =>
-    OptionT.liftF(unauthorized(ar.context.message))
+    val count = ar.context match {
+      case AuthFailure.Invalid(_, credential) => metrics.traverse_(m => AppMetrics.record(m.rejectedCredentials.labelValues(credential).inc()))
+      case AuthFailure.Missing => IO.unit
+    }
+    OptionT.liftF(count *> unauthorized(ar.context.message))
   }
 }
 
@@ -225,7 +233,8 @@ object Authenticator {
     case object Missing extends AuthFailure {
       val message = "Authentication required"
     }
-    final case class Invalid(message: String) extends AuthFailure
+    /** @param credential its kind, a metric label: `api_key` (or an unknown token), `access_token`, `login_token` or `session` */
+    final case class Invalid(message: String, credential: String) extends AuthFailure
   }
 
   private enum Credential:
@@ -250,7 +259,8 @@ object Authenticator {
     authService: AuthService,
     userRegistry: UserRegistry,
     tokenRegistry: AccessTokenRegistry,
-    oidc: Option[OidcService[IO]]
+    oidc: Option[OidcService[IO]],
+    metrics: Option[AppMetrics]
   ): Authenticator = {
     val oauth = security.auth.oauth
     new Authenticator(
@@ -260,7 +270,8 @@ object Authenticator {
       lookupUser = userRegistry.getById,
       validateSession = oidc.map(service => (id: String) => service.validateSession(id)),
       oauthAdminGroups = oauth.map(_.adminGroups).getOrElse(Set.empty),
-      sessionCookieName = oauth.map(_.session.cookieName).getOrElse(OAuthSessionConfig().cookieName)
+      sessionCookieName = oauth.map(_.session.cookieName).getOrElse(OAuthSessionConfig().cookieName),
+      metrics = metrics
     )
   }
 }

@@ -29,11 +29,9 @@ serviceAccount:
   # -- Service account name (auto-generated if not set)
   name: ""
 
-# -- Pod annotations
-podAnnotations:
-  prometheus.io/scrape: "true"
-  prometheus.io/port: "8080"
-  prometheus.io/path: "/metrics"
+# -- Pod annotations. The chart adds the prometheus.io/* ones when Prometheus can scrape without
+# credentials (config.metrics.port, or requireAuth: false); a value given here takes precedence.
+podAnnotations: {}
 
 # -- Pod security context (UID/GID 10001 is the non-root user in the ragbox image)
 podSecurityContext:
@@ -266,10 +264,15 @@ config:
   metrics:
     # -- Enable Prometheus metrics
     enabled: true
-    # -- Serve /metrics to administrators only. Annotation-based scraping (podAnnotations)
-    # sends no credentials: scrape with a bearer token (API key or admin-scoped rat_ token), or
-    # set false and keep /metrics away from the public ingress.
+    # -- Serve /metrics to administrators only: scrape with a bearer token (API key or
+    # admin-scoped rat_ token), or set a port below. With false it is public, on the service and
+    # the ingress too.
     requireAuth: true
+    # -- Also serve /metrics on this container port (e.g. 9090), without sign-in and with nothing
+    # else, and point the prometheus.io/* pod annotations at it. The port is not in the Service or
+    # the ingress: keep it inside the cluster, as it shows the names of collections and ingestion
+    # sources. Empty: off.
+    port: ""
 
   logging:
     # -- Log level (DEBUG, INFO, WARN, ERROR)
@@ -386,7 +389,7 @@ postgresql:
     # -- PostgreSQL image (official postgres image with pgvector)
     repository: pgvector/pgvector
     # -- PostgreSQL image tag
-    tag: pg15
+    tag: pg18
     # -- Image pull policy
     pullPolicy: IfNotPresent
 

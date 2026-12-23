@@ -12,7 +12,7 @@ This guide covers deploying RAG in a Box to production environments using Docker
 ## Prerequisites
 
 - Docker 20.10+ and Docker Compose 2.0+
-- PostgreSQL 15+ with pgvector extension
+- PostgreSQL 15 or later with the pgvector extension (tested with 15 and 18; Compose and Helm include 18)
 - API keys for your chosen embedding/LLM providers
 - At least 2GB RAM, 2 CPU cores recommended
 
@@ -65,7 +65,6 @@ At least the keys for the configured LLM and embedding providers are needed.
 | `PG_TABLE_NAME` | `rag_embeddings` | Vector table name |
 | `DB_POOL_SIZE` | `10` | Connection pool size (per instance) |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup |
-| `PERMISSIONS_REQUIRED` | `false` | Fail startup if permission-based RAG (the PostgreSQL search index) cannot be initialised, instead of falling back to legacy mode in which queries ignore permissions |
 
 ### Schema migrations
 
@@ -123,10 +122,11 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 |----------|---------|-------------|
 | `LLM_MODEL` | `openai/gpt-4o` | LLM model (format: provider/model, any llm4s provider) |
 | `LLM_BASE_URL` | - | Provider endpoint when not the default (e.g. a remote Ollama) |
+| `LLM_AUTH_*` | - | [Workload identity](/guide/configuration#llm-workload-identity) for the LLM instead of an API key |
 | `LLM_TEMPERATURE` | `0.1` | Temperature answers are generated at (`/query` and chat) |
 | `EMBEDDING_PROVIDER` | `openai` | Embedding provider (openai, voyage, ollama) |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name |
-| `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions |
+| `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions; needed for the [vector index](#vector-index) with a model that is not in the table |
 | `EMBEDDING_BASE_URL` | - | Embedding provider endpoint when not the default |
 
 ### RAG Settings
@@ -139,10 +139,10 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `RAG_TOP_K` | `5` | Number of context chunks to retrieve, 1 to 100 |
 | `RAG_FUSION_STRATEGY` | `rrf` | Search fusion (rrf, weighted, vector_only, keyword_only) |
 | `RAG_RRF_K` | `60` | RRF k parameter |
-| `RAG_RERANKING_STRATEGY` | `none` | `none`, `cohere` (needs `COHERE_API_KEY`) or `llm`; not applied in permission mode |
+| `RAG_RERANKING_STRATEGY` | `none` | `none`, `cohere` (needs `COHERE_API_KEY`) or `llm` |
 | `RAG_RERANKING_MODEL` | `rerank-english-v3.0` | Cohere rerank model |
 | `RAG_RERANKING_CANDIDATES` | `30` | Candidates reranked down to top-k |
-| `RAG_QUERY_TRANSFORM` | `none` | `none` or `llm-rewrite`; not applied in permission mode |
+| `RAG_QUERY_TRANSFORM` | `none` | `none` or `llm-rewrite` |
 | `RAG_CHAT_HISTORY_MESSAGES` | `10` | Earlier chat messages sent with each question |
 | `RAG_SYSTEM_PROMPT` | (built-in) | System prompt for answer generation |
 
@@ -199,6 +199,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 |----------|---------|-------------|
 | `METRICS_ENABLED` | `false` | Enable Prometheus metrics at /metrics |
 | `METRICS_REQUIRE_AUTH` | `true` | `/metrics` for administrators only; `false` makes it public |
+| `METRICS_PORT` | unset | Also serve `/metrics`, without sign-in, on this port; keep it internal |
 | `LOG_LEVEL` | `INFO` | Level for the `org.llm4s` loggers and the root logger (DEBUG, INFO, WARN, ERROR) |
 | `LOG_FORMAT` | `console` | Log format (console, json) |
 
@@ -239,15 +240,62 @@ ALTER SYSTEM SET effective_cache_size = '6GB';
 ALTER SYSTEM SET maintenance_work_mem = '512MB';
 ALTER SYSTEM SET work_mem = '256MB';
 
--- HNSW index settings (adjust based on data size)
+-- More workers for large scans
 ALTER SYSTEM SET max_parallel_workers_per_gather = 4;
 ```
 
-The vector/keyword table (`PG_TABLE_NAME`, default `rag_embeddings`) and the
-`llm4s_collections` / `llm4s_principals` tables are created by llm4s with its own indexes;
-ragbox's Flyway migrations manage only ragbox's tables. Inspect the existing indexes
-(`\d rag_embeddings` in `psql`) before adding any by hand, and prefer tuning PostgreSQL memory
-settings first.
+The vector table (`PG_TABLE_NAME`, default `rag_embeddings`) and the
+`llm4s_collections` / `llm4s_principals` tables are created by llm4s with their own indexes;
+ragbox's Flyway migrations manage only ragbox's tables. The one index you may have to add by hand
+is the vector index.
+
+### Vector Index
+
+Without an index, a vector search compares the query with every vector it may see, so it gets slower
+as documents are added. At startup, the server creates a pgvector HNSW index when the vector table is
+empty, and PostgreSQL keeps it up to date from then on. The index needs disk space: 156 MB for 20,000
+vectors of 1,536 dimensions in one test.
+
+**Results are approximate with the index.** A search can miss some of the closest chunks: in the
+same test, searches found 94% of the true top 10. When a search with the index finds fewer chunks
+than it asked for, the server repeats it without the index, so users who may read few documents
+still get all the results there are. Such a search takes longer.
+
+**Existing installations.** The server does not build the index on a table that already holds vectors,
+because that blocks writes. It logs a hint at each start instead. To build the index while the server
+runs (here for 1,536 dimensions; replace both the table name and every `1536` with yours):
+
+```sql
+CREATE INDEX CONCURRENTLY idx_rag_embeddings_hnsw_1536 ON rag_embeddings
+  USING hnsw ((embedding::vector(1536)) vector_cosine_ops)
+  WITH (m = 16, ef_construction = 64)
+  WHERE embedding_dim = 1536;
+```
+
+The expression and the `WHERE` clause must be exactly these, or searches do not use the index. To see
+which dimensions the table holds: `SELECT embedding_dim, count(*) FROM rag_embeddings GROUP BY 1;`
+
+If the command fails or is cancelled, it leaves an invalid index that slows down writes and is never
+searched. Check for one, drop it, and run the command again:
+
+```sql
+SELECT indexrelid::regclass FROM pg_index
+WHERE indrelid = 'rag_embeddings'::regclass AND NOT indisvalid;
+
+DROP INDEX CONCURRENTLY idx_rag_embeddings_hnsw_1536;
+```
+
+An index that is still being built is also listed as invalid.
+
+**Dimensions.** The index is for one vector length: the one llm4s's model table has for
+`EMBEDDING_MODEL`, or `EMBEDDING_DIMENSIONS` for a model that is not in the table. If neither is known,
+the server creates no index and logs a warning.
+
+- **More than 2,000 dimensions** (for example `text-embedding-3-large`, with 3,072): pgvector cannot
+  build this index, so the server logs a warning and searches compare every vector.
+- **After a change of embedding model**, the old index covers only vectors of the old length. If you
+  delete all documents and restart with the new model before ingesting again, the server creates the new
+  index. Otherwise create it with the command above. The old index can then be dropped.
 
 ## Docker Compose Production Setup
 
@@ -258,13 +306,15 @@ version: '3.8'
 
 services:
   postgres:
-    image: pgvector/pgvector:pg15
+    image: pgvector/pgvector:pg18
     environment:
       POSTGRES_USER: ${PG_USER}
       POSTGRES_PASSWORD: ${PG_PASSWORD}
       POSTGRES_DB: ${PG_DATABASE}
+      # The volume itself is the data directory: see "Bundled database: PostgreSQL 15 to 18"
+      PGDATA: /var/lib/postgresql
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d ${PG_DATABASE}"]
       interval: 5s
@@ -402,43 +452,13 @@ scrape_configs:
 ```
 
 Set `METRICS_REQUIRE_AUTH=false` only if `/metrics` cannot be reached from untrusted networks
-(collection names appear in its labels).
+(the names of collections and ingestion sources appear in its labels).
 
-Metrics:
+Or set `METRICS_PORT` (for example `9090`): the same metrics on a port of their own, without sign-in
+and with nothing else on it. Keep that port inside your network or cluster: do not publish it, and
+do not route an ingress or load balancer to it.
 
-```
-# Build info, document and chunk counts
-ragbox_info
-ragbox_documents_total
-ragbox_chunks_total
-ragbox_vectors_total
-ragbox_collections_total
-ragbox_stats_available
-
-# Per-collection metrics
-ragbox_collection_documents{collection="..."}
-ragbox_collection_chunks{collection="..."}
-
-# Health status
-ragbox_healthy
-ragbox_ready
-ragbox_component_status{component="..."}
-
-# JVM metrics
-ragbox_jvm_memory_used_bytes{area="heap"}
-ragbox_jvm_memory_used_bytes{area="nonheap"}
-ragbox_jvm_memory_committed_bytes{area="..."}
-ragbox_jvm_memory_max_bytes{area="..."}
-ragbox_jvm_threads_current
-ragbox_jvm_threads_daemon
-ragbox_jvm_threads_peak
-ragbox_jvm_gc_collection_count_total{gc="..."}
-ragbox_jvm_gc_collection_seconds_total{gc="..."}
-
-# System
-ragbox_uptime_seconds
-ragbox_jvm_available_processors
-```
+All metrics are listed in the [API reference](api/health.md#metrics).
 
 ### Alerting
 
@@ -446,6 +466,14 @@ There is no bundled Grafana dashboard; useful alerts are:
 
 - `ragbox_ready == 0` - Service not ready
 - `ragbox_component_status{component="database"} == 0` - Database unreachable
+- `time() - ragbox_stats_last_refresh_timestamp_seconds > 300` - The counts and the readiness are out of date
+- `time() - max by (source) (ragbox_ingestion_last_success_timestamp_seconds) > 86400` - A source without a recent success; set the time to more than its schedule's interval
+- `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has not succeeded since the start, which the alert above cannot see
+- `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
+- `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
+- `sum(rate(ragbox_queries_total{outcome="error"}[5m])) / sum(rate(ragbox_queries_total[5m])) > 0.05` - Failing queries
+- `histogram_quantile(0.95, sum by (le) (rate(ragbox_query_stage_duration_seconds_bucket{stage="search"}[5m]))) > 1` - Slow search
+- `ragbox_db_pool_waiting_requests{pool="ragbox-pool"} > 0` for 5 minutes, or `increase(ragbox_db_pool_timeouts_total[5m]) > 0` - The database pool is too small or its queries too slow
 - `rate(ragbox_jvm_gc_collection_seconds_total[5m]) > 0.1` - High GC pressure
 
 ## Scaling
@@ -519,6 +547,113 @@ See [troubleshooting.md](troubleshooting.md) for common issues and solutions.
 
 ## Upgrading
 
+### Bundled database: PostgreSQL 15 to 18 {#postgres-18}
+
+The database in the Compose files, the Helm chart and the Kubernetes manifests is now PostgreSQL 18; it
+was 15. PostgreSQL 18 cannot read the files of version 15. On an old volume it stops with `database files
+are incompatible with server`, the server does not start, and the data is not changed. Either move
+the data as below, or stay on 15 for now. An external database is not affected.
+
+**Stay on 15.** Compose: set the image to `pgvector/pgvector:pg15`. Helm: set `postgresql.image.tag: pg15`.
+Kubernetes manifests: set the image in `postgres.yaml`. Nothing else changes.
+
+In the steps below, stop if a command fails. The commands use the default user `rag` and database `ragdb`.
+Rebuilding the vector index makes the restore of a large database slow.
+
+#### Compose
+
+Works before or after you update `docker-compose.yml`. Find the volume with `docker volume ls`: its name
+is the project (by default the directory) followed by `_postgres_data`.
+
+```bash
+VOLUME=rag_in_a_box_postgres_data
+docker compose down   # without -v, which would delete the data
+
+# 1. Dump the database with PostgreSQL 15
+docker run -d --name ragbox-pg15 -v $VOLUME:/var/lib/postgresql/data pgvector/pgvector:pg15
+until docker exec ragbox-pg15 pg_isready -U rag -d ragdb; do sleep 1; done
+docker exec ragbox-pg15 pg_dump -U rag -d ragdb -Fc > ragbox-pg15.dump
+docker stop ragbox-pg15
+docker rm ragbox-pg15
+
+# 2. Copy the old volume, then remove it
+docker volume create ragbox-pg15-backup
+docker run --rm -v $VOLUME:/from:ro -v ragbox-pg15-backup:/to pgvector/pgvector:pg15 cp -a /from/. /to/
+docker volume rm $VOLUME
+
+# 3. With the new docker-compose.yml: start only the database, and restore
+docker compose up -d --wait postgres
+docker compose exec -T postgres pg_restore -h localhost -U rag -d ragdb --single-transaction < ragbox-pg15.dump
+
+# 4. Start the server
+docker compose up -d
+```
+
+When you have checked the result, delete the copy: `docker volume rm ragbox-pg15-backup`.
+
+#### Helm
+
+The names below are for a release called `ragbox`. If you have already upgraded the chart, first go back to
+15: `helm upgrade` with `--set postgresql.image.tag=pg15`, then `kubectl delete pod ragbox-postgresql-0`,
+as Kubernetes does not replace the failing pod by itself.
+
+```bash
+# 1. Stop the server and dump the database with PostgreSQL 15
+kubectl delete deployment ragbox
+kubectl exec ragbox-postgresql-0 -- pg_dump -U rag -d ragdb -Fc > ragbox-pg15.dump
+
+# 2. Keep the old disk, and remove the old database and its claim
+PV=$(kubectl get pvc data-ragbox-postgresql-0 -o jsonpath='{.spec.volumeName}')
+kubectl patch pv $PV -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl delete statefulset ragbox-postgresql
+kubectl delete pvc data-ragbox-postgresql-0
+
+# 3. With the new chart: start only the database, and restore
+helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml \
+  --set replicaCount=0 --set autoscaling.enabled=false --set migrations.job.enabled=false
+kubectl rollout status statefulset/ragbox-postgresql
+kubectl exec -i ragbox-postgresql-0 -- pg_restore -h localhost -U rag -d ragdb --single-transaction < ragbox-pg15.dump
+
+# 4. Start the server
+helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
+```
+
+When you have checked the result, delete the old volume (`$PV`).
+
+**Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
+and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
+
+### Permissions always apply {#always-permissions}
+
+The server used to start without permissions when it could not create its permission tables, unless
+`PERMISSIONS_REQUIRED=true` was set. It logged `Permission-based RAG: DISABLED` at each start, and then
+every user could find every document. If your log says `Permission-based RAG: enabled`, only the setting
+changes for you.
+
+- **`PERMISSIONS_REQUIRED` is gone.** Remove it. A server that still has it starts as usual, and logs a
+  warning if it is `false`.
+- **The server does not start without the permission tables.** The error says why. The database needs the
+  `vector` extension, and the database user must be allowed to create tables.
+- **Documents indexed without permissions are kept**, and move to a collection at the first start: the
+  one their metadata names under `collection`, or else `default`, which everybody may query. A named
+  collection that does not exist is created for administrators only, and a warning names it: set
+  [who may query it](/api/permissions#collections).
+- **The server does not start if such a document names an impossible collection**, such as `HR files` or
+  one that has sub-collections. Nothing is changed. The error names the collections and has the SQL to
+  move their documents to `default`.
+- **Send documents with `readableBy` again** if you sent them while the server ran without permissions.
+  It did not store who may read them, so everybody who may query their collection can.
+- **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
+  the old version can still be there, and searches find it. Sending the document again works too.
+
+### Large clean-ups at a source need approval
+
+A run of a directory, web or S3 source used to remove every document the source no longer lists. It now
+removes none of them when the source lists nothing, or when more than 20% of its documents (and at least
+10) would go. An administrator approves such a removal with **Review removal** on the Ingestion page or
+`POST /api/v1/ingest/run/{source}?maxRemovals=N`. To keep the old behaviour, set `removal-limit = false` on the
+source. See [Limit on removals](guide/configuration.md#removal-limit).
+
 ### Directory ingestion through the API
 
 The directory ingestion API now uses the normalised absolute path as the source ID.
@@ -570,14 +705,11 @@ After the same upgrade, check that:
 - API clients that set `similarityThreshold` expect chunks found by keyword search only to be
   dropped (they used to be kept).
 - custom `systemPrompt`s ask for `[n]` citations, if you want them.
-- clients that name a `collection` only in a document's `metadata`, in permission mode, expect the
-  document in that collection (it used to go to `default`); see
-  [Which collection](/api/documents#target-collection). A user who is not an administrator now gets
-  `403` when their metadata uses the key `collection` for anything but a collection they can query:
-  rename the key, or name the right one in the `collection` field.
-- without permission mode, clients that send an unchanged document again (`PUT /documents/{id}`,
-  `POST /ingest/url`, `POST /ingest/directory`) name the collection it is in. With another one, or
-  none, the document now moves there and is embedded again; it used to stay.
+- clients that name a `collection` only in a document's `metadata` expect the document in that
+  collection (it used to go to `default`); see [Which collection](/api/documents#target-collection).
+  A user who is not an administrator now gets `403` when their metadata uses the key `collection`
+  for anything but a collection they can query: rename the key, or name the right one in the
+  `collection` field.
 - no ingester or script depends on an access token of a user you are about to delete: deleting a user
   now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
   fail with a `500`).
@@ -605,11 +737,10 @@ After the same upgrade, check that:
   [cut that link](/guide/permissions#deleted-users), create a user with the name, delete them, and then
   create the new one. For users deleted from this release on it happens by itself, once every server
   runs the new version.
-- the log has no warning about access tokens with both the admin scope and a collection list. They can
-  no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true` they now
-  keep their list when they act for a user, so requests outside it get `403` (without permission mode,
-  every search, query and chat does): a gateway that must reach every collection needs the `API_KEY`
-  or an admin token without a list.
+- the log has no warning about access tokens with both the admin scope and a collection list. They
+  can no longer be created; replace the ones it names. Through `AUTH_TRUSTED_PROXY_HEADERS=true`
+  they now keep their list when they act for a user, so requests outside it get `403`: a gateway
+  that must reach every collection needs the `API_KEY` or an admin token without a list.
 - with `AUTH_TRUSTED_PROXY_HEADERS=true`, a gateway that signs in with an access token with the
   `admin` scope expects each user's own permissions (`queryableBy` and `readableBy`) to apply. They
   used to be ignored, so users will now see fewer collections and documents, and get `403` from the

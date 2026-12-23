@@ -71,7 +71,8 @@ These never require authentication:
 
 - `GET /health`, `/health/ready`, `/health/live`
 - `GET /metrics`, only with `METRICS_ENABLED=true` and `METRICS_REQUIRE_AUTH=false` (by default
-  `/metrics` is for administrators, e.g. a scraper sending `Authorization: Bearer <API_KEY>`)
+  `/metrics` is for administrators, e.g. a scraper sending `Authorization: Bearer <API_KEY>`).
+  On the separate port `METRICS_PORT`, if set, it is always public: keep that port internal
 - `POST /api/v1/auth/login`, `GET /api/v1/auth/mode`
 - `/api/v1/oauth/*` (login, callback, logout, userinfo; oauth mode)
 - `/admin/*` (the admin UI's static files; the UI itself then logs in)

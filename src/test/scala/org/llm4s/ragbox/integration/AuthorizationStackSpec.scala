@@ -56,12 +56,12 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     def status(req: Request[IO]): IO[Status] = app.run(req).map(_.status)
   }
 
-  private def withFixture[A](trusted: Boolean = false, permissions: Boolean = true, llm: Option[FakeLLM] = None)(test: Fixture => IO[A]): A =
+  private def withFixture[A](trusted: Boolean = false, llm: Option[FakeLLM] = None)(test: Fixture => IO[A]): A =
     withContainers { pg =>
       val db = freshDatabase(pg)
       (for {
         ds <- pool(db)
-        rag <- if (permissions) permissionService(db, llm = llm) else plainService(db, llm = llm)
+        rag <- ragService(db, llm = llm)
         app <- RagboxApp.resource(testConfig(db, llm).copy(security = security(trusted)), ds, rag)
       } yield app).use { ragbox =>
         for {
@@ -500,20 +500,6 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     }
   }
 
-  it should "be complete for users without permissions, and limited for a restricted token" in withFixture(permissions = false) { f =>
-    for {
-      _ <- List("a", "b").traverse_(c => f.status(asAdmin(put(s"/api/v1/documents/doc-$c", solar(c)))).map(_ shouldBe Status.Created))
-      bob <- stats(f, as(f.bob))
-      token <- tokenFor(f, "scopes" -> List("documents:read").asJson, "collections" -> List("a").asJson)
-      limited <- stats(f, as(token))
-      bobConfig <- f.status(as(f.bob)(get("/api/v1/collections/unknown/config")))
-    } yield {
-      bob shouldBe (2, 2, 2, Map("a" -> (1, 1), "b" -> (1, 1)))
-      limited shouldBe (1, 1, 1, Map("a" -> (1, 1)))
-      bobConfig shouldBe Status.Ok
-    }
-  }
-
   "Collection configs" should "not tell a user that a collection they may not query exists" in withFixture() { f =>
     def configs(r: Request[IO] => Request[IO]) = f.run(r(get("/api/v1/collections/configs"))).map(
       _._2.hcursor.downField("collections").values.toList.flatten.map(_.hcursor)
@@ -578,27 +564,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
 
   private val queryA = Seq("scopes" -> List("query").asJson, "collections" -> List("a").asJson)
 
-  "A collection-restricted token" should "be refused search, query and chat without permission mode" in {
-    val llm = FakeLLM()
-    withFixture(permissions = false, llm = Some(llm)) { f =>
-      for {
-        token <- tokenFor(f, queryA*)
-        answers <- retrieveFromA(f, token)
-        messages <- f.run(asAdmin(get("/api/v1/chat/sessions/chat-a")))
-      } yield {
-        answers.filterNot(_._2 == Status.Forbidden) shouldBe empty
-        answers.foreach { case (_, _, body) =>
-          val error = io.circe.parser.parse(body).toOption.get.hcursor
-          error.get[String]("error") shouldBe Right("forbidden")
-          error.get[String]("message").toOption.get should include("permission mode")
-        }
-        messages._2.hcursor.downField("messages").values.map(_.size) shouldBe Some(0)
-        llm.requests shouldBe empty
-      }
-    }
-  }
-
-  it should "find only its collections' documents in permission mode" in
+  "A collection-restricted token" should "find only its collections' documents" in
     withFixture(llm = Some(FakeLLM())) { f =>
       for {
         _ <- List("a", "b").traverse_(c =>
@@ -614,17 +580,23 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       }
     }
 
-  "An unrestricted token" should "still search, query and chat over everything without permission mode" in
-    withFixture(permissions = false, llm = Some(FakeLLM())) { f =>
+  "An unrestricted token" should "search every collection, or the one it names" in
+    withFixture(llm = Some(FakeLLM())) { f =>
       for {
+        _ <- List("a", "b").traverse_(c =>
+          f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))).map(_ shouldBe Status.Created))
         token <- tokenFor(f, "scopes" -> List("query").asJson)
-        answers <- retrieveFromA(f, token)
-      } yield answers.foreach { case (path, status, body) =>
-        withClue(s"$path: $body: ") {
-          status shouldBe Status.Ok
-          body should include("only in a")
-          body should include("only in b")
+        fromA <- retrieveFromA(f, token)
+        everywhere <- searchIds(f, as(token))
+      } yield {
+        fromA.foreach { case (path, status, body) =>
+          withClue(s"$path: $body: ") {
+            status shouldBe Status.Ok
+            body should include("only in a")
+            body should not include "only in b"
+          }
         }
+        everywhere shouldBe Set("doc-a", "doc-b")
       }
     }
 
@@ -686,37 +658,33 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     }
   }
 
-  List(true, false).foreach { permissions =>
-    val mode = if (permissions) "in permission mode" else "without permission mode"
-
-    s"A collection named in metadata only, $mode," should "be the one that is checked and written to" in
-      withFixture(permissions = permissions) { f =>
-        for {
-          _ <- IO.whenA(permissions)(List("a", "b").traverse_(c =>
-            f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))).map(_ shouldBe Status.Created)))
-          token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("default", "a").asJson)
-          refused <- written(f, as(token), None, Some("b"))
-          total <- listed(f, asAdmin).map(_._2)
-          allowed <- written(f, as(token), None, Some("a"))
-          byAdmin <- written(f, asAdmin, None, Some("b"))
-          fieldWins <- written(f, as(token), Some("a"), Some("b"))
-          fieldRefused <- written(f, as(token), Some("b"), Some("a"))
-          neither <- written(f, as(token), None, None)
-          blank <- written(f, as(token), None, Some(" "))
-        } yield {
-          refused shouldBe List("create", "upload", "upsert").map((_, Status.Forbidden, None))
-          total shouldBe 0
-          allowed shouldBe allWritten("a", Some("a"))
-          byAdmin shouldBe allWritten("b", Some("b"))
-          fieldWins shouldBe allWritten("a", Some("a"))
-          fieldRefused.map(_._2).toSet shouldBe Set(Status.Forbidden)
-          neither shouldBe allWritten("default", None)
-          blank shouldBe allWritten("default", None)
-        }
+  "A collection named in metadata only" should "be the one that is checked and written to" in
+    withFixture() { f =>
+      for {
+        _ <- List("a", "b").traverse_(c =>
+          f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))).map(_ shouldBe Status.Created))
+        token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("default", "a").asJson)
+        refused <- written(f, as(token), None, Some("b"))
+        total <- listed(f, asAdmin).map(_._2)
+        allowed <- written(f, as(token), None, Some("a"))
+        byAdmin <- written(f, asAdmin, None, Some("b"))
+        fieldWins <- written(f, as(token), Some("a"), Some("b"))
+        fieldRefused <- written(f, as(token), Some("b"), Some("a"))
+        neither <- written(f, as(token), None, None)
+        blank <- written(f, as(token), None, Some(" "))
+      } yield {
+        refused shouldBe List("create", "upload", "upsert").map((_, Status.Forbidden, None))
+        total shouldBe 0
+        allowed shouldBe allWritten("a", Some("a"))
+        byAdmin shouldBe allWritten("b", Some("b"))
+        fieldWins shouldBe allWritten("a", Some("a"))
+        fieldRefused.map(_._2).toSet shouldBe Set(Status.Forbidden)
+        neither shouldBe allWritten("default", None)
+        blank shouldBe allWritten("default", None)
       }
-  }
+    }
 
-  "A metadata collection that cannot hold documents" should "still mean the default one in permission mode" in withFixture() { f =>
+  "A metadata collection that cannot hold documents" should "still mean the default one" in withFixture() { f =>
     for {
       _ <- f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> "parent".asJson, "isLeaf" -> false.asJson))))
         .map(_ shouldBe Status.Created)
@@ -765,7 +733,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     def warnings: IO[List[String]] = LogCapture.of(classOf[RagboxApp]).use { logs =>
       (for {
         ds <- pool(db)
-        rag <- plainService(db)
+        rag <- ragService(db)
         _ <- RagboxApp.resource(testConfig(db).copy(security = security()), ds, rag)
       } yield ()).use_ *> logs.messages.map(_.filter(_.contains("admin scope")))
     }
@@ -837,13 +805,13 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
   }
 
   /** Only the documents of [[seedReaders]], with texts that say which they are. */
-  private def reseed(f: Fixture, permissions: Boolean = true): IO[Unit] =
+  private def reseed(f: Fixture): IO[Unit] =
     f.status(asAdmin(req(Method.DELETE, "/api/v1/documents?all=true"))).map(_ shouldBe Status.Ok) *>
       List(("open", "shared", Nil), ("for-alice", "shared", List("user:alice")), ("for-hr", "shared", List("group:hr")),
         ("under-closed", "closed/child", List("user:bob"))).traverse_ { case (id, collection, readers) =>
         f.status(asAdmin(put(s"/api/v1/documents/$id", Json.obj(
           "content" -> s"Photovoltaic solar panels convert sunlight into electricity: text of $id.".asJson,
-          "collection" -> collection.asJson, "readableBy" -> Option.when(permissions)(readers).asJson))))
+          "collection" -> collection.asJson, "readableBy" -> readers.asJson))))
           .map(_ shouldBe Status.Created)
       }
 
@@ -884,16 +852,6 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       }
     }
 
-  it should "get the same without permission mode" in
-    withFixture(trusted = true, permissions = false, llm = Some(FakeLLM())) { f =>
-      gateways(f).flatMap(_.traverse { case (name, gateway) =>
-        reseed(f, permissions = false) *> outcomes(f, r => withUserHeaders("bob")(gateway(r))).map(name -> _)
-      }).map { results =>
-        results.head._2.toMap.apply("prune")._1 shouldBe 403
-        sameForAll(results)
-      }
-    }
-
   it should "stay an administrator with X-Admin, through either" in withFixture(trusted = true, llm = Some(FakeLLM())) { f =>
     for {
       _ <- seedReaders(f)
@@ -926,7 +884,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
           viaShared(search("other")), viaShared(put("/api/v1/documents/elsewhere", solar("other"))),
           viaShared(req(Method.DELETE, "/api/v1/documents/for-alice")),
           viaClosed(put("/api/v1/documents/new", solar("closed/child"))),
-          viaShared(get("/api/v1/sync/documents")), viaShared(post("/api/v1/sync", Json.obj("keepDocumentIds" -> List.empty[String].asJson)))
+          viaShared(get("/api/v1/sync/documents")), viaShared(get("/api/v1/sync/status")), viaShared(post("/api/v1/sync", Json.obj("keepDocumentIds" -> List.empty[String].asJson)))
         ).traverse(f.status)
         hidden <- List("documents/elsewhere", "documents/for-alice", "collections/other", "collections/other/stats", "collections/other/config")
           .traverse(p => f.status(viaShared(get(s"/api/v1/$p"))))
@@ -942,24 +900,6 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
         counts shouldBe (1, 1, 1, Map("shared" -> (1, 1)))
       }
     }
-
-  it should "keep to that list without permission mode" in withFixture(trusted = true, permissions = false) { f =>
-    for {
-      _ <- reseed(f, permissions = false)
-      token <- storeToken(f.db, "old", Set("admin"), Some(Set("shared"))).map(_._2)
-      viaShared = (r: Request[IO]) => withUserHeaders("bob")(as(token)(r))
-      documents <- listed(f, viaShared)
-      refused <- List(
-        post("/api/v1/search", Json.obj("query" -> asked.asJson, "collection" -> "shared".asJson)),
-        req(Method.DELETE, "/api/v1/documents/under-closed"), get("/api/v1/sync/status")
-      ).traverse(r => f.status(viaShared(r)))
-      config <- f.status(viaShared(get("/api/v1/collections/closed/child/config")))
-    } yield {
-      documents shouldBe (Set("open", "for-alice", "for-hr"), 3)
-      refused.toSet shouldBe Set(Status.Forbidden)
-      config shouldBe Status.NotFound
-    }
-  }
 
   // ------------------------------------------------------------ identity headers
 

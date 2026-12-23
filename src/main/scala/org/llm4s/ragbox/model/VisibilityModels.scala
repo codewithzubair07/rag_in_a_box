@@ -79,12 +79,14 @@ final case class VisibilityEmbeddingConfig(
 /**
  * LLM configuration details for visibility API.
  *
+ * @param authMethod         as in [[LLMConfigInfo]]
  * @param changeability      of the temperature
  * @param modelChangeability of the model
  */
 final case class VisibilityLLMConfig(
   model: String,
   temperature: Double,
+  authMethod: String,
   changeability: ChangeabilityInfo,
   modelChangeability: ChangeabilityInfo
 ) derives Codec.AsObject

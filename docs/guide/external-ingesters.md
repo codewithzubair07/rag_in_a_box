@@ -123,10 +123,9 @@ source. Use the same `source` on every upsert and on `POST /sync`, and one per i
 not be the name of a configured ingestion source (or `api:url` / `api:directory:*`): that is a
 `409` (see [Source names](/api/sync#source-names)).
 
-`collection` (default `default`) and `readableBy` (principal external IDs such as
-`user:alice`, `group:eng`) apply in permission mode; without permission mode the collection is
-only recorded in the metadata and `readableBy` is ignored. Sending an unchanged document with another
-collection moves it, which embeds it again.
+`collection` (default `default`) and `readableBy` (principal external IDs such as `user:alice`,
+`group:eng`) decide who can find the document. Sending an unchanged document with another collection
+moves it, which embeds it again.
 
 ### 3. Detect and Remove Deleted Documents
 

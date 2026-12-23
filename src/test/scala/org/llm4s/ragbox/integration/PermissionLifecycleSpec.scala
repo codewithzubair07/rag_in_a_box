@@ -22,7 +22,7 @@ import java.nio.file.Files
 import scala.util.Using
 
 /**
- * Document lifecycle in permission mode, against a real pgvector database (issue #9).
+ * Document lifecycle against a real pgvector database (issue #9).
  *
  * Every assertion about retrieval goes through `searchWithPermissions` - what query, chat and
  * search actually use - and every assertion about deletion also checks the vectors table.
@@ -53,7 +53,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
       }
     }.unsafeRunSync()
 
-  /** Number of vectors stored for `docId`, for a table without permission columns. */
+  /** Number of vectors stored for `docId`. */
   private def vectorCount(db: DatabaseConfig, docId: String): Int =
     connect(db).use { conn =>
       IO.blocking {
@@ -65,13 +65,13 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
     }.unsafeRunSync()
 
   private def createCollection(service: RAGService, path: String, queryableBy: Set[PrincipalId] = Set.empty): Unit =
-    service.collections.get
+    service.collections
       .create(CollectionConfig(CollectionPath.unsafe(path), queryableBy = queryableBy))
       .fold(e => fail(e.message), _ => ())
 
-  "Permission mode" should "make a document ingested without a collection retrievable (POST path)" in withContainers { pg =>
+  "RAGService" should "make a document ingested without a collection retrievable (POST path)" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         service.ingestDocument(solarText, "doc-post", Map("filename" -> "solar.txt")).unsafeRunSync()
 
@@ -83,10 +83,10 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "make a document upserted without a collection retrievable (PUT path)" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
-        service.upsertDocument("doc-put", solarText, Map.empty, None).unsafeRunSync().action shouldBe "created"
-        service.upsertDocument("doc-put", solarText, Map.empty, None).unsafeRunSync().action shouldBe "unchanged"
+        service.upsertWithPermissions(RAGService.DefaultCollection, "doc-put", solarText).unsafeRunSync().action shouldBe "created"
+        service.upsertWithPermissions(RAGService.DefaultCollection, "doc-put", solarText).unsafeRunSync().action shouldBe "unchanged"
 
         searchIds(service) should contain("doc-put")
         storedVectors(db, "doc-put").toSet shouldBe Set(Some(RAGService.DefaultCollection))
@@ -94,45 +94,9 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
     }.unsafeRunSync()
   }
 
-  it should "migrate vectors written without a collection into the default collection at startup" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    // Written by a server that ran without permissions: collection_id stays NULL
-    plainService(db).use(_.ingestDocument(solarText, "legacy-doc", Map.empty)).unsafeRunSync()
-
-    permissionService(db).use { service =>
-      IO {
-        storedVectors(db, "legacy-doc").toSet shouldBe Set(Some(RAGService.DefaultCollection))
-        searchIds(service) should contain("legacy-doc")
-
-        // ...and it can be deleted through the permission path
-        service.deleteDocument("legacy-doc").unsafeRunSync()
-        storedVectors(db, "legacy-doc") shouldBe empty
-      }
-    }.unsafeRunSync()
-  }
-
-  it should "not index a document twice when it was ingested outside the registry before migration" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    // An ingestion source used to write vectors with RAG.sync: no collection, no registry entry
-    plainService(db).use(_.rag.flatMap(r => IO(r.ingestText(solarText, "synced-doc")))).unsafeRunSync()
-
-    permissionService(db).use { service =>
-      IO {
-        service.getDocumentEntries(Seq("synced-doc")).unsafeRunSync() shouldBe empty
-        storedVectors(db, "synced-doc") should not be empty
-
-        service.upsertDocument("synced-doc", solarText, Map.empty, None).unsafeRunSync().action shouldBe "created"
-
-        val chunks = service.getDocumentEntries(Seq("synced-doc")).unsafeRunSync().map(_.chunkCount).sum
-        storedVectors(db, "synced-doc") should have size chunks.toLong
-        searchIds(service).count(_ == "synced-doc") shouldBe chunks
-      }
-    }.unsafeRunSync()
-  }
-
   it should "remove a deleted document's vectors from search results" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         createCollection(service, "energy")
         service.ingestWithPermissions("energy", "doc-del", solarText).unsafeRunSync()
@@ -153,7 +117,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "clear every collection's documents, and keep the collections, when everything is cleared" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         createCollection(service, "energy")
         service.ingestWithPermissions("energy", "doc-energy", solarText).unsafeRunSync()
@@ -166,7 +130,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
         storedVectors(db, "doc-energy") shouldBe empty
         storedVectors(db, "doc-default") shouldBe empty
         service.getDocumentRegistry.listEntries().unsafeRunSync() shouldBe empty
-        service.collections.get.exists(CollectionPath.unsafe("energy")) shouldBe Right(true)
+        service.collections.exists(CollectionPath.unsafe("energy")) shouldBe Right(true)
 
         // The collections still take documents
         service.ingestWithPermissions("energy", "doc-again", solarText).unsafeRunSync()
@@ -177,10 +141,10 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "remove vectors when pruning" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
-        service.upsertDocument("keep", solarText, Map.empty, None).unsafeRunSync()
-        service.upsertDocument("drop", solarText, Map.empty, None).unsafeRunSync()
+        service.upsertWithPermissions(RAGService.DefaultCollection, "keep", solarText).unsafeRunSync()
+        service.upsertWithPermissions(RAGService.DefaultCollection, "drop", solarText).unsafeRunSync()
 
         service.pruneDocuments(Set("keep")).unsafeRunSync() shouldBe 1
 
@@ -192,7 +156,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "leave no copy in the old collection when a document moves" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         createCollection(service, "old")
         createCollection(service, "new")
@@ -211,10 +175,10 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "apply an access-list-only change" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         createCollection(service, "shared")
-        val alice = service.principals.get.getOrCreate(ExternalPrincipal.User("alice@example.com"))
+        val alice = service.principals.getOrCreate(ExternalPrincipal.User("alice@example.com"))
           .fold(e => fail(e.message), identity)
         val aliceAuth = UserAuthorization.forUser(alice)
 
@@ -236,9 +200,9 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "restore at startup the readers of documents registered before the registry kept them" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val readers = permissionService(db).use { service =>
+    val readers = ragService(db).use { service =>
       IO {
-        val alice = service.principals.get.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
+        val alice = service.principals.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
         service.ingestWithPermissions("default", "restricted", solarText, readableBy = Set(alice)).unsafeRunSync()
         service.ingestWithPermissions("default", "open", solarText).unsafeRunSync()
         Set(alice.value)
@@ -249,13 +213,13 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
       _.executeUpdate("UPDATE document_registry SET readable_by = '{}'")
     ))).unsafeRunSync()
 
-    permissionService(db).use(_.getDocumentEntries(Seq("restricted", "open"))).unsafeRunSync()
+    ragService(db).use(_.getDocumentEntries(Seq("restricted", "open"))).unsafeRunSync()
       .map(e => e.documentId -> e.readableBy).toMap shouldBe Map("restricted" -> readers, "open" -> Set.empty)
   }
 
   it should "reject an invalid collection path or pattern with a typed error" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         val badPath = service.ingestWithPermissions("not a/valid path!", "x", solarText).attempt.unsafeRunSync()
         badPath.left.toOption.get shouldBe a[InvalidRequestError]
@@ -274,7 +238,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "answer 400 to an invalid collection or pattern over HTTP" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       val documents = DocumentRoutes.routes(service).asAdmin.orNotFound
       val queries = QueryRoutes.routes(service, InMemoryQueryLogRegistry()).asAdmin.orNotFound
       for {
@@ -314,7 +278,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
       enabled = true,
       sources = Seq(DirectorySourceConfig(name = "docs", path = dir.toString, patterns = Set("*.txt")))
     )
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO {
         val results = IngestionService(service, ingestion).runAll().unsafeRunSync()
         results.map(r => (r.error, r.documentsAdded)) shouldBe Seq((None, 1))
@@ -332,7 +296,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "count the vectors of every collection in the statistics" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use { service =>
+    ragService(db).use { service =>
       IO(createCollection(service, "other")) *>
         service.ingestWithPermissions(RAGService.DefaultCollection, "a", solarText) *>
         service.ingestWithPermissions("other", "b", solarText) *>
@@ -346,21 +310,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
 
   it should "still start when the default collection has sub-collections" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db).use(service => IO(createCollection(service, "default/child"))).unsafeRunSync()
-    permissionService(db).use(_.getStats).unsafeRunSync().vectorCount shouldBe 0
-  }
-
-  "Plain mode (no SearchIndex)" should "still ingest, retrieve and delete as before" in withContainers { pg =>
-    val db = freshDatabase(pg)
-    plainService(db).use { service =>
-      IO {
-        service.upsertDocument("plain", solarText, Map.empty, None).unsafeRunSync().action shouldBe "created"
-        service.search(solarQuery, Some(5)).unsafeRunSync().results.flatMap(_.documentId) should contain("plain")
-        vectorCount(db, "plain") should be > 0
-
-        service.deleteDocument("plain").unsafeRunSync()
-        vectorCount(db, "plain") shouldBe 0
-      }
-    }.unsafeRunSync()
+    ragService(db).use(service => IO(createCollection(service, "default/child"))).unsafeRunSync()
+    ragService(db).use(_.getStats).unsafeRunSync().vectorCount shouldBe 0
   }
 }

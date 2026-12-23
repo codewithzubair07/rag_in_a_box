@@ -121,7 +121,7 @@ GET /api/v1/collections/configs
 ```
 
 The collections that have documents and that the caller may query. For anyone but an administrator
-`documentCount`, here and below, counts only the documents they can read (permission mode).
+`documentCount`, here and below, counts only the documents they can read.
 
 ```json
 {
@@ -154,8 +154,8 @@ GET /api/v1/collections/{name}/config
 }
 ```
 
-In permission mode a non-administrator gets `404` for a collection they may not query, the same as
-for one that does not exist. Otherwise a name without a configuration answers with the defaults.
+A non-administrator gets `404` for a collection they may not query, the same as for one that does
+not exist. Otherwise a name without a configuration answers with the defaults.
 
 ### Set {#collection-config-update}
 

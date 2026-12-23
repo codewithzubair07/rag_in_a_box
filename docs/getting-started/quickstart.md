@@ -139,20 +139,25 @@ curl -X POST http://localhost:8080/api/v1/query \
 
 ```json
 {
-  "answer": "It supports hybrid search with RRF fusion.",
+  "answer": "It supports hybrid search with RRF fusion [1].",
   "contexts": [
     {
       "content": "RAG in a Box is a turnkey RAG server built on llm4s...",
-      "score": 0.92,
+      "score": 0.033,
       "metadata": { "filename": "about-ragbox.txt", "category": "documentation" },
       "documentId": "3f6c...",
       "chunkIndex": 0
     }
   ],
+  "citations": [1],
+  "keywordOnly": false,
   "usage": { "promptTokens": 210, "completionTokens": 12, "totalTokens": 222 },
-  "metrics": { "...": "latencies, tokens, estimated cost" }
+  "metrics": { "...": "latencies, tokens, estimated cost" },
+  "queryId": "5b0c..."
 }
 ```
+
+`citations` lists the contexts the answer cites: `1` is the first one.
 
 Retrieval only, without the LLM:
 

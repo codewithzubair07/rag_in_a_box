@@ -3,15 +3,18 @@ package org.llm4s.ragbox.testkit
 import cats.effect.{IO, Resource}
 import com.dimafeng.testcontainers.GenericContainer
 import com.dimafeng.testcontainers.scalatest.TestContainerForAll
+import org.llm4s.rag.permissions.{CollectionConfig, CollectionPath, UserAuthorization}
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import com.zaxxer.hikari.HikariDataSource
 import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, DatabaseConfig, EmbeddingConfig, RuntimeConfigManager}
+import org.llm4s.ragbox.metrics.AppMetrics
+import org.llm4s.ragbox.model.{DocumentUploadResponse, QueryResponse, SearchResponse}
 import org.llm4s.ragbox.registry.PgCollectionConfigRegistry
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
 import cats.effect.unsafe.implicits.global
 import org.postgresql.ds.PGSimpleDataSource
 import org.llm4s.ragbox.service.RAGService
-import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.llmconnect.spi.{ProviderDescriptor, ProviderRegistry}
 import org.llm4s.security.Secret
 import org.scalatest.TestSuite
 import org.testcontainers.containers.wait.strategy.Wait
@@ -33,7 +36,7 @@ import scala.util.Using
  * class MySpec extends AnyFlatSpec with Matchers with PgVectorFixture {
  *   "x" should "y" in withContainers { pg =>
  *     val db = freshDatabase(pg)
- *     permissionService(db).use { service => ... }.unsafeRunSync()
+ *     ragService(db).use { service => ... }.unsafeRunSync()
  *   }
  * }
  * }}}
@@ -44,7 +47,7 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
   private val Password = "ragbox"
 
   override val containerDef: GenericContainer.Def[GenericContainer] = GenericContainer.Def(
-    dockerImage = "pgvector/pgvector:pg16",
+    dockerImage = s"pgvector/pgvector:pg${PgVectorFixture.PgVersion}",
     exposedPorts = Seq(5432),
     env = Map(
       "POSTGRES_USER" -> User,
@@ -104,14 +107,15 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
    * The application's connection pool over `db`, as `Main` creates it. Pass `maxPoolSize` to
    * test behaviour under a small pool.
    */
-  def pool(db: DatabaseConfig, maxPoolSize: Int = DatabaseConfig.DefaultPoolSize): Resource[IO, HikariDataSource] =
+  def pool(db: DatabaseConfig, maxPoolSize: Int = DatabaseConfig.DefaultPoolSize, metrics: Option[AppMetrics] = None): Resource[IO, HikariDataSource] =
     ConnectionPool.create(
       db,
       Some(ConnectionPool.PoolConfig(
         maximumPoolSize = maxPoolSize,
         minimumIdle = math.min(1, maxPoolSize),
         connectionTimeoutMs = 10000
-      ))
+      )),
+      metrics.map(_.poolTracker)
     )
 
   /**
@@ -132,14 +136,21 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
   def registryFor(embeddings: FakeEmbeddings, llm: Option[FakeLLM]): ProviderRegistry =
     llm.fold(embeddings.registry)(l => embeddings.registry.withProvider(l.descriptor))
 
+  /** llm4s's search index over `ds`, with its schema initialised, as `Main` creates it. */
+  private def searchIndex(ds: DataSource, db: DatabaseConfig): Resource[IO, PgSearchIndex] =
+    Resource.make(IO.blocking {
+      val si = PgSearchIndex.fromDataSource(ds, db.tableName).fold(e => throw new IllegalStateException(e.message), identity)
+      si.initializeSchema().fold(e => throw new IllegalStateException(e.message), identity)
+      si
+    })(si => IO.blocking(si.close()))
+
   /**
-   * A permission-mode RAGService over `db`, built the way `Main` builds one: a connection pool,
-   * a `PgSearchIndex` over that pool with its schema initialised, then
-   * `RAGService.createWithPermissions`.
+   * A RAGService over `db`, built the way `Main` builds one: a connection pool, a `PgSearchIndex`
+   * over that pool with its schema initialised, then `RAGService.create`.
    *
    * Pass the same `embeddings` to several services to count embedding work across them.
    */
-  def permissionService(
+  def ragService(
     db: DatabaseConfig,
     embeddings: FakeEmbeddings = FakeEmbeddings(),
     llm: Option[FakeLLM] = None,
@@ -147,63 +158,64 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
   ): Resource[IO, RAGService] =
     for {
       ds <- pool(db)
-      index <- Resource.make(
-        IO.blocking {
-          val si = PgSearchIndex
-            .fromDataSource(ds, db.tableName)
-            .fold(e => throw new IllegalStateException(e.message), identity)
-          si.initializeSchema().fold(e => throw new IllegalStateException(e.message), identity)
-          si
-        }
-      )(si => IO.blocking(si.close()))
-      service <- Resource.make(
-        RAGService.createWithPermissions(configure(testConfig(db, llm)), ds, index, registryFor(embeddings, llm))
-      )(_.close())
+      index <- searchIndex(ds, db)
+      service <- Resource.make(RAGService.create(configure(testConfig(db, llm)), ds, index, registryFor(embeddings, llm)))(_.close())
     } yield service
-
-  /** A RAGService over `db` without permissions (no `SearchIndex`), as `Main` falls back to. */
-  def plainService(
-    db: DatabaseConfig,
-    embeddings: FakeEmbeddings = FakeEmbeddings(),
-    llm: Option[FakeLLM] = None,
-    configure: AppConfig => AppConfig = identity
-  ): Resource[IO, RAGService] =
-    pool(db).flatMap(ds =>
-      Resource.make(RAGService.create(configure(testConfig(db, llm)), ds, registryFor(embeddings, llm)))(_.close())
-    )
 
   /**
    * A RAGService wired as `Main` wires it: over a [[RuntimeConfigManager]] (runtime settings
-   * restored from `db`) and a [[PgCollectionConfigRegistry]], with or without permissions.
+   * restored from `db`) and a [[PgCollectionConfigRegistry]]. `provider` is an LLM provider of
+   * llm4s's own to register, for `configure` to name.
    */
   def liveService(
     db: DatabaseConfig,
-    permissions: Boolean,
     embeddings: FakeEmbeddings = FakeEmbeddings(),
     llm: Option[FakeLLM] = None,
-    configure: AppConfig => AppConfig = identity
+    configure: AppConfig => AppConfig = identity,
+    metrics: Option[AppMetrics] = None,
+    provider: Option[ProviderDescriptor] = None
   ): Resource[IO, LiveService] = {
+    val registry = provider.foldLeft(registryFor(embeddings, llm))(_ withProvider _)
     val config = configure(testConfig(db, llm))
     for {
-      ds <- pool(db)
+      ds <- pool(db, metrics = metrics)
       runtime <- Resource.eval(RuntimeConfigManager(config, ds))
       collections <- Resource.eval(PgCollectionConfigRegistry(ds))
-      index <-
-        if (!permissions) Resource.pure[IO, Option[PgSearchIndex]](None)
-        else
-          Resource.make(IO.blocking {
-            val si = PgSearchIndex.fromDataSource(ds, db.tableName).fold(e => throw new IllegalStateException(e.message), identity)
-            si.initializeSchema().fold(e => throw new IllegalStateException(e.message), identity)
-            Option(si)
-          })(si => IO.blocking(si.foreach(_.close())))
-      service <- Resource.make(index match {
-        case Some(si) =>
-          RAGService.createWithPermissions(config, ds, si, registryFor(embeddings, llm), Some(runtime), Some(collections))
-        case None =>
-          RAGService.create(config, ds, registryFor(embeddings, llm), Some(runtime), Some(collections))
-      })(_.close())
+      index <- searchIndex(ds, db)
+      service <- Resource.make(
+        RAGService.create(config, ds, index, registry, Some(runtime), Some(collections), metrics = metrics)
+      )(_.close())
     } yield LiveService(service, runtime, collections, ds)
   }
+
+  /** Create `paths` as public collections, for tests that are not about who may read them. */
+  def createPublic(service: RAGService, paths: String*): IO[Unit] = IO.blocking(paths.foreach { path =>
+    service.collections.ensureExists(CollectionConfig.publicLeaf(CollectionPath.unsafe(path))).fold(e => throw new IllegalStateException(e.message), identity)
+  })
+
+  /** Calls without a caller's permissions, for tests that are not about them: an administrator's, everywhere. */
+  extension (service: RAGService) {
+
+    /** Ingest into the (existing) collection the metadata names, or the default one. */
+    def ingestDocument(content: String, documentId: String, metadata: Map[String, String] = Map.empty): IO[DocumentUploadResponse] =
+      service.ingestWithPermissions(metadata.getOrElse("collection", RAGService.DefaultCollection), documentId, content, metadata)
+
+    def search(query: String, topK: Option[Int]): IO[SearchResponse] =
+      service.searchWithPermissions(query, UserAuthorization.Admin, "*", topK)
+
+    def queryWithAnswer(
+      question: String,
+      topK: Option[Int],
+      overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
+    ): IO[QueryResponse] =
+      service.queryWithPermissionsAndAnswer(question, UserAuthorization.Admin, "*", topK, overrides)
+  }
+}
+
+object PgVectorFixture {
+
+  /** Major version of the test databases; CI also runs the integration specs on the oldest supported one. */
+  val PgVersion: String = sys.env.getOrElse("TEST_PG_VERSION", "18")
 }
 
 /** A [[PgVectorFixture.liveService]]: the service and the runtime config it reads. */
@@ -211,5 +223,5 @@ final case class LiveService(
   service: RAGService,
   runtime: RuntimeConfigManager,
   collectionConfigs: PgCollectionConfigRegistry,
-  dataSource: javax.sql.DataSource
+  dataSource: HikariDataSource
 )

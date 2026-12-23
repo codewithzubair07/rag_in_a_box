@@ -40,7 +40,7 @@ class WebSocketRecheckSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
   private def withServer[A](db: DatabaseConfig, security: SecurityConfig)(test: (Server, RagboxApp) => IO[A]): A =
     (for {
       ds <- pool(db)
-      rag <- permissionService(db)
+      rag <- ragService(db)
       app <- RagboxApp.resource(testConfig(db).copy(security = security), ds, rag)
       server <- EmberServerBuilder.default[IO]
         .withHost(host"127.0.0.1").withPort(port"0")

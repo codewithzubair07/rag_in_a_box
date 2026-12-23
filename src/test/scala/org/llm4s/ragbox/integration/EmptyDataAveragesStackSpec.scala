@@ -45,7 +45,7 @@ class EmptyDataAveragesStackSpec extends AnyFlatSpec with Matchers with PgVector
   private def withApp[A](db: DatabaseConfig)(test: (HttpApp[IO], DataSource) => IO[A]): A =
     (for {
       ds <- pool(db)
-      rag <- plainService(db)
+      rag <- ragService(db)
       app <- RagboxApp.resource(testConfig(db).copy(security = open), ds, rag)
     } yield (app, ds)).use { case (app, ds) =>
       WebSocketBuilder2[IO].flatMap(wsb => test(app.httpApp(wsb), ds))

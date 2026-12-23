@@ -414,6 +414,43 @@ class IngestionConfigSpec extends AnyFlatSpec with Matchers {
     IngestionConfig.withEnv(hoconWithUrlSource, Map("INGEST_DIR" -> "/data")).duplicateSourceNameErrors shouldBe empty
   }
 
+  "The removal limit" should "be read for directory, web and s3 sources, and default to 20% and 10" in {
+    def limits(settings: String) = IngestionConfig.fromConfig(ConfigFactory.parseString(
+      s"""ingestion.sources = [
+         |  { type = "directory", name = "d", path = "/data", $settings }
+         |  { type = "web", name = "w", seed-urls = ["https://example.com/"], $settings }
+         |  { type = "s3", name = "s", bucket = "b", $settings }
+         |]""".stripMargin
+    )).sources.collect {
+      case d: DirectorySourceConfig => d.removalLimit
+      case w: WebCrawlerSourceConfig => w.removalLimit
+      case s: S3SourceConfig => s.removalLimit
+    }
+    limits("") shouldBe Seq.fill(3)(Some(RemovalLimit(percent = 20, min = 10)))
+    limits("removal-limit-percent = 5, removal-limit-min = 3") shouldBe Seq.fill(3)(Some(RemovalLimit(percent = 5, min = 3)))
+    limits("removal-limit = false") shouldBe Seq.fill(3)(None)
+
+    // Ignoring the mistake could remove documents. 0.2 is not 20%
+    Seq("removal-limit = maybe", "removal-limit-percent = lots", "removal-limit-percent = 0.2", "removal-limit-min = 1.5").foreach { bad =>
+      val error = the[com.typesafe.config.ConfigException] thrownBy limits(bad)
+      error.getMessage should include(bad.takeWhile(_ != ' '))
+    }
+  }
+
+  it should "fail startup when it is out of range" in {
+    def errors(limit: RemovalLimit) = org.llm4s.ragbox.testkit.TestFixtures.testAppConfig.copy(ingestion = IngestionConfig(sources = Seq(
+      DirectorySourceConfig("docs", "/data", removalLimit = Some(limit))
+    ))).validate().filter(_.contains("removal-limit"))
+
+    errors(RemovalLimit(percent = 0, min = 1)) shouldBe empty
+    errors(RemovalLimit(percent = 100)) shouldBe empty
+    errors(RemovalLimit(percent = 101, min = 0)) shouldBe Seq(
+      "Ingestion source 'docs': removal-limit-percent must be between 0 and 100 (got 101)",
+      "Ingestion source 'docs': removal-limit-min must be at least 1 (got 0)"
+    )
+    errors(RemovalLimit(percent = -1)) should have size 1
+  }
+
   "secret-query-params" should "be read for url and web sources, and refused when not a list" in {
     def sources(value: String) = IngestionConfig.fromConfig(ConfigFactory.parseString(
       s"""ingestion.sources = [

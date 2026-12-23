@@ -37,10 +37,10 @@ class ApiConsistencyStackSpec extends AnyFlatSpec with Matchers with PgVectorFix
     passwordHashIterations = 10000
   ))
 
-  private def withApp[A](db: DatabaseConfig, permissions: Boolean = false)(test: (HttpApp[IO], RAGService) => IO[A]): A =
+  private def withApp[A](db: DatabaseConfig)(test: (HttpApp[IO], RAGService) => IO[A]): A =
     (for {
       ds <- pool(db)
-      rag <- if (permissions) permissionService(db) else plainService(db)
+      rag <- ragService(db)
       app <- RagboxApp.resource(testConfig(db).copy(security = open), ds, rag)
     } yield (app, rag)).use { case (app, rag) =>
       WebSocketBuilder2[IO].flatMap(wsb => test(app.httpApp(wsb), rag))
@@ -158,6 +158,7 @@ class ApiConsistencyStackSpec extends AnyFlatSpec with Matchers with PgVectorFix
   "Collection statistics" should "count each collection's documents and chunks" in withContainers { pg =>
     withApp(freshDatabase(pg)) { (app, rag) =>
       for {
+        _ <- createPublic(rag, "alpha", "beta")
         _ <- ingest(rag,
           ("a1", "Alpha one.", Some("alpha")), ("a2", "Alpha two.", Some("alpha")),
           ("b1", "Beta one.", Some("beta")), ("d1", "No collection.", None)
@@ -214,8 +215,8 @@ class ApiConsistencyStackSpec extends AnyFlatSpec with Matchers with PgVectorFix
     distribution.max shouldBe 0
   }
 
-  "Permission mode" should "list collections with their permissions at /collections/accessible" in withContainers { pg =>
-    withApp(freshDatabase(pg), permissions = true) { (app, _) =>
+  "GET /api/v1/collections/accessible" should "list collections with their permissions" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (app, _) =>
       val create = Request[IO](Method.POST, Uri.unsafeFromString("/api/v1/collections"))
         .withEntity(Json.obj("path" -> "docs".asJson))
       for {

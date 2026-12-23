@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.effect.std.{Mutex, Semaphore}
 import cats.syntax.all._
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
+import com.zaxxer.hikari.metrics.MetricsTrackerFactory
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.db.AdvisoryLock
 import org.llm4s.ragbox.registry.DocumentEntry
@@ -114,10 +115,10 @@ object DocumentLock {
     }
 
   /** [[postgres]] locks over a pool of their own to `db`, of `db.poolSize` connections. */
-  def forDatabase(db: DatabaseConfig): IO[DocumentLock] =
-    IO.blocking(connectionPool(db)).flatMap(pool => postgres(pool, db.poolSize, IO.blocking(pool.close())))
+  def forDatabase(db: DatabaseConfig, tracker: Option[MetricsTrackerFactory] = None): IO[DocumentLock] =
+    IO.blocking(connectionPool(db, tracker)).flatMap(pool => postgres(pool, db.poolSize, IO.blocking(pool.close())))
 
-  private def connectionPool(db: DatabaseConfig): HikariDataSource = {
+  private def connectionPool(db: DatabaseConfig, tracker: Option[MetricsTrackerFactory]): HikariDataSource = {
     val config = new HikariConfig()
     config.setJdbcUrl(db.connectionString)
     config.setUsername(db.effectiveUser)
@@ -127,6 +128,7 @@ object DocumentLock {
     config.setMinimumIdle(0)
     config.setIdleTimeout(60000)
     config.setPoolName("ragbox-document-lock")
+    tracker.foreach(config.setMetricsTrackerFactory)
     config.addDataSourceProperty("ApplicationName", "ragbox-document-lock")
     config.addDataSourceProperty("tcpKeepAlive", "true")
     new HikariDataSource(config)

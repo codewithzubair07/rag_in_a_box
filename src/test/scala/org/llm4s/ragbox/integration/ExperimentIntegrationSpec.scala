@@ -32,7 +32,7 @@ class ExperimentIntegrationSpec extends AnyFlatSpec with Matchers with PgVectorF
   }
 
   private def stack(db: org.llm4s.ragbox.config.DatabaseConfig, llm: Option[FakeLLM]) =
-    liveService(db, permissions = false, llm = llm).evalMap { live =>
+    liveService(db, llm = llm).evalMap { live =>
       for {
         logs <- QueryLogRegistry(live.dataSource)
         registry <- ExperimentRegistry(live.dataSource)

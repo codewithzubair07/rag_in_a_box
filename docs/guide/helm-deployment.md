@@ -108,10 +108,21 @@ Cross-origin browser access is off by default (the admin UI is same-origin); lis
 
 ### Metrics
 
-`/metrics` is for administrators only (`config.metrics.requireAuth: true`). The
-`prometheus.io/*` pod annotations cannot send credentials: either scrape with a bearer
+`/metrics` is for administrators only (`config.metrics.requireAuth: true`): scrape it with a bearer
 credential (the API key or an admin-scoped `rat_` token, e.g. in a ServiceMonitor's
-`authorization`), or set `requireAuth: false` and keep `/metrics` off the public ingress.
+`authorization`). For a Prometheus that finds pods by their annotations, which cannot send
+credentials, turn on the separate metrics port:
+
+```yaml
+config:
+  metrics:
+    port: 9090
+```
+
+It serves `/metrics` without sign-in and nothing else, and the chart points the `prometheus.io/*` pod
+annotations at it (without the port, they are set only with `requireAuth: false`). The port is not
+in the Service or the ingress. Keep it inside the cluster, with a NetworkPolicy if other workloads
+should not read it: the metrics show the names of collections and ingestion sources.
 
 ### Using an External Database
 
@@ -237,6 +248,44 @@ same for both). `extraEnv` comes after the chart's variables and `extraEnvFrom` 
 ConfigMap, so a variable set there overrides the chart's. The migration job runs before the
 install / upgrade, so anything it references must already exist.
 
+### LLM workload identity
+
+The LLM can sign in with a service account token instead of an API key (see
+[Configuration: Workload Identity](configuration.md#llm-workload-identity)). The kubelet writes the token and
+renews it; the provider must trust the cluster's OIDC issuer. Embeddings still need their own key.
+
+```yaml
+config:
+  llm:
+    model: openai-compatible/<serving endpoint name>
+extraEnv:
+  - name: LLM_BASE_URL
+    value: https://<workspace>.cloud.databricks.com/serving-endpoints
+  - name: LLM_AUTH_IDENTITY_TOKEN_FILE
+    value: /var/run/secrets/llm/token
+  - name: LLM_AUTH_TOKEN_URL
+    value: https://<workspace>.cloud.databricks.com/oidc/v1/token
+  - name: LLM_AUTH_CLIENT_ID
+    value: <service principal UUID>
+  - name: LLM_AUTH_SCOPE
+    value: all-apis
+extraVolumes:
+  - name: llm-identity
+    projected:
+      sources:
+        - serviceAccountToken:
+            path: token
+            audience: <audience the provider expects>
+            expirationSeconds: 3600
+extraVolumeMounts:
+  - name: llm-identity
+    mountPath: /var/run/secrets/llm
+    readOnly: true
+```
+
+A `spiffe-helper` sidecar works the same way, with a volume that it shares with the server, but the
+chart has no value for an extra container: add it to the Deployment yourself.
+
 ### Ingress Configuration
 
 Enable ingress with TLS:
@@ -314,6 +363,7 @@ autoscaling:
 | `terminationGracePeriodSeconds` | Keep above the 5s `preStop` sleep plus `config.shutdown.timeoutSeconds` | `45` |
 | `config.metrics.enabled` | Enable `/metrics` | `true` |
 | `config.metrics.requireAuth` | `/metrics` for administrators only | `true` |
+| `config.metrics.port` | Also serve `/metrics` without sign-in on this container port | off |
 | `config.logging.format` | `json` or `text` (`LOG_FORMAT`) | `json` |
 | `database.migrateOnStart` | Servers apply pending migrations at startup (`DB_MIGRATE_ON_START`) | `true` |
 | `migrations.job.enabled` | Run the migrations in a pre-upgrade (and, with an external database's existing secret, pre-install) Job | `false` |
@@ -328,6 +378,9 @@ See the [values.yaml](https://github.com/llm4s/rag_in_a_box/blob/main/deploy/hel
 ```bash
 helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 ```
+
+The bundled PostgreSQL is now version 18. It does not start on the volume of an older version: first
+[move the data](../production-deployment.md#postgres-18), or stay on 15 with `postgresql.image.tag: pg15`.
 
 ## Uninstalling
 

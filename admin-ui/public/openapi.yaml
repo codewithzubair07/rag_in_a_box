@@ -33,8 +33,7 @@ info:
       tokens, and everyone in open mode without an API key.
 
     Non-admin principals only see the collections their permissions (and, for access tokens,
-    their collection restriction) allow. Without permission mode, search, query and chat answer
-    403 to an access token restricted to collections.
+    their collection restriction) allow.
 
     ## Errors
 
@@ -118,7 +117,7 @@ paths:
     get:
       tags: [Health]
       summary: Readiness probe
-      description: "Auth: public. Ready when the database and the RAG pipeline are available."
+      description: "Auth: public. Ready when the database and the RAG pipeline are available and, with workload identity for the LLM, its token file can be read."
       security: []
       responses:
         '200':
@@ -159,6 +158,7 @@ paths:
       description: |
         Auth: admin by default (`METRICS_REQUIRE_AUTH=true`); public when
         `METRICS_REQUIRE_AUTH=false`. Not served at all when `METRICS_ENABLED=false`.
+        Also served without sign-in on `METRICS_PORT`, when that is set.
       responses:
         '200':
           description: Metrics in the Prometheus text format
@@ -683,9 +683,8 @@ paths:
       summary: Create or update a document with your own id (idempotent)
       description: |
         Auth: authenticated; access tokens need `documents:write` and access to the collection.
-        The document is re-indexed only if its content hash, its collection or, in permission mode,
-        its `readableBy` changed. It belongs to the sync
-        source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
+        The document is re-indexed only if its content hash, its collection or its `readableBy`
+        changed. It belongs to the sync source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
         ingestion source's name (a configured source, `api:url` or `api:directory:*`) is a 409:
         the two would prune each other's documents. If the document exists and the caller cannot
         read it (by collection and `readableBy`), the answer is a 403.
@@ -903,8 +902,7 @@ paths:
       tags: [Query]
       summary: Answer a question from the indexed documents
       description: |
-        Auth: authenticated; access tokens need `query` and may only query their collections
-        (403 for a collection-restricted token without permission mode).
+        Auth: authenticated; access tokens need `query` and may only query their collections.
         Retrieval is filtered by the principal's collection permissions. While an experiment is
         running, the query may be assigned to its variant configuration. The response's
         `queryId` identifies the query log entry, for `POST /feedback`.
@@ -965,7 +963,7 @@ paths:
     post:
       tags: [Query]
       summary: Retrieve matching chunks without generating an answer
-      description: "Auth: authenticated; access tokens need `query` and may only search their collections (403 for a collection-restricted token without permission mode)."
+      description: "Auth: authenticated; access tokens need `query` and may only search their collections."
       requestBody:
         required: true
         content:
@@ -2033,7 +2031,7 @@ paths:
     post:
       tags: [Ingestion]
       summary: Run every configured ingestion source
-      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index."
+      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index, up to the source's removal limit (`removalsHeldBack`)."
       responses:
         '200':
           description: One result per source
@@ -2061,6 +2059,15 @@ paths:
           required: true
           schema:
             type: string
+        - name: maxRemovals
+          in: query
+          description: |
+            Approves removals for this run only: it may remove up to this many documents the source no
+            longer lists, in place of the source's removal limit. If there are more, it removes none.
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
       responses:
         '200':
           description: Ingestion result
@@ -2068,6 +2075,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IngestResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2826,7 +2835,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     Forbidden:
-      description: Authenticated, but not allowed (not an admin, missing token scope, collection not allowed, or a collection-restricted token's search, query or chat without permission mode)
+      description: Authenticated, but not allowed (not an admin, missing token scope, or collection not allowed)
       content:
         application/json:
           schema:
@@ -3173,7 +3182,7 @@ components:
           description: Defaults to the `collection` key of `metadata`, else `default`
         readableBy:
           type: array
-          description: Principals allowed to read it (permission mode), e.g. `user:alice`, `group:eng`
+          description: Principals allowed to read it, e.g. `user:alice`, `group:eng`
           items:
             type: string
     DocumentUploadResponse:
@@ -3827,6 +3836,9 @@ components:
               type: string
             temperature:
               type: number
+            authMethod:
+              type: string
+              enum: [api_key, workload_identity, none]
         rag:
           type: object
           properties:
@@ -3844,10 +3856,10 @@ components:
               type: integer
             searchMode:
               type: string
-              description: Always `hybrid` (the pipeline's hybrid search, combined as `fusionStrategy` says). Earlier versions reported `vector` in permission mode.
+              description: Always `hybrid` (the pipeline's hybrid search, combined as `fusionStrategy` says). Earlier versions could report `vector`.
             fusionApplies:
               type: boolean
-              description: Always true; earlier versions reported false in permission mode.
+              description: Always true; earlier versions could report false.
             reranking:
               type: string
             queryTransform:
@@ -4244,6 +4256,12 @@ components:
           format: int64
         error:
           type: string
+        removalsHeldBack:
+          type: integer
+          description: Documents the source no longer lists, kept by its removal limit or `maxRemovals` (0 normally)
+        removalsHeldBackReason:
+          type: string
+          description: Why removals were held back
     SourceInfo:
       type: object
       properties:
@@ -4387,8 +4405,8 @@ components:
               nullable: true
               description: >-
                 hybrid: the pipeline's hybrid search, combined as fusionStrategy says, then
-                reranked. vector-only: a query logged in permission mode by an earlier version,
-                where search was vector-only then (fusionStrategy, rrfK and reranking are null).
+                reranked. vector-only: a query logged by an earlier version,
+                where search could be vector-only (fusionStrategy, rrfK and reranking are null).
                 Absent in queries logged before it was recorded.
         createdAt:
           type: string

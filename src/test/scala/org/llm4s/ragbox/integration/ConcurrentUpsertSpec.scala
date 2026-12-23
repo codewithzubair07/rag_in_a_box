@@ -25,7 +25,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
   private val Collections = Seq("one", "two", "three")
 
   private def createCollection(service: RAGService, path: String): Unit =
-    service.collections.get.create(CollectionConfig(CollectionPath.unsafe(path))).fold(e => fail(e.message), _ => ())
+    service.collections.create(CollectionConfig(CollectionPath.unsafe(path))).fold(e => fail(e.message), _ => ())
 
   /** What the vector table holds for a document: each row's collection, readers and content. */
   private def vectorRows(db: DatabaseConfig, documentId: String): Seq[(String, Set[Int], String)] =
@@ -77,11 +77,11 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
   "Simultaneous upserts of one document" should "leave the vectors, chunks and registry agreeing" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db, FakeEmbeddings()).use { service =>
+    ragService(db, FakeEmbeddings()).use { service =>
       IO {
         Collections.foreach(createCollection(service, _))
         def user(name: String): PrincipalId =
-          service.principals.get.getOrCreate(ExternalPrincipal.User(name)).fold(e => fail(e.message), identity)
+          service.principals.getOrCreate(ExternalPrincipal.User(name)).fold(e => fail(e.message), identity)
         def write(id: String, collection: String, text: String, reader: PrincipalId) =
           service.upsertWithPermissions(collection, id, text, Map("title" -> text), Set(reader))
         val (alice, bob) = (user("alice"), user("bob"))
@@ -112,7 +112,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
   "A write that waited for the lock" should "check the document as it is by then" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db, FakeEmbeddings()).use { service =>
+    ragService(db, FakeEmbeddings()).use { service =>
       val otherServer = IngestionLock.dedicatedConnections(db)
       val text = "Solar panels convert sunlight."
 
@@ -146,7 +146,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
   "A write of a document another server is writing" should "wait for it, while other documents are written" in withContainers { pg =>
     val db = freshDatabase(pg)
-    permissionService(db, FakeEmbeddings()).use { service =>
+    ragService(db, FakeEmbeddings()).use { service =>
       // Another server holding the document's lock: a session of its own on the same database
       val otherServer = IngestionLock.dedicatedConnections(db)
       def held(documentId: String) = AdvisoryLock.waitFor(otherServer, DocumentLock.key(documentId), 10.millis)
@@ -181,31 +181,26 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
     }.unsafeRunSync()
   }
 
-  List[(String, DatabaseConfig => Resource[IO, RAGService])](
-    "in permission mode" -> (permissionService(_)),
-    "without permissions" -> (plainService(_))
-  ).foreach { case (mode, serviceOver) =>
-    s"Deleting every document $mode" should "wait for a write in progress and leave nothing of it" in withContainers { pg =>
-      val db = freshDatabase(pg)
-      val text = "Solar panels convert sunlight."
-      serviceOver(db).use { service =>
-        for {
-          _ <- service.upsertDocument("old", "Wind turbines harvest breezes.", Map.empty, None)
-          _ <- delayEntry(db, text, 1)
-          write <- service.upsertDocument("new", text, Map.empty, None).start
-          // Everything of the document is written but its final entry
-          _ <- awaitSession(db, "wait_event = 'PgSleep'")
-          _ <- service.clearAll
-          _ <- write.joinWithNever
-          stored <- storedIds(db)
-          _ <- IO(stored shouldBe List(Set.empty, Set.empty, Set.empty))
-          again <- service.upsertDocument("new", text, Map.empty, None)
-          _ <- IO(again.action shouldBe "created")
-          stored <- storedIds(db)
-          _ <- IO(stored shouldBe List(Set("new"), Set("new"), Set("new")))
-        } yield ()
-      }.unsafeRunSync()
-    }
+  "Deleting every document" should "wait for a write in progress and leave nothing of it" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val text = "Solar panels convert sunlight."
+    ragService(db).use { service =>
+      for {
+        _ <- service.upsertWithPermissions(RAGService.DefaultCollection, "old", "Wind turbines harvest breezes.")
+        _ <- delayEntry(db, text, 1)
+        write <- service.upsertWithPermissions(RAGService.DefaultCollection, "new", text).start
+        // Everything of the document is written but its final entry
+        _ <- awaitSession(db, "wait_event = 'PgSleep'")
+        _ <- service.clearAll
+        _ <- write.joinWithNever
+        stored <- storedIds(db)
+        _ <- IO(stored shouldBe List(Set.empty, Set.empty, Set.empty))
+        again <- service.upsertWithPermissions(RAGService.DefaultCollection, "new", text)
+        _ <- IO(again.action shouldBe "created")
+        stored <- storedIds(db)
+        _ <- IO(stored shouldBe List(Set("new"), Set("new"), Set("new")))
+      } yield ()
+    }.unsafeRunSync()
   }
 
   /** Document locks of a server of its own over `db`. */

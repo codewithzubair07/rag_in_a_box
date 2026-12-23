@@ -27,8 +27,9 @@ org/llm4s/ragbox/
 ├── db/                     # ConnectionPool (the shared HikariCP pool), Migrations (Flyway)
 ├── ingestion/              # IngestionConfig (sources), IngestionService (per-source sync),
 │                           # IngestionScheduler, IngestionPolicy (path and URL policy)
+├── metrics/                # AppMetrics (the server's Prometheus registry)
 ├── middleware/             # Authenticator, RateLimitMiddleware, RequestSizeMiddleware,
-│                           # RequestLogger, ClientIp
+│                           # RequestLogger, HttpMetrics, ClientIp
 ├── model/                  # Request/response types and JSON codecs
 ├── registry/               # Document, collection-config, query-log, chat-session and
 │                           # experiment registries (PostgreSQL)
@@ -61,7 +62,7 @@ Providers are not hard-coded. `Llm4sPipeline` resolves the provider named in con
 (`LLM_MODEL=<provider>/<model>`, `EMBEDDING_PROVIDER`) through llm4s's `ProviderRegistry`, which
 discovers provider modules on the classpath with `ServiceLoader`
 (`META-INF/services/org.llm4s.llmconnect.spi.Llm4sProviderModule`). ragbox ships the
-`llm4s-openai`, `llm4s-anthropic`, `llm4s-voyage` and `llm4s-ollama` modules.
+`llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-voyage` and `llm4s-ollama` modules.
 
 To add a provider:
 
@@ -79,11 +80,11 @@ parameter) to register fake providers.
 
 ### 2. Pipeline Features
 
-`Llm4sPipeline.ragConfig` turns `AppConfig` into an llm4s `RAGConfig`: embeddings, chunking,
-top-k, fusion, system prompt, tracing, the PostgreSQL hybrid store (`withPgHybrid`), the
-permission-aware `SearchIndex` when available, reranking (`withCohereReranking` /
-`withLLMReranking`) and query transformation (`withQueryTransformer(LLMQueryRewriter(...))`).
-That is the place to enable another llm4s `RAGConfig` option.
+`Llm4sPipeline.ragConfig` turns `AppConfig` into an llm4s `RAGConfig`: embeddings, chunking, top-k,
+fusion, system prompt, tracing, the PostgreSQL hybrid store (`withPgHybrid`), the permission-aware
+`SearchIndex`, reranking (`withCohereReranking` / `withLLMReranking`) and query transformation
+(`withQueryTransformer(LLMQueryRewriter(...))`). That is the place to enable another llm4s
+`RAGConfig` option.
 
 An llm4s `RAG` instance bakes its settings in when it is built, so ragbox keeps built
 pipelines in a `PipelinePool` keyed by `Llm4sPipeline.PipelineSettings` (the settings that
@@ -122,7 +123,8 @@ single directory) and parsed by `IngestionConfig.parseSource` into a `SourceConf
    URL and web sources do. `syncSource` upserts every document the loader lists, records the
    source as the documents' owner and, with `removeUnlisted = true`, deletes the documents the
    source owns that it no longer lists. It never deletes on a listing failure, and documents
-   that fail to load keep their indexed version.
+   that fail to load keep their indexed version. Pass the source's `removalLimit` and the run's
+   `maxRemovals` too, so that an empty or short listing does not remove its documents.
 
 3. If the source fetches from the network or the file system, apply the `IngestionPolicy`
    (`PathPolicy` for directories, `UrlPolicy` for URLs: allowed hosts, and refusal of private,
@@ -176,11 +178,12 @@ endpoint, to `public` as an `HttpRoutes[IO]`). Notes:
   other exception a generic 500 (logged, never echoed). Use `Params` for query parameters, so a
   bad value is a 400 naming the parameter.
 - Add the path to `admin-ui/public/openapi.yaml`; the build checks that every route is
-  documented there.
+  documented there. Add its template to `routes/RouteTemplates` too, for the metrics; the same test
+  checks that.
 
 ### 5. Middleware
 
-Middleware is assembled in `RagboxApp.httpApp`. From the outside in: identity-header
+Middleware is assembled in `RagboxApp.httpApp`. From the outside in: request metrics, identity-header
 stripping, request logging (credentials redacted), CORS, the request-size limit, rate limits,
 then the public routes and the authenticator in front of every other route. Wrap the routes at
 the appropriate layer there; for example, a response header for every API response:
@@ -222,8 +225,8 @@ created by llm4s, not by the migrations.
 
 ### 8. Vector Store
 
-ragbox uses llm4s's PostgreSQL stores: `withPgHybrid` (pgvector plus PostgreSQL full-text) and,
-in permission mode, llm4s's PostgreSQL `SearchIndex` with its collection and principal tables.
+ragbox uses llm4s's PostgreSQL stores: `withPgHybrid` (pgvector plus PostgreSQL full-text) and
+llm4s's PostgreSQL `SearchIndex` with its collection and principal tables.
 llm4s supports other vector stores, but ragbox's registries, permissions and sync all assume
 PostgreSQL, so swapping the store means more than changing `Llm4sPipeline.ragConfig`.
 

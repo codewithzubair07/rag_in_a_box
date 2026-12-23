@@ -92,12 +92,11 @@ Visibility.
 
 ## How Documents Are Chunked
 
-Each document is chunked **once**, with the chunker and chunk size/overlap its collection
-resolves to, and those exact chunks are embedded, indexed by llm4s (`RAG.ingestChunks`,
-or `SearchIndex.moveDocument` in permission mode) and kept in the chunk store. llm4s
-returns the id it stored each chunk under - `<documentId>-chunk-<n>`, or
-`coll-<collectionId>-<documentId>-chunk-<n>` in permission mode - and the chunk store uses those
-ids, so a search result's id matches a chunk in the chunk store.
+Each document is chunked **once**, with the chunker and chunk size/overlap its collection resolves
+to, and those exact chunks are embedded, indexed by llm4s (`SearchIndex.moveDocument`) and kept in
+the chunk store. llm4s returns the id it stored each chunk under,
+`coll-<collectionId>-<documentId>-chunk-<n>`, and the chunk store uses those ids, so a search
+result's id matches a chunk in the chunk store.
 
 Documents that have not changed are not chunked again, so a change of chunking (your settings, or
 llm4s's chunkers in a new release) reaches them only when they are
