@@ -1,6 +1,7 @@
 # Weekly version updates. Minor and patch updates come as one pull request per ecosystem, major
-# updates one by one (vitest and its plugins together). Dependabot cannot update a version that
-# several dependencies share through a val, so llm4s (llm4sVersion in build.sbt) is updated by hand.
+# updates one by one (vitest and Storybook each with their plugins). Dependabot cannot update a
+# version that several dependencies share through a val, so llm4s (llm4sVersion in build.sbt) is
+# updated by hand.
 version: 2
 updates:
   - package-ecosystem: sbt
@@ -32,6 +33,10 @@ updates:
       # These need each other at exactly the same version
       vitest:
         patterns: [vitest, "@vitest/*"]
+        update-types: [major]
+      # So do these, at the same major version
+      storybook:
+        patterns: ["*storybook*"]
         update-types: [major]
 
   - package-ecosystem: github-actions
