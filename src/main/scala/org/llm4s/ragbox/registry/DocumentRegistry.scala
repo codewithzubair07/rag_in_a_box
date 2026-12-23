@@ -12,7 +12,7 @@ import java.time.Instant
  *
  * @param documentId Unique document identifier
  * @param contentHash Hash of the document content (the client's, or a SHA-256) for change detection;
- *                    `DocumentIngestion.IncompleteHash` while an update is unfinished
+ *                    `DocumentIngestion.IncompleteHash` while an update or a delete is unfinished
  * @param chunkCount Number of chunks created from the document
  * @param metadata Document metadata
  * @param collection Optional collection name for grouping documents;
@@ -222,6 +222,11 @@ trait DocumentRegistry {
       val readable = entries.filter(_.readableTo(auth))
       CollectionStats(name, readable.size, readable.map(_.chunkCount).sum)
     })
+
+  /**
+   * Set the content hash of every document entry.
+   */
+  def setAllHashes(contentHash: String): IO[Unit]
 
   /**
    * Clear all document entries.

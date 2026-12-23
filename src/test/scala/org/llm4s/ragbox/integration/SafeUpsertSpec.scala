@@ -127,6 +127,24 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       }
     }
 
+    for ((name, delete) <- Seq[(String, RAGService => IO[Unit])]("a delete" -> (_.deleteDocument("doc")), "deleting every document" -> (_.clearAll)))
+      it should s"index the same text again after $name stopped part way" in withContainers { pg =>
+        withFixture(freshDatabase(pg)) { f =>
+          f.upsert(oldText)
+
+          // The vectors are deleted, then the chunk store fails
+          f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+          an[Exception] should be thrownBy delete(f.service).unsafeRunSync()
+          f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+          f.vectorRows shouldBe empty
+
+          f.upsert(oldText) shouldBe "updated"
+          f.holdsOnly(oldText)
+          delete(f.service).unsafeRunSync()
+          f.entry shouldBe None
+        }
+      }
+
     it should "leave no chunks of a longer old version" in withContainers { pg =>
       withFixture(freshDatabase(pg)) { f =>
         f.upsert(longText)

@@ -41,6 +41,7 @@ import scala.util.Using
  * registry are separate writes, so the registered hash is set to
  * [[DocumentIngestion.IncompleteHash]] before the first and to the new content's hash after the
  * last: an update that stops in between is indexed again by the next upsert, whatever its content.
+ * A delete that stops part way leaves its documents marked the same way.
  *
  * '''Access while a document is replaced.''' Search follows the vectors, the document endpoints the
  * registry, so in permission mode the registry never admits anyone the vectors would not: from
@@ -129,7 +130,7 @@ final class DocumentIngestion(
    */
   def deleteDocument(documentId: String, check: DocumentCheck = DocumentCheck.none): IO[Unit] =
     documentLock.withLock(documentId) {
-      documentRegistry.get(documentId).flatMap(check) *>
+      documentRegistry.get(documentId).flatMap(check) *> markIncomplete(documentId) *>
         deleteVectors(documentId) *> chunkStore.deleteByDocument(documentId) *> documentRegistry.remove(documentId)
     }
 
@@ -147,7 +148,7 @@ final class DocumentIngestion(
         blockingResult(index.collections.list()).flatMap(_.toList.traverse_(c => blockingResult(index.clearCollection(c.path))))
       case None => pipelines.withCurrent(r => blockingResult(r.clear()))
     }
-    documentLock.withAllLocked(clearVectors *> chunkStore.clear() *> documentRegistry.clear())
+    documentLock.withAllLocked(documentRegistry.setAllHashes(DocumentIngestion.IncompleteHash) *> clearVectors *> chunkStore.clear() *> documentRegistry.clear())
   }
 
   /**
@@ -637,8 +638,8 @@ object DocumentIngestion {
   private val ExtractedMetadataKeys: Set[String] = Set("dc:title", "title", "dc:creator", "author")
 
   /**
-   * The registered hash of a document whose stores are being changed, or were when an update was
-   * interrupted. No content hashes to it, so the next upsert indexes the document again.
+   * The registered hash of a document whose stores are being changed, or were when an update or a
+   * delete was interrupted. No content hashes to it, so the next upsert indexes the document again.
    */
   val IncompleteHash: String = "incomplete"
 
