@@ -5,7 +5,8 @@ import org.llm4s.rag.loader.{DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.{UrlPolicy => Llm4sUrlPolicy}
 import org.slf4j.LoggerFactory
 
-import java.net.{InetAddress, URI}
+import java.net.{InetAddress, URI, URLDecoder}
+import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.util.Locale
 import scala.util.Try
@@ -271,6 +272,64 @@ object UrlPolicy {
 
   private val DottedQuad = "(?:[0-9]{1,3}\\.){3}[0-9]{1,3}".r
   private val NumericLooking = "(?:(?:0x[0-9a-f]*|[0-9]+)\\.)*(?:0x[0-9a-f]*|[0-9]+)".r
+}
+
+/**
+ * The `secret-query-params` of a source: query parameters that are fetched but not stored.
+ *
+ * A name matches in any case, percent-encoded or not, and as often as it occurs. Where it is unclear how far a
+ * secret goes, more is left out: a value goes on to the next `&` or `#`, also past a `;` or a second `?`, and a
+ * parameter whose encoded value holds a URL with a named parameter goes as a whole.
+ */
+private[ingestion] final case class SecretQueryParams(names: Seq[String]) {
+
+  private val wanted: Set[String] = names.flatMap(spellings).toSet
+
+  /** `text`, a URL or text that may contain one, without the named parameters. The rest stays as written. */
+  def strip(text: String): String =
+    if (wanted.isEmpty) text
+    else {
+      val (page, params) = split(text)
+      val kept = new StringBuilder(page)
+      // The separator of the parameters just left out, which the next one may need
+      var dropped = Option.empty[Char]
+      params.foreach { param =>
+        val separator = param.head
+        if (isSecret(param.drop(1)) || (dropped.isDefined && ";?".contains(separator))) dropped = dropped.orElse(Some(separator))
+        else {
+          kept += dropped.filter(c => separator == '&' && "?#".contains(c) && !kept.contains(c)).getOrElse(separator)
+          kept ++= param.drop(1)
+          dropped = None
+        }
+      }
+      kept.toString
+    }
+
+  def strip(result: LoadResult): LoadResult = result match {
+    case LoadResult.Success(doc) =>
+      LoadResult.Success(doc.copy(id = strip(doc.id), metadata = doc.metadata.map { case (k, v) => k -> strip(v) }))
+    case failure: LoadResult.Failure =>
+      failure.copy(source = strip(failure.source), documentId = failure.documentId.map(strip))
+    case other => other
+  }
+
+  /** `text` up to its first `?` or `#`, and the parameters after that, each with the separator before it. */
+  private def split(text: String): (String, Seq[String]) = {
+    val (page, query) = text.span(c => c != '?' && c != '#')
+    (page, query.split("(?=[?&;#])").toSeq.filter(_.nonEmpty))
+  }
+
+  private def isSecret(param: String): Boolean = {
+    // Decoding is limited, as a crawled page chooses this text. What is encoded even deeper is left out
+    val decoded = Iterator.iterate(param)(decode).slice(1, 6).toSeq
+    isNamed(param) || decoded.exists(split(_)._2.exists(p => isNamed(p.drop(1)))) || decode(decoded.last) != decoded.last
+  }
+
+  private def isNamed(param: String): Boolean = spellings(param.takeWhile(_ != '=')).exists(wanted)
+
+  private def spellings(name: String): Seq[String] = Seq(name, decode(name)).map(_.toLowerCase(Locale.ROOT))
+
+  private def decode(s: String): String = Try(URLDecoder.decode(s, StandardCharsets.UTF_8)).getOrElse(s)
 }
 
 /** A loader that yields fixed results: here, the refusals for URLs the policy rejected. */

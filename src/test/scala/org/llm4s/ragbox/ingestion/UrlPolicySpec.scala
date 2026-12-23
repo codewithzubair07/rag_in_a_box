@@ -174,4 +174,49 @@ class UrlPolicySpec extends AnyFlatSpec with Matchers with TableDrivenPropertyCh
     p.check("http://169.254.169.254/latest/meta-data/").isLeft shouldBe true
     p.check("http://metadata.example/").isLeft shouldBe true
   }
+
+  "SecretQueryParams" should "leave out the named parameters and keep the rest as written" in {
+    val params = SecretQueryParams(Seq("token", "Sig", "k%5b]"))
+    val site = "https://Docs.example.com:443/a%20b/"
+    Seq(
+      "" -> "",
+      "?" -> "?",
+      "?lang=en&&v=%7e+1;x#top" -> "?lang=en&&v=%7e+1;x#top",
+      "?token=s3cret" -> "",
+      "?token" -> "",
+      "?token=s3cret#top" -> "#top",
+      "?token=s3cret&lang=en&v=1" -> "?lang=en&v=1",
+      "?lang=en&token=s3cret&v=1" -> "?lang=en&v=1",
+      "?lang=en&token=s3cret" -> "?lang=en",
+      // Any case, percent-encoded, repeated
+      "?TOKEN=s3cret&a=1&t%6Fken=s3cret&sig=s3cret&%53IG=s3cret&k%5B%5D=s3cret&k[]=s3cret" -> "?a=1",
+      // Only whole names
+      "?tokens=1&mytoken=2&token.x=3" -> "?tokens=1&mytoken=2&token.x=3",
+      // Other separators, in front of the name or inside the value
+      "?a=1;token=s3cret&b=2" -> "?a=1&b=2",
+      "?a=1?token=s3cret&b=2" -> "?a=1&b=2",
+      "?token=s3;cret?s3cret&b=2" -> "?b=2",
+      "?a=1&amp;token=s3cret" -> "?a=1&amp",
+      "#/page?token=s3cret&b=2" -> "#/page?b=2",
+      "?a=1#token=s3cret&b=2" -> "?a=1#b=2",
+      // Inside the encoded value of another parameter
+      "?next=https%3A%2F%2Fx.example%2F%3Ftoken%3Ds3cret&b=2" -> "?b=2",
+      "?next=%252Fp%253Fa%253D1%2526token%253Ds3cret&b=2" -> "?b=2",
+      "?next=%2Fp%3Fa%3D1&b=2" -> "?next=%2Fp%3Fa%3D1&b=2",
+      // Not valid encoding
+      "?a=100%&token=s3%cret" -> "?a=100%"
+    ).foreach { case (url, stripped) =>
+      params.strip(site + url) shouldBe site + stripped
+      // Or a document would be indexed again on every run
+      params.strip(site + stripped) shouldBe site + stripped
+      SecretQueryParams(Seq.empty).strip(site + url) shouldBe site + url
+    }
+  }
+
+  it should "not take long over text a crawled page chose" in {
+    val params = SecretQueryParams(Seq("token"))
+    val nested = "?a=%" + "25" * 100000
+    params.strip(nested) shouldBe ""
+    params.strip("?" + "&token&b" * 100000).length shouldBe 200001
+  }
 }

@@ -28,7 +28,8 @@ class IngestionPolicyRoutesSpec extends AnyFlatSpec with Matchers {
       sourceId: String,
       documentId: String,
       content: String,
-      metadata: Map[String, String]
+      metadata: Map[String, String],
+      outdated: Map[String, String] => Boolean
     ): IO[DocumentUpsertResponse] =
       IO { upserted = upserted :+ content }.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
 

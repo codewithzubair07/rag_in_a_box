@@ -33,7 +33,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
       sourceId: String,
       documentId: String,
       content: String,
-      metadata: Map[String, String]
+      metadata: Map[String, String],
+      outdated: Map[String, String] => Boolean
     ): IO[DocumentUpsertResponse] =
       release.get.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
 
@@ -302,7 +303,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
           sourceId: String,
           documentId: String,
           content: String,
-          metadata: Map[String, String]
+          metadata: Map[String, String],
+          outdated: Map[String, String] => Boolean
         ): IO[DocumentUpsertResponse] = IO(stored.add(documentId -> metadata)).as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
         override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(orphan))
         override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] =
@@ -473,7 +475,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
           sourceId: String,
           documentId: String,
           content: String,
-          metadata: Map[String, String]
+          metadata: Map[String, String],
+          outdated: Map[String, String] => Boolean
         ): IO[DocumentUpsertResponse] = IO.pure(DocumentUpsertResponse(documentId, 1, "created", "ok"))
         override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(s"$site/gone", s"$site/c"))
         override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO { deleted = deleted :+ documentId }

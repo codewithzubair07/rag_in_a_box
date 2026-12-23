@@ -208,12 +208,17 @@ class IngestionService(
         case dir: DirectorySourceConfig =>
           directoryLoader(dir).flatMap(syncSource(dir.name, dir.name, "directory", _, removeUnlisted = true, startTime))
         case url: UrlSourceConfig =>
-          urlSourceLoader(url).flatMap(syncSource(url.name, url.name, "url", _, removeUnlisted = false, startTime))
+          urlSourceLoader(url).flatMap(syncSource(
+            url.name, url.name, "url", _, removeUnlisted = false, startTime, secrets = SecretQueryParams(url.secretQueryParams)
+          ))
         case db: DatabaseSourceConfig =>
           runDatabaseIngestion(db, startTime)
         case web: WebCrawlerSourceConfig =>
           webLoader(web).flatMap(
-            syncSource(web.name, web.name, "web", _, removeUnlisted = true, startTime, maxResults = Some(web.maxPages))
+            syncSource(
+              web.name, web.name, "web", _, removeUnlisted = true, startTime, maxResults = Some(web.maxPages),
+              secrets = SecretQueryParams(web.secretQueryParams)
+            )
           )
         case s3: S3SourceConfig =>
           syncSource(s3.name, s3.name, "s3", IngestionService.s3Loader(s3), removeUnlisted = true, startTime)
@@ -404,6 +409,8 @@ class IngestionService(
    * @param sourceId the owner recorded for the documents; removal only considers its documents
    * @param loader   read once, then closed (an S3 loader holds a client)
    * @param maxResults how many results of any kind, skipped pages included, the loader stops after without saying so
+   * @param secrets  query parameters to leave out of ids and metadata. The source's documents whose id has them are
+   *                 removed once the document that replaces them is stored
    */
   private[ingestion] def syncSource(
     sourceId: String,
@@ -412,10 +419,11 @@ class IngestionService(
     loader: DocumentLoader,
     removeUnlisted: Boolean,
     startTime: Instant,
-    maxResults: Option[Int] = None
+    maxResults: Option[Int] = None,
+    secrets: SecretQueryParams = SecretQueryParams(Seq.empty)
   ): IO[IngestionResult] =
     (for {
-      results <- IO.blocking(loader.load())
+      results <- IO.blocking(loader.load().map(secrets.strip))
       resultCount <- IO.ref(0)
       state <- {
         def loop(state: SyncState): IO[SyncState] =
@@ -423,8 +431,11 @@ class IngestionService(
             case None => IO.pure(state)
             case Some(LoadResult.Success(doc)) if doc.content.trim.isEmpty => loop(state)
             case Some(LoadResult.Success(doc)) =>
-              ragService.upsertSourceDocument(sourceId, doc.id, doc.content, doc.metadata).attempt.flatMap {
-                case Right(response) => loop(state.seen(doc.id).record(response.action))
+              ragService.upsertSourceDocument(
+                sourceId, doc.id, doc.content, doc.metadata,
+                outdated = _.values.exists(value => secrets.strip(value) != value)
+              ).attempt.flatMap {
+                case Right(response) => loop(state.seen(doc.id).stored(doc.id).record(response.action))
                 // Not ingested, but still at the source: keep its previous version
                 case Left(_) => loop(state.seen(doc.id).fail)
               }
@@ -438,6 +449,12 @@ class IngestionService(
         loop(SyncState())
       }
       count <- resultCount.get
+      replaced <-
+        if (secrets.names.isEmpty) IO.pure(0)
+        else removeOwned(sourceId) { id =>
+          val replacement = secrets.strip(id)
+          replacement != id && state.storedIds.contains(replacement)
+        }
       deleted <-
         if (!removeUnlisted) IO.pure(0)
         else if (maxResults.exists(count >= _))
@@ -450,13 +467,13 @@ class IngestionService(
             s"$sourceName: not removing unlisted documents: ${state.unnamedFailures} read failure(s) " +
               "do not name their document, so any unlisted document could be one of them"
           )).as(0)
-        else removeUnlistedDocuments(sourceId, state.seenIds)
-    } yield state.toResult(sourceName, sourceType, startTime, deleted)).guarantee(IO.blocking(loader.close()))
+        else removeOwned(sourceId)(id => !state.seenIds.contains(id))
+    } yield state.toResult(sourceName, sourceType, startTime, replaced + deleted)).guarantee(IO.blocking(loader.close()))
 
-  /** Delete the documents `sourceId` owns that are not in `seenIds`; returns how many were deleted. */
-  private def removeUnlistedDocuments(sourceId: String, seenIds: Set[String]): IO[Int] =
+  /** Delete the documents `sourceId` owns whose id `remove` selects; returns how many were deleted. */
+  private def removeOwned(sourceId: String)(remove: String => Boolean): IO[Int] =
     ragService.listSourceDocumentIds(sourceId).flatMap { owned =>
-      owned.filterNot(seenIds.contains).toList.traverse { id =>
+      owned.filter(remove).toList.traverse { id =>
         ragService.deleteDocument(id, DocumentCheck.ownedBy(sourceId)).attempt.flatTap {
           case Left(e) =>
             // The error can quote the id too
@@ -535,9 +552,12 @@ class IngestionService(
     unchanged: Int = 0,
     failed: Int = 0,
     seenIds: Set[String] = Set.empty,
+    storedIds: Set[String] = Set.empty,
     unnamedFailures: Int = 0
   ) {
     def seen(id: String): SyncState = copy(seenIds = seenIds + id)
+
+    def stored(id: String): SyncState = copy(storedIds = storedIds + id)
 
     def record(action: String): SyncState = action match {
       case "updated" => copy(updated = updated + 1)
