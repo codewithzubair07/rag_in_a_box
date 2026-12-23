@@ -2,6 +2,7 @@ package org.llm4s.ragbox.db
 
 import cats.effect.{IO, Resource}
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
+import com.zaxxer.hikari.metrics.MetricsTrackerFactory
 import org.llm4s.ragbox.config.DatabaseConfig
 
 import java.sql.{Connection, SQLException}
@@ -66,7 +67,8 @@ object ConnectionPool {
    */
   def create(
     dbConfig: DatabaseConfig,
-    poolConfig: Option[PoolConfig] = None
+    poolConfig: Option[PoolConfig] = None,
+    tracker: Option[MetricsTrackerFactory] = None
   ): Resource[IO, HikariDataSource] = {
     val settings = poolConfig.getOrElse(PoolConfig.forDatabase(dbConfig))
     Resource.make(IO.blocking {
@@ -88,6 +90,7 @@ object ConnectionPool {
 
       // Pool name for monitoring
       config.setPoolName("ragbox-pool")
+      tracker.foreach(config.setMetricsTrackerFactory)
 
       new HikariDataSource(config)
     })(ds => IO.blocking(ds.close()))

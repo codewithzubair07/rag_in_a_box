@@ -270,7 +270,8 @@ config:
     requireAuth: true
     # -- Also serve /metrics on this container port (e.g. 9090), without sign-in and with nothing
     # else, and point the prometheus.io/* pod annotations at it. The port is not in the Service or
-    # the ingress: keep it inside the cluster, as it shows collection names. Empty: off.
+    # the ingress: keep it inside the cluster, as it shows the names of collections and ingestion
+    # sources. Empty: off.
     port: ""
 
   logging:

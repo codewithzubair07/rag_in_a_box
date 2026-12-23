@@ -5,6 +5,7 @@ import cats.syntax.all._
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.s3.S3Loader
+import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
@@ -129,13 +130,18 @@ class IngestionService(
   ragService: RAGService,
   config: IngestionConfig,
   listener: IngestionEvent => IO[Unit] = _ => IO.unit,
-  lock: IngestionLock = IngestionLock.none
+  lock: IngestionLock = IngestionLock.none,
+  metrics: Option[AppMetrics] = None
 ) {
+
+  import IngestionService.{ApiDirectoryLabel, ApiUrlSource}
 
   private val logger = LoggerFactory.getLogger(getClass)
 
   private val pathPolicy = new PathPolicy(config.allowedRoots)
   private val urlPolicy = new UrlPolicy(config.policy.url)
+
+  metrics.foreach(m => config.sources.foreach(source => m.ingestionSource(source.name)))
 
   private val status: Ref[IO, IngestionStatus] = Ref.unsafe(
     IngestionStatus(
@@ -243,19 +249,32 @@ class IngestionService(
             removalLimit = s3.removalLimit, maxRemovals = maxRemovals
           )
       }
-      reporting(source.name)(run.handleError(failedResult(source.name, sourceTypeOf(source), startTime)))
+      reporting(source.name, source.name)(run.handleError(failedResult(source.name, sourceTypeOf(source), startTime)))
     }
 
-  /** Publish start/finish events around a source run. A failing listener never fails ingestion. */
-  private def reporting(sourceName: String)(run: IO[IngestionResult]): IO[IngestionResult] = {
+  /**
+   * Publish start/finish events around a source run, and record it in the metrics as `label`: the
+   * configured source's name or a fixed one, never what a request names. Neither a failing listener
+   * nor a metric fails ingestion.
+   */
+  private def reporting(sourceName: String, label: String)(run: IO[IngestionResult]): IO[IngestionResult] = {
     def publish(event: IngestionEvent): IO[Unit] =
       listener(event).handleError(e => logger.warn(s"Ingestion listener failed: ${e.getMessage}"))
-    publish(IngestionEvent.started(sourceName)) *>
+    publish(IngestionEvent.started(sourceName)) *> IO.monotonic.flatMap { started =>
+      def ended(outcome: AppMetrics.Outcome, result: Option[IngestionResult] = None): IO[Unit] =
+        IO.monotonic.flatMap(now => metrics.traverse_(_.ingestionEnded(label, outcome, now - started, result)))
       run.guaranteeCase {
-        case cats.effect.Outcome.Succeeded(result) => result.flatMap(r => publish(IngestionEvent.finished(r)))
-        case cats.effect.Outcome.Errored(e) => publish(IngestionEvent(sourceName, "failed", 1.0, Option(e.getMessage)))
-        case cats.effect.Outcome.Canceled() => publish(IngestionEvent(sourceName, "failed", 1.0, Some("cancelled")))
+        case cats.effect.Outcome.Succeeded(result) => result.flatMap { r =>
+          ended(if (r.isSuccess) AppMetrics.Outcome.Ok else AppMetrics.Outcome.Error, Some(r)) *> publish(IngestionEvent.finished(r))
+        }
+        case cats.effect.Outcome.Errored(e) =>
+          // A request the policy refuses is not a run
+          IO.unlessA(e.isInstanceOf[IngestionRequestRejected])(ended(AppMetrics.Outcome.Error)) *>
+            publish(IngestionEvent(sourceName, "failed", 1.0, Option(e.getMessage)))
+        case cats.effect.Outcome.Canceled() =>
+          ended(AppMetrics.Outcome.Cancelled) *> publish(IngestionEvent(sourceName, "failed", 1.0, Some("cancelled")))
       }
+    }
   }
 
   private def sourceTypeOf(source: SourceConfig): String = source match {
@@ -569,11 +588,11 @@ class IngestionService(
   ): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
       confinedDirectoryLoader(path, patterns, recursive, metadata + ("source" -> "api"), maxDepth = 10).attempt.flatMap {
-        case Left(error) => reporting(path)(IO.raiseError(error))
+        case Left(error) => reporting(path, ApiDirectoryLabel)(IO.raiseError(error))
         case Right(loader) =>
           val sourceId = s"api:directory:${loader.path.toAbsolutePath.normalize}"
           clusterExclusively(Seq(sourceId)) {
-            reporting(path) {
+            reporting(path, ApiDirectoryLabel) {
               syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
             }
           }
@@ -596,7 +615,7 @@ class IngestionService(
           IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskSecrets(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
         }
         loader = UrlLoader(urls = urls, metadata = metadata + ("source" -> "api"), urlPolicy = urlPolicy)
-        result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime))
+        result <- reporting("url-ingest", ApiUrlSource)(syncSource(ApiUrlSource, "url-ingest", "url", loader, removeUnlisted = false, startTime))
       } yield result
     }
 
@@ -664,6 +683,10 @@ class IngestionService(
 
 object IngestionService {
 
+  // No configured source can have these names: AppConfig.validate reserves `api:`
+  private val ApiUrlSource = "api:url"
+  private val ApiDirectoryLabel = "api:directory"
+
   /** Failed documents one run of a source logs: a dead embedding service fails every document of it. */
   private[ingestion] val MaxLoggedFailures = 100
 
@@ -674,9 +697,10 @@ object IngestionService {
     ragService: RAGService,
     config: IngestionConfig,
     listener: IngestionEvent => IO[Unit] = _ => IO.unit,
-    lock: IngestionLock = IngestionLock.none
+    lock: IngestionLock = IngestionLock.none,
+    metrics: Option[AppMetrics] = None
   ): IngestionService =
-    new IngestionService(ragService, config, listener, lock)
+    new IngestionService(ragService, config, listener, lock, metrics)
 
   /**
    * The S3 loader for a source. Static credentials, when configured, are passed to the same

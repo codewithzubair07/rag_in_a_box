@@ -54,7 +54,7 @@ final class RagboxApp private (
   private val httpLogger: Logger[IO] = Slf4jLogger.getLoggerFromName[IO]("org.llm4s.ragbox.http")
 
   val authenticator: Authenticator =
-    Authenticator(config.security, authService, userRegistry, tokenRegistry, oidc.map(_.service))
+    Authenticator(config.security, authService, userRegistry, tokenRegistry, oidc.map(_.service), metrics)
 
   /**
    * The complete HTTP app: public routes, then every other route behind the [[authenticator]].
@@ -193,9 +193,10 @@ object RagboxApp {
       _ <- Resource.eval(warnOfRestrictedAdmins(tokenRegistry, logger))
       authService <- Resource.eval(AuthService(userRegistry, config.security.auth))
       hub <- Resource.eval(BroadcastHub.create)
+      appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
       // Runs are coordinated with other replicas through advisory locks on dedicated connections
       ingestionService = IngestionService(
-        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database)
+        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics
       )
       chunkingService = ChunkingService(config, runtimeConfigManager)
       suggestionService = SuggestionService(queryLogRegistry, config, runtimeConfigManager)
@@ -205,7 +206,6 @@ object RagboxApp {
       oidc <- oidcComponents(config, pool, oidcHttpClient)
       limiters <- Resource.eval(RateLimitMiddleware.createLimiters(RateLimitMiddleware.Config.from(config.production.rateLimit)))
     } yield {
-      val appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
       val public: HttpRoutes[IO] = Seq(
         Some(HealthRoutes.routes(ragService)),
         Some(AuthRoutes.publicRoutes(authService, config.security)),

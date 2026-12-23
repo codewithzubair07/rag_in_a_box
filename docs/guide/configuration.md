@@ -509,7 +509,7 @@ the chart and the manifests; Docker Compose `stop_grace_period`, 10 seconds by d
 |----------|---------|-------------|
 | `METRICS_ENABLED` | `false` | Enable Prometheus metrics at `/metrics` |
 | `METRICS_REQUIRE_AUTH` | `true` | Serve `/metrics` to administrators only (e.g. `Authorization: Bearer <API_KEY>` or an admin-scoped `rat_` token). `false` makes it public |
-| `METRICS_PORT` | unset | Also serve `/metrics` on this port, without sign-in and with nothing else. For a scraper inside your network: never expose it, as it shows collection names. Needs `METRICS_ENABLED=true` |
+| `METRICS_PORT` | unset | Also serve `/metrics` on this port, without sign-in and with nothing else. For a scraper inside your network: never expose it, as it shows the names of collections and ingestion sources. Needs `METRICS_ENABLED=true` |
 
 ---
 

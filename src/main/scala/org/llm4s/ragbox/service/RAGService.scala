@@ -6,6 +6,8 @@ import fs2.Stream
 import org.llm4s.chunking.ChunkingConfig
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.metrics.MetricsCollector
+import org.llm4s.ragbox.metrics.AppMetrics
+import org.llm4s.ragbox.metrics.AppMetrics.{Outcome, QueryKind}
 import org.llm4s.rag.RAG
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.auth.{PermissionContext, Principal}
@@ -44,7 +46,7 @@ import javax.sql.DataSource
  *                          chunked with the runtime settings
  * @param documentLock      what keeps writes of one document apart across servers; `create` uses
  *                          PostgreSQL advisory locks
- * @param llmMetrics        where the answer LLM's calls are counted and timed
+ * @param metrics           where queries and the answer LLM's calls are counted and timed
  */
 class RAGService(
   config: AppConfig,
@@ -56,12 +58,12 @@ class RAGService(
   runtimeSettings: Option[RuntimeSettings] = None,
   collectionConfigs: Option[CollectionConfigRegistry] = None,
   documentLock: DocumentLock = DocumentLock.none,
-  llmMetrics: MetricsCollector = MetricsCollector.noop
+  metrics: Option[AppMetrics] = None
 ) {
 
-  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, llmMetrics)
+  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm))
   private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
-  private val queries = new QueryService(pipelines)
+  private val queries = new QueryService(pipelines, metrics)
   private val stats = new StatsService(pipelines, documentRegistry, chunkStore)
   private val system = new SystemInfoService(config, pipelines, documentRegistry)
 
@@ -104,7 +106,9 @@ class RAGService(
     topK: Option[Int],
     overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
   ): IO[QueryResponse] =
-    authorizationFor(principal).flatMap(queryWithPermissionsAndAnswer(question, _, collectionPattern, topK, overrides))
+    counted(QueryKind.Query, authorizationFor(principal).flatMap(queryWithPermissionsAndAnswer(question, _, collectionPattern, topK, overrides)))(
+      answered(QueryKind.Query, _)
+    )
 
   /** [[answer]], streamed as it is generated. */
   def answerStream(
@@ -114,22 +118,55 @@ class RAGService(
     topK: Option[Int],
     overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
   ): Stream[IO, AnswerEvent] =
-    Stream.eval(authorizationFor(principal)).flatMap { auth =>
+    countedStream(QueryKind.Query, Stream.eval(authorizationFor(principal)).flatMap { auth =>
       streamAnswer(question, auth, collectionPattern, Nil, topK, overrides)
-    }
+    })
 
   /** Search as `principal`, what they may read in `collectionPattern`. */
   def searchAs(principal: Principal, query: String, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
-    authorizationFor(principal).flatMap(searchWithPermissions(query, _, collectionPattern, topK))
+    counted(QueryKind.Search, authorizationFor(principal).flatMap(searchWithPermissions(query, _, collectionPattern, topK)))(found =>
+      ended(QueryKind.Search, if (found.results.isEmpty) Outcome.NoResults else Outcome.Ok, found.keywordOnly)
+    )
 
   /** A chat reply as `principal`, from what they may read in `collectionPattern`. */
   def chatAs(principal: Principal, question: String, history: Seq[ChatTurn], collectionPattern: String): IO[QueryResponse] =
-    authorizationFor(principal).flatMap(chatAnswer(question, history, _, collectionPattern, topK = None))
+    counted(QueryKind.Chat, authorizationFor(principal).flatMap(chatAnswer(question, history, _, collectionPattern, topK = None)))(
+      answered(QueryKind.Chat, _)
+    )
 
   /** [[chatAs]], streamed as it is generated. */
   def chatStreamAs(principal: Principal, question: String, history: Seq[ChatTurn], collectionPattern: String): Stream[IO, AnswerEvent] =
-    Stream.eval(authorizationFor(principal)).flatMap { auth =>
+    countedStream(QueryKind.Chat, Stream.eval(authorizationFor(principal)).flatMap { auth =>
       streamAnswer(question, auth, collectionPattern, history, topK = None, RAGService.SettingsOverride.Empty)
+    })
+
+  private def ended(kind: QueryKind, outcome: Outcome, keywordOnly: Boolean = false): IO[Unit] =
+    metrics.traverse_(_.queryEnded(kind, outcome, keywordOnly))
+
+  private def answered(kind: QueryKind, answer: QueryResponse): IO[Unit] =
+    ended(kind, if (answer.contexts.isEmpty) Outcome.NoResults else Outcome.Ok, answer.keywordOnly)
+
+  /** A rejected request (invalid input) is not a query, and is not in the query log either. */
+  private def failed(kind: QueryKind, error: Throwable): IO[Unit] = error match {
+    case _: InvalidRequestError => IO.unit
+    case _ => ended(kind, Outcome.Error)
+  }
+
+  /** `query`, counted in the metrics when it ends: by `succeeded`, or as failed or cancelled. */
+  private def counted[A](kind: QueryKind, query: IO[A])(succeeded: A => IO[Unit]): IO[A] =
+    query.guaranteeCase {
+      case cats.effect.Outcome.Succeeded(result) => result.flatMap(succeeded)
+      case cats.effect.Outcome.Errored(e) => failed(kind, e)
+      case cats.effect.Outcome.Canceled() => ended(kind, Outcome.Cancelled)
+    }
+
+  /** [[counted]] for a stream. One that stops before its answer is complete, without failing, lost its client. */
+  private def countedStream(kind: QueryKind, events: Stream[IO, AnswerEvent]): Stream[IO, AnswerEvent] =
+    Stream.bracket(IO.ref(ended(kind, Outcome.Cancelled)))(_.get.flatten).flatMap { count =>
+      events.evalTap {
+        case AnswerEvent.Completed(answer) => count.set(answered(kind, answer))
+        case _ => IO.unit
+      }.handleErrorWith(e => Stream.exec(count.set(failed(kind, e))) ++ Stream.raiseError[IO](e))
     }
 
   /** Ingest a new document into `collection` (or the default one) with the `readableBy` access list. */
@@ -446,7 +483,7 @@ object RAGService {
    * @param collectionConfigs per-collection chunking configs
    * @param documentLock one writer per document; by default PostgreSQL advisory locks over
    *                     connections of their own to `config.database`
-   * @param llmMetrics where the answer LLM's calls are counted and timed
+   * @param metrics where queries, the answer LLM's calls and the document lock's connections are reported
    */
   def create(
     config: AppConfig,
@@ -456,14 +493,14 @@ object RAGService {
     runtimeSettings: Option[RuntimeSettings] = None,
     collectionConfigs: Option[CollectionConfigRegistry] = None,
     documentLock: Option[DocumentLock] = None,
-    llmMetrics: MetricsCollector = MetricsCollector.noop
+    metrics: Option[AppMetrics] = None
   ): IO[RAGService] =
     for {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
-      lock <- documentLock.fold(DocumentLock.forDatabase(config.database))(IO.pure)
+      lock <- documentLock.fold(DocumentLock.forDatabase(config.database, metrics.map(_.poolTracker)))(IO.pure)
       index <- RagPipelines.blockingResult(VectorIndex.withExactFallback(searchIndex, dataSource, config.database.tableName))
-      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, llmMetrics)
+      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics)
       // Ingests that name no collection need the default one, and vectors left without a
       // collection by earlier versions are unsearchable until moved into one.
       migrated <- service.ensureDefaultCollection
