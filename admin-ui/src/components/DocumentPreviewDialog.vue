@@ -143,7 +143,7 @@ function close() {
                   </template>
                   <v-list-item-title>Metadata</v-list-item-title>
                   <v-list-item-subtitle>
-                    <pre class="text-caption mt-2">{{ JSON.stringify(document.metadata, null, 2) }}</pre>
+                    <pre class="text-body-small mt-2">{{ JSON.stringify(document.metadata, null, 2) }}</pre>
                   </v-list-item-subtitle>
                 </v-list-item>
               </v-list>

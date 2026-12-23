@@ -41,7 +41,7 @@ describe('Dashboard view', () => {
   it('shows a non-admin the counts of what they may read, without the admin-only API', async () => {
     const wrapper = await mountAs(false)
 
-    expect(wrapper.findAll('.text-h4').slice(1).map((e) => e.text())).toEqual(['4', '10', '1', '2.5'])
+    expect(wrapper.findAll('.text-headline-large').slice(1).map((e) => e.text())).toEqual(['4', '10', '1', '2.5'])
     expect(api.getVisibilityStats).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('Chunk Size Distribution')
   })
@@ -49,7 +49,7 @@ describe('Dashboard view', () => {
   it('shows an administrator the chunk sizes too', async () => {
     const wrapper = await mountAs(true)
 
-    expect(wrapper.findAll('.text-h4').slice(1).map((e) => e.text())).toEqual(['4', '10', '1', '2.5'])
+    expect(wrapper.findAll('.text-headline-large').slice(1).map((e) => e.text())).toEqual(['4', '10', '1', '2.5'])
     expect(wrapper.text()).toContain('Chunk Size Distribution')
     expect(wrapper.text()).toContain('987')
   })

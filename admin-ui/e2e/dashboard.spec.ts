@@ -12,7 +12,7 @@ test.describe('Dashboard', () => {
     const documentsCard = page.locator('.v-card').filter({ hasText: 'Documents' }).first()
     await expect(documentsCard).toBeVisible()
     // At least the document seeded above
-    await expect(documentsCard.locator('.text-h4')).not.toHaveText('0')
+    await expect(documentsCard.locator('.text-headline-large')).not.toHaveText('0')
     await expect(page.getByText('Chunks', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Collections', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('Avg Chunks/Doc')).toBeVisible()

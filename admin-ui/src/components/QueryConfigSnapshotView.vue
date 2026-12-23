@@ -74,11 +74,11 @@ const vectorOnly = computed(() => props.snapshot?.searchMode === 'vector-only')
         </tr>
       </tbody>
     </v-table>
-    <div v-if="vectorOnly" class="text-caption text-medium-emphasis mt-1" data-test="snapshot-vector-only-note">
+    <div v-if="vectorOnly" class="text-body-small text-medium-emphasis mt-1" data-test="snapshot-vector-only-note">
       Fusion, RRF k and reranking did not apply: permission-mode search was vector-only when
       this query was logged.
     </div>
-    <div v-if="!rows.length" class="text-grey text-body-2" data-test="snapshot-none">
+    <div v-if="!rows.length" class="text-grey text-body-medium" data-test="snapshot-none">
       No configuration was recorded for this query.
     </div>
   </div>

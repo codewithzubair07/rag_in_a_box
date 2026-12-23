@@ -190,7 +190,7 @@ onMounted(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">A/B Experiments</h1>
+      <h1 class="text-headline-large">A/B Experiments</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" prepend-icon="mdi-plus" @click="openCreateDialog">
         New Experiment
@@ -238,8 +238,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="36" class="mr-3" color="primary">mdi-flask</v-icon>
             <div>
-              <div class="text-h5">{{ totalCount }}</div>
-              <div class="text-subtitle-2 text-grey">Total</div>
+              <div class="text-headline-small">{{ totalCount }}</div>
+              <div class="text-title-small text-grey">Total</div>
             </div>
           </div>
         </v-card>
@@ -254,8 +254,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="36" class="mr-3" color="grey">mdi-pencil</v-icon>
             <div>
-              <div class="text-h5">{{ draftCount }}</div>
-              <div class="text-subtitle-2 text-grey">Draft</div>
+              <div class="text-headline-small">{{ draftCount }}</div>
+              <div class="text-title-small text-grey">Draft</div>
             </div>
           </div>
         </v-card>
@@ -271,8 +271,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="36" class="mr-3" :color="runningCount > 0 ? 'success' : 'grey'">mdi-play-circle</v-icon>
             <div>
-              <div class="text-h5">{{ runningCount }}</div>
-              <div class="text-subtitle-2 text-grey">Running</div>
+              <div class="text-headline-small">{{ runningCount }}</div>
+              <div class="text-title-small text-grey">Running</div>
             </div>
           </div>
         </v-card>
@@ -287,8 +287,8 @@ onMounted(() => {
           <div class="d-flex align-center">
             <v-icon size="36" class="mr-3" color="primary">mdi-check-circle</v-icon>
             <div>
-              <div class="text-h5">{{ completedCount }}</div>
-              <div class="text-subtitle-2 text-grey">Completed</div>
+              <div class="text-headline-small">{{ completedCount }}</div>
+              <div class="text-title-small text-grey">Completed</div>
             </div>
           </div>
         </v-card>
@@ -300,8 +300,8 @@ onMounted(() => {
 
     <div v-if="experiments.length === 0 && !loading" class="text-center py-12">
       <v-icon size="64" color="grey" class="mb-4">mdi-flask-empty-outline</v-icon>
-      <h3 class="text-h5 mb-2">No Experiments Yet</h3>
-      <p class="text-body-1 text-grey mb-4">
+      <h3 class="text-headline-small mb-2">No Experiments Yet</h3>
+      <p class="text-body-large text-grey mb-4">
         Create your first A/B test experiment to compare different RAG configurations.
       </p>
       <v-btn color="primary" @click="openCreateDialog">Create Experiment</v-btn>
@@ -394,7 +394,7 @@ onMounted(() => {
       </v-card-item>
 
       <v-card-text v-if="experiment.description">
-        <p class="text-body-2">{{ experiment.description }}</p>
+        <p class="text-body-medium">{{ experiment.description }}</p>
       </v-card-text>
 
       <v-divider />
@@ -402,17 +402,17 @@ onMounted(() => {
       <v-card-text>
         <v-row>
           <v-col cols="12" md="4">
-            <div class="text-subtitle-2 text-grey mb-1">Traffic Split</div>
+            <div class="text-title-small text-grey mb-1">Traffic Split</div>
             <div>{{ formatTrafficSplit(experiment.trafficSplit) }}</div>
-            <div class="text-caption text-grey">Baseline / Variant</div>
+            <div class="text-body-small text-grey">Baseline / Variant</div>
           </v-col>
           <v-col cols="12" md="4">
-            <div class="text-subtitle-2 text-grey mb-1">Baseline Config</div>
-            <div class="text-body-2">{{ formatConfigSnapshot(experiment.baselineConfig) }}</div>
+            <div class="text-title-small text-grey mb-1">Baseline Config</div>
+            <div class="text-body-medium">{{ formatConfigSnapshot(experiment.baselineConfig) }}</div>
           </v-col>
           <v-col cols="12" md="4">
-            <div class="text-subtitle-2 text-grey mb-1">Variant Config</div>
-            <div class="text-body-2 text-primary">{{ formatConfigSnapshot(experiment.variantConfig) }}</div>
+            <div class="text-title-small text-grey mb-1">Variant Config</div>
+            <div class="text-body-medium text-primary">{{ formatConfigSnapshot(experiment.variantConfig) }}</div>
           </v-col>
         </v-row>
       </v-card-text>
@@ -460,14 +460,14 @@ onMounted(() => {
             class="mb-4"
           >
             <template v-slot:append>
-              <span class="text-body-2">{{ Math.round(form.trafficSplit * 100) }}%</span>
+              <span class="text-body-medium">{{ Math.round(form.trafficSplit * 100) }}%</span>
             </template>
           </v-slider>
 
           <v-divider class="mb-4" />
 
-          <h4 class="text-subtitle-1 mb-2">Variant Configuration</h4>
-          <p class="text-caption text-grey mb-3">Configure the parameters you want to test. Leave blank to use defaults.</p>
+          <h4 class="text-body-large mb-2">Variant Configuration</h4>
+          <p class="text-body-small text-grey mb-3">Configure the parameters you want to test. Leave blank to use defaults.</p>
 
           <v-row>
             <v-col cols="12" md="3">
@@ -521,7 +521,7 @@ onMounted(() => {
               />
             </v-col>
           </v-row>
-          <p class="text-caption text-grey">
+          <p class="text-body-small text-grey">
             Each group runs with its own settings: every one given is applied to the group's queries.
           </p>
         </v-card-text>
@@ -561,7 +561,7 @@ onMounted(() => {
           <v-row>
             <v-col cols="12" md="6">
               <v-card variant="outlined">
-                <v-card-title class="text-subtitle-1">
+                <v-card-title class="text-body-large">
                   <v-icon start color="grey">mdi-target</v-icon>
                   Baseline
                 </v-card-title>
@@ -600,7 +600,7 @@ onMounted(() => {
 
             <v-col cols="12" md="6">
               <v-card variant="outlined" color="primary">
-                <v-card-title class="text-subtitle-1">
+                <v-card-title class="text-body-large">
                   <v-icon start color="primary">mdi-flask</v-icon>
                   Variant
                 </v-card-title>
@@ -640,7 +640,7 @@ onMounted(() => {
 
           <!-- Analysis -->
           <v-card variant="tonal" class="mt-4">
-            <v-card-title class="text-subtitle-1">
+            <v-card-title class="text-body-large">
               <v-icon start>mdi-chart-bar</v-icon>
               Analysis
             </v-card-title>
@@ -648,34 +648,34 @@ onMounted(() => {
               <v-row>
                 <v-col cols="12" sm="3">
                   <div class="text-center">
-                    <div class="text-h5" :class="`text-${getChangeColor(currentResults.analysis.latencyChange)}`">
+                    <div class="text-headline-small" :class="`text-${getChangeColor(currentResults.analysis.latencyChange)}`">
                       {{ currentResults.analysis.latencyChange }}
                     </div>
-                    <div class="text-caption">Latency Change</div>
+                    <div class="text-body-small">Latency Change</div>
                   </div>
                 </v-col>
                 <v-col cols="12" sm="3">
                   <div class="text-center">
-                    <div class="text-h5" :class="currentResults.analysis.ratingChange ? `text-${getChangeColor(currentResults.analysis.ratingChange)}` : 'text-grey'">
+                    <div class="text-headline-small" :class="currentResults.analysis.ratingChange ? `text-${getChangeColor(currentResults.analysis.ratingChange)}` : 'text-grey'">
                       {{ currentResults.analysis.ratingChange || '-' }}
                     </div>
-                    <div class="text-caption">Rating Change</div>
+                    <div class="text-body-small">Rating Change</div>
                   </div>
                 </v-col>
                 <v-col cols="12" sm="3">
                   <div class="text-center">
-                    <div class="text-h5" :class="`text-${getChangeColor(currentResults.analysis.chunksUsedChange)}`">
+                    <div class="text-headline-small" :class="`text-${getChangeColor(currentResults.analysis.chunksUsedChange)}`">
                       {{ currentResults.analysis.chunksUsedChange }}
                     </div>
-                    <div class="text-caption">Chunks Used Change</div>
+                    <div class="text-body-small">Chunks Used Change</div>
                   </div>
                 </v-col>
                 <v-col cols="12" sm="3">
                   <div class="text-center">
-                    <div class="text-h5 text-grey">
+                    <div class="text-headline-small text-grey">
                       {{ currentResults.analysis.errorRateChange || '-' }}
                     </div>
-                    <div class="text-caption">Error Rate Change</div>
+                    <div class="text-body-small">Error Rate Change</div>
                   </div>
                 </v-col>
               </v-row>
@@ -707,7 +707,7 @@ onMounted(() => {
                   </tr>
                 </tbody>
               </v-table>
-              <div v-else class="text-caption text-center mt-4">
+              <div v-else class="text-body-small text-center mt-4">
                 Not enough data for a significance test yet.
               </div>
             </v-card-text>

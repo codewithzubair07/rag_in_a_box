@@ -282,7 +282,7 @@ function toggleSidebar() {
           </v-tooltip>
         </v-btn>
 
-        <h1 class="text-h6">{{ currentTitle }}</h1>
+        <h1 class="text-title-large">{{ currentTitle }}</h1>
 
         <v-chip
           v-if="chatStore.currentSession"
@@ -341,8 +341,8 @@ function toggleSidebar() {
           style="height: 100%;"
         >
           <v-icon size="80" color="grey-lighten-1" class="mb-4">mdi-chat-question</v-icon>
-          <h2 class="text-h6 text-grey mb-2">Ask a Question</h2>
-          <p class="text-body-2 text-grey text-center" style="max-width: 400px;">
+          <h2 class="text-title-large text-grey mb-2">Ask a Question</h2>
+          <p class="text-body-medium text-grey text-center" style="max-width: 400px;">
             Query your documents using natural language. The system will find relevant information
             and generate an answer based on your document collection.
           </p>
@@ -382,7 +382,7 @@ function toggleSidebar() {
                 width="2"
                 class="mr-2"
               ></v-progress-circular>
-              <span class="text-body-2 text-grey">Thinking...</span>
+              <span class="text-body-medium text-grey">Thinking...</span>
             </div>
           </div>
         </div>
@@ -425,7 +425,7 @@ function toggleSidebar() {
             </v-btn>
           </template>
         </v-textarea>
-        <div class="text-caption text-grey mt-1">
+        <div class="text-body-small text-grey mt-1">
           Press Enter to send, Shift+Enter for new line
         </div>
       </div>

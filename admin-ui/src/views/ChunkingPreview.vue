@@ -111,7 +111,7 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
 
 <template>
   <div>
-    <h1 class="text-h4 mb-6">Chunking Preview</h1>
+    <h1 class="text-headline-large mb-6">Chunking Preview</h1>
 
     <ErrorAlert
       :error="error"
@@ -129,7 +129,7 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
       <!-- Left column: Input -->
       <v-col cols="12" md="6">
         <v-card class="pa-4">
-          <h3 class="text-h6 mb-4">Input</h3>
+          <h3 class="text-title-large mb-4">Input</h3>
 
           <v-textarea
             v-model="text"
@@ -182,7 +182,7 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
           <!-- Compare mode controls -->
           <template v-else>
             <div class="mt-4">
-              <div class="text-subtitle-2 mb-2">Strategies to Compare</div>
+              <div class="text-title-small mb-2">Strategies to Compare</div>
               <v-chip-group
                 v-model="selectedStrategies"
                 multiple
@@ -238,9 +238,9 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
       <v-col cols="12" md="6">
         <!-- Preview results -->
         <v-card v-if="activeTab === 'preview'" class="pa-4">
-          <h3 class="text-h6 mb-4">
+          <h3 class="text-title-large mb-4">
             Preview
-            <span v-if="preview" class="text-body-2 text-grey ml-2">
+            <span v-if="preview" class="text-body-medium text-grey ml-2">
               ({{ preview.totalChunks }} chunks, avg {{ preview.avgChunkSize?.toFixed(0) ?? '0' }} chars)
             </span>
           </h3>
@@ -268,7 +268,7 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
                 </v-expansion-panel-title>
                 <v-expansion-panel-text>
                   <pre style="white-space: pre-wrap; font-size: 0.875rem;">{{ chunk.content }}</pre>
-                  <div class="text-caption text-grey mt-2">
+                  <div class="text-body-small text-grey mt-2">
                     Characters {{ chunk.startOffset }}-{{ chunk.endOffset }} ({{ chunk.size }} total)
                   </div>
                 </v-expansion-panel-text>
@@ -289,10 +289,10 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
             <div class="d-flex align-center">
               <v-icon class="mr-3">mdi-lightbulb</v-icon>
               <div>
-                <div class="text-subtitle-1 font-weight-bold">
+                <div class="text-body-large font-weight-bold">
                   Recommended: {{ comparison.recommendation.strategy }}
                 </div>
-                <div class="text-body-2">{{ comparison.recommendation.reason }}</div>
+                <div class="text-body-medium">{{ comparison.recommendation.reason }}</div>
               </div>
             </div>
           </v-card>
@@ -341,7 +341,7 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
                   class="mb-2"
                 >
                   <strong>{{ result.strategy }}:</strong> {{ warning.message }}
-                  <span v-if="warning.suggestion" class="text-caption d-block mt-1">
+                  <span v-if="warning.suggestion" class="text-body-small d-block mt-1">
                     Suggestion: {{ warning.suggestion }}
                   </span>
                 </v-alert>
@@ -367,7 +367,7 @@ function getWarningColor(level: string): 'info' | 'warning' | 'error' | 'success
                         <v-expansion-panel-title>
                           <v-chip size="x-small" class="mr-2">#{{ chunk.index + 1 }}</v-chip>
                           {{ chunk.content.substring(0, 50) }}...
-                          <span class="text-caption text-grey ml-2">({{ chunk.length }} chars)</span>
+                          <span class="text-body-small text-grey ml-2">({{ chunk.length }} chars)</span>
                         </v-expansion-panel-title>
                         <v-expansion-panel-text>
                           <pre style="white-space: pre-wrap; font-size: 0.875rem;">{{ chunk.content }}</pre>

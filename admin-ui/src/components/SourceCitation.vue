@@ -48,7 +48,7 @@ function handleViewDocument() {
       <div class="d-flex align-center justify-space-between mb-2">
         <div class="d-flex align-center">
           <v-chip size="x-small" color="primary" class="mr-2">{{ index + 1 }}</v-chip>
-          <span class="text-subtitle-2 font-weight-medium">{{ documentName }}</span>
+          <span class="text-title-small font-weight-medium">{{ documentName }}</span>
         </div>
         <div class="d-flex align-center">
           <v-chip size="x-small" variant="outlined" class="mr-2">
@@ -60,7 +60,7 @@ function handleViewDocument() {
         </div>
       </div>
 
-      <div class="text-body-2 text-grey-darken-1 source-content">
+      <div class="text-body-medium text-grey-darken-1 source-content">
         {{ truncatedContent }}
       </div>
 

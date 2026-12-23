@@ -120,7 +120,7 @@ function getTypeColor(type: string): string {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Runtime Configuration</h1>
+      <h1 class="text-headline-large">Runtime Configuration</h1>
       <v-spacer></v-spacer>
       <v-btn v-if="!editing" color="primary" :disabled="!config" @click="startEdit">
         <v-icon start>mdi-pencil</v-icon>
@@ -128,7 +128,7 @@ function getTypeColor(type: string): string {
       </v-btn>
     </div>
 
-    <p class="text-body-2 text-medium-emphasis mb-4">
+    <p class="text-body-medium text-medium-emphasis mb-4">
       <v-chip size="x-small" color="success" class="mr-1">hot</v-chip> settings apply immediately;
       <v-chip size="x-small" color="warning" class="mx-1">warm</v-chip> settings apply to newly ingested documents.
       <span v-if="configStore.lastModified">
@@ -179,7 +179,7 @@ function getTypeColor(type: string): string {
         <v-row>
           <v-col cols="12" md="6" v-for="key in configKeys" :key="key">
             <div class="d-flex align-center mb-1">
-              <span class="text-caption text-grey">{{ key }}</span>
+              <span class="text-body-small text-grey">{{ key }}</span>
               <v-chip size="x-small" :color="getTypeColor(getConfigType(key))" class="ml-2">
                 {{ getConfigType(key) }}
               </v-chip>
@@ -214,7 +214,7 @@ function getTypeColor(type: string): string {
                 density="compact"
               ></v-text-field>
             </template>
-            <div v-else class="text-body-1" style="white-space: pre-wrap;">{{ config[key] }}</div>
+            <div v-else class="text-body-large" style="white-space: pre-wrap;">{{ config[key] }}</div>
           </v-col>
         </v-row>
       </v-card-text>
@@ -228,7 +228,7 @@ function getTypeColor(type: string): string {
 
     <!-- Config History -->
     <div class="mt-8" v-if="configStore.configHistory.length">
-      <h2 class="text-h5 mb-4">Change History</h2>
+      <h2 class="text-headline-small mb-4">Change History</h2>
       <v-card>
         <v-list>
           <v-list-item v-for="item in configStore.configHistory.slice(0, 10)" :key="item.id">

@@ -40,7 +40,7 @@ const errorCode = computed(() => {
     @click:close="emit('dismiss')"
   >
     <template #title v-if="errorCode">
-      <span class="text-caption text-medium-emphasis">{{ errorCode }}</span>
+      <span class="text-body-small text-medium-emphasis">{{ errorCode }}</span>
     </template>
 
     <div class="d-flex align-center justify-space-between">

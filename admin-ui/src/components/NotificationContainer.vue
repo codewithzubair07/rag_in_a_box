@@ -33,7 +33,7 @@ function getIcon(type: string): string {
       :color="getColor(notification.type)"
       :timeout="-1"
       location="top right"
-      multi-line
+      min-height="68"
       class="notification-snackbar"
     >
       <div class="d-flex align-center">

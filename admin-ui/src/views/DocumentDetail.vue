@@ -27,7 +27,7 @@ function goBack() {
       <v-btn icon variant="text" @click="goBack">
         <v-icon>mdi-arrow-left</v-icon>
       </v-btn>
-      <h1 class="text-h4 ml-2">Document Detail</h1>
+      <h1 class="text-headline-large ml-2">Document Detail</h1>
     </div>
 
     <v-progress-linear v-if="loading" indeterminate></v-progress-linear>
@@ -39,25 +39,25 @@ function goBack() {
         <v-card-text>
           <v-row>
             <v-col cols="12" sm="6">
-              <div class="text-caption text-grey">ID</div>
+              <div class="text-body-small text-grey">ID</div>
               <code>{{ document.id }}</code>
             </v-col>
             <v-col cols="12" sm="6">
-              <div class="text-caption text-grey">Filename</div>
+              <div class="text-body-small text-grey">Filename</div>
               <div>{{ document.filename || '(untitled)' }}</div>
             </v-col>
             <v-col cols="12" sm="6">
-              <div class="text-caption text-grey">Collection</div>
+              <div class="text-body-small text-grey">Collection</div>
               <v-chip size="small" color="primary">{{ document.collection || 'default' }}</v-chip>
             </v-col>
             <v-col cols="12" sm="6">
-              <div class="text-caption text-grey">Chunks</div>
+              <div class="text-body-small text-grey">Chunks</div>
               <div>{{ chunks?.length ?? 0 }}</div>
             </v-col>
           </v-row>
 
           <div v-if="document.metadata && Object.keys(document.metadata).length" class="mt-4">
-            <div class="text-caption text-grey mb-2">Metadata</div>
+            <div class="text-body-small text-grey mb-2">Metadata</div>
             <v-chip
               v-for="(value, key) in document.metadata"
               :key="key"
@@ -83,8 +83,8 @@ function goBack() {
                 </div>
               </v-expansion-panel-title>
               <v-expansion-panel-text>
-                <pre class="text-body-2" style="white-space: pre-wrap;">{{ chunk.content }}</pre>
-                <div class="mt-2 text-caption text-grey">
+                <pre class="text-body-medium" style="white-space: pre-wrap;">{{ chunk.content }}</pre>
+                <div class="mt-2 text-body-small text-grey">
                   Size: {{ chunk.content.length }} characters
                 </div>
               </v-expansion-panel-text>

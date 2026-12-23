@@ -43,7 +43,7 @@ const facts = computed(() => {
 
 <template>
   <div class="query-log-detail">
-    <div class="text-body-1 mb-3" data-test="query-text">{{ entry.queryText }}</div>
+    <div class="text-body-large mb-3" data-test="query-text">{{ entry.queryText }}</div>
 
     <v-alert v-if="entry.failed" type="error" variant="tonal" density="compact" class="mb-3" data-test="query-error">
       Failed{{ entry.errorMessage ? `: ${entry.errorMessage}` : '' }}
@@ -58,7 +58,7 @@ const facts = computed(() => {
       </tbody>
     </v-table>
 
-    <h4 class="text-subtitle-2 mb-2">Configuration</h4>
+    <h4 class="text-title-small mb-2">Configuration</h4>
     <QueryConfigSnapshotView :snapshot="entry.configSnapshot" />
   </div>
 </template>

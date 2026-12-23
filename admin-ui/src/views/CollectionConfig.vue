@@ -122,7 +122,7 @@ async function runPreview() {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Collection Configuration</h1>
+      <h1 class="text-headline-large">Collection Configuration</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" @click="openNew">
         <v-icon start>mdi-plus</v-icon>
@@ -187,7 +187,7 @@ async function runPreview() {
       </div>
     </v-card>
 
-    <p v-if="configStore.defaultCollectionConfig" class="text-caption text-grey mt-2">
+    <p v-if="configStore.defaultCollectionConfig" class="text-body-small text-grey mt-2">
       Defaults: {{ configStore.defaultCollectionConfig.strategy }},
       target {{ configStore.defaultCollectionConfig.targetSize }},
       max {{ configStore.defaultCollectionConfig.maxSize }},
@@ -230,7 +230,7 @@ async function runPreview() {
             overlap {{ previewResult.effectiveConfig.overlap }}
             <v-chip size="x-small" class="ml-2">source: {{ previewResult.effectiveConfig.source }}</v-chip>
           </div>
-          <ol class="ml-6 mt-2 text-body-2">
+          <ol class="ml-6 mt-2 text-body-medium">
             <li v-for="(step, i) in previewResult.configResolutionPath" :key="i">{{ step }}</li>
           </ol>
         </div>

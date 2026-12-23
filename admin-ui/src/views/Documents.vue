@@ -102,7 +102,7 @@ function onPageChange(page: number) {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Documents</h1>
+      <h1 class="text-headline-large">Documents</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" prepend-icon="mdi-upload" @click="router.push('/documents/upload')">
         Upload
@@ -185,7 +185,7 @@ function onPageChange(page: number) {
         hide-default-footer
       >
         <template v-slot:item.id="{ item }">
-          <code class="text-caption">{{ item.id.substring(0, 8) }}...</code>
+          <code class="text-body-small">{{ item.id.substring(0, 8) }}...</code>
         </template>
 
         <template v-slot:item.filename="{ item }">
@@ -213,7 +213,7 @@ function onPageChange(page: number) {
         <template v-slot:no-data>
           <div class="text-center pa-8">
             <v-icon size="64" color="grey">mdi-file-document-outline</v-icon>
-            <p class="text-h6 mt-4">No documents found</p>
+            <p class="text-title-large mt-4">No documents found</p>
             <v-btn color="primary" class="mt-4" @click="router.push('/documents/upload')">
               Upload your first document
             </v-btn>

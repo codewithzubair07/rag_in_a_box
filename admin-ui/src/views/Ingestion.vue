@@ -172,7 +172,7 @@ onUnmounted(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Ingestion Dashboard</h1>
+      <h1 class="text-headline-large">Ingestion Dashboard</h1>
       <v-spacer></v-spacer>
       <v-chip
         v-if="wsStore.isConnected"
@@ -214,7 +214,7 @@ onUnmounted(() => {
       <v-card-text>
         <v-row>
           <v-col cols="6" sm="3">
-            <div class="text-caption text-grey">Status</div>
+            <div class="text-body-small text-grey">Status</div>
             <v-chip :color="status?.running ? 'warning' : 'success'" size="small">
               <v-icon start size="small">
                 {{ status?.running ? 'mdi-loading mdi-spin' : 'mdi-check-circle' }}
@@ -223,18 +223,18 @@ onUnmounted(() => {
             </v-chip>
           </v-col>
           <v-col cols="6" sm="3">
-            <div class="text-caption text-grey">Sources</div>
-            <div class="text-body-1">
+            <div class="text-body-small text-grey">Sources</div>
+            <div class="text-body-large">
               {{ sources.filter(s => s.enabled).length }} / {{ sources.length }} enabled
             </div>
           </v-col>
           <v-col cols="6" sm="3">
-            <div class="text-caption text-grey">Last Run</div>
-            <div class="text-body-2">{{ formatDate(status?.lastRun) }}</div>
+            <div class="text-body-small text-grey">Last Run</div>
+            <div class="text-body-medium">{{ formatDate(status?.lastRun) }}</div>
           </v-col>
           <v-col cols="6" sm="3">
-            <div class="text-caption text-grey">Next Scheduled</div>
-            <div class="text-body-2">{{ formatDate(status?.nextScheduledRun) }}</div>
+            <div class="text-body-small text-grey">Next Scheduled</div>
+            <div class="text-body-medium">{{ formatDate(status?.nextScheduledRun) }}</div>
           </v-col>
         </v-row>
       </v-card-text>
@@ -295,7 +295,7 @@ onUnmounted(() => {
                 height="6"
                 rounded
               ></v-progress-linear>
-              <div class="text-caption text-grey mt-1">
+              <div class="text-body-small text-grey mt-1">
                 {{ getSourceProgress(source.name)?.message || 'Processing...' }}
               </div>
             </div>
@@ -309,10 +309,10 @@ onUnmounted(() => {
               >
                 {{ getResultSummary(getResultForSource(source.name)!) }}
               </v-chip>
-              <span class="text-caption text-grey">
+              <span class="text-body-small text-grey">
                 {{ formatDuration(getResultForSource(source.name)!.durationMs) }}
               </span>
-              <span v-if="getResultForSource(source.name)!.error" class="text-caption text-error ml-2">
+              <span v-if="getResultForSource(source.name)!.error" class="text-body-small text-error ml-2">
                 {{ getResultForSource(source.name)!.error }}
               </span>
             </div>
@@ -337,7 +337,7 @@ onUnmounted(() => {
       <div v-else class="text-center pa-8 text-grey">
         <v-icon size="64" class="mb-4">mdi-database-import-outline</v-icon>
         <p>No ingestion sources configured</p>
-        <p class="text-caption">Add sources in your application.conf</p>
+        <p class="text-body-small">Add sources in your application.conf</p>
       </div>
     </v-card>
 

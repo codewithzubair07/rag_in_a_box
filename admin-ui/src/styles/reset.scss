@@ -1,0 +1,12 @@
+// Rules of Vuetify 3's CSS reset that Vuetify 4 no longer has
+@layer vuetify-core.reset {
+  // Without the fixed scrollbar, dialogs are off centre on phones where a page is wider than the screen
+  html {
+    overflow-y: scroll;
+  }
+
+  h1, h2, h3, h4, p, pre, ol, ul {
+    margin: 0;
+    padding: 0;
+  }
+}

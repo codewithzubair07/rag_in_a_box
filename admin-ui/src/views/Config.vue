@@ -23,7 +23,7 @@ const configOptions = [
 
 <template>
   <div>
-    <h1 class="text-h4 mb-6">Configuration</h1>
+    <h1 class="text-headline-large mb-6">Configuration</h1>
 
     <v-row>
       <v-col cols="12" md="6" v-for="option in configOptions" :key="option.to">
@@ -37,8 +37,8 @@ const configOptions = [
           <div class="d-flex align-center">
             <v-icon size="48" class="mr-4">{{ option.icon }}</v-icon>
             <div>
-              <div class="text-h6">{{ option.title }}</div>
-              <div class="text-body-2">{{ option.subtitle }}</div>
+              <div class="text-title-large">{{ option.title }}</div>
+              <div class="text-body-medium">{{ option.subtitle }}</div>
             </div>
           </div>
         </v-card>

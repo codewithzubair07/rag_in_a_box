@@ -110,7 +110,7 @@ onMounted(() => {
 <template>
   <div>
     <div class="d-flex align-center mb-6">
-      <h1 class="text-h4">Principals</h1>
+      <h1 class="text-headline-large">Principals</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" @click="openCreateDialog(currentType as 'user' | 'group')">
         <v-icon start>mdi-plus</v-icon>
@@ -138,7 +138,7 @@ onMounted(() => {
 
       <div class="pa-4">
         <div class="d-flex align-center mb-4">
-          <span class="text-subtitle-1 text-grey">
+          <span class="text-body-large text-grey">
             {{ activeTab === 'groups'
               ? 'Groups are used to manage permissions for multiple users at once.'
               : 'User principals represent external user identities for permission checks.'
@@ -201,7 +201,7 @@ onMounted(() => {
             variant="outlined"
             autofocus
           ></v-text-field>
-          <p class="text-caption text-grey mt-2">
+          <p class="text-body-small text-grey mt-2">
             {{ createType === 'group'
               ? 'This creates a group that can be assigned permissions on collections.'
               : 'This creates a user principal for permission-based access control.'
