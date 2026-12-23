@@ -712,6 +712,11 @@ These keep the secret, so delete them yourself (`DELETE /api/v1/documents`, with
 Chat history and query logs are not changed either. They can contain the old URL, so change the secret if
 others must not know it.
 
+**Turning it off again.** The next run stores the documents of a `url` source under their old ids, with the
+secret, and embeds them. Those stored without the secret stay, as duplicates that searches also find: delete
+them yourself (`DELETE /api/v1/documents`, with their `documentIds`). The same happens when you remove one
+of several names.
+
 **Startup checks.** The server does not start if an entry is not just a name, or if URLs of the
 configured sources would get the same document id, such as `page?token=a` and `page?token=b`. Do not name a
 parameter that selects the page. Pages found by a crawl are not checked: a `web` source stores
