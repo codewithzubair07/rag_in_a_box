@@ -93,7 +93,7 @@ Needs Java 21, sbt, Node.js 22.22.2+ and Docker.
 docker run -d --name ragbox-postgres \
   -e POSTGRES_USER=rag -e POSTGRES_PASSWORD=rag -e POSTGRES_DB=ragdb \
   -v $(pwd)/scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql \
-  -p 15432:5432 pgvector/pgvector:pg15
+  -p 15432:5432 pgvector/pgvector:pg18
 
 cp .env.example .env   # set OPENAI_API_KEY
 

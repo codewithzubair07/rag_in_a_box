@@ -7,6 +7,7 @@ import com.dimafeng.testcontainers.scalatest.TestContainerForAll
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 import org.llm4s.ragbox.auth.*
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
+import org.llm4s.ragbox.testkit.PgVectorFixture
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 import org.testcontainers.containers.wait.strategy.Wait
@@ -27,7 +28,7 @@ class PgSessionRegistrySpec
     with TestContainerForAll:
 
   override val containerDef: GenericContainer.Def[GenericContainer] = GenericContainer.Def(
-    dockerImage = "postgres:16",
+    dockerImage = s"postgres:${PgVectorFixture.PgVersion}",
     exposedPorts = Seq(5432),
     env = Map("POSTGRES_PASSWORD" -> "test", "POSTGRES_USER" -> "test", "POSTGRES_DB" -> "ragbox"),
     waitStrategy = Wait

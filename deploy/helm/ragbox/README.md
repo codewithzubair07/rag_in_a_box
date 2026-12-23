@@ -98,7 +98,7 @@ GitOps tools such as Argo CD.
 ### Bundled PostgreSQL
 
 The bundled database is a single-replica StatefulSet running the official
-`pgvector/pgvector` image (PostgreSQL with the pgvector extension), with a
+`pgvector/pgvector` image (PostgreSQL 18 with the pgvector extension), with a
 PersistentVolumeClaim from `volumeClaimTemplates`. It is intended for
 evaluation and small deployments; for production use a managed PostgreSQL with
 pgvector and set `postgresql.enabled=false`.
@@ -268,6 +268,10 @@ credential (the API key or an admin-scoped `rat_` token, e.g. in a ServiceMonito
 ```bash
 helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 ```
+
+The bundled PostgreSQL is now version 18. It does not start on the volume of an older version: first
+[move the data](../../../docs/production-deployment.md#postgres-18), or stay on 15 with
+`postgresql.image.tag: pg15`.
 
 ## Uninstalling
 

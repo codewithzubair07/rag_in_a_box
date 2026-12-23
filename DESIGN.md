@@ -45,7 +45,7 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
 | HTTP | http4s (Ember server and client), circe |
 | Effects | cats-effect 3 (`IO`, `Resource`, `Supervisor`) |
 | RAG | llm4s 1.1.0 (`llm4s-rag` plus the OpenAI, Anthropic, Voyage and Ollama provider modules) |
-| Database | PostgreSQL 15+ with pgvector; plain JDBC over HikariCP; Flyway migrations |
+| Database | PostgreSQL 15+ with pgvector (18 is bundled); plain JDBC over HikariCP; Flyway migrations |
 | Admin UI | Vue 3, Vuetify 3, Pinia, Vite, Swagger UI (served at `/admin`) |
 | Tests | ScalaTest, Testcontainers (PostgreSQL, Keycloak), Vitest, Playwright |
 | Packaging | sbt-assembly fat JAR, multi-stage Docker image, Helm chart |

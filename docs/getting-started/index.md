@@ -22,7 +22,7 @@ Everything you need to get RAG in a Box up and running.
 | Component | Version | Notes |
 |-----------|---------|-------|
 | Docker + Docker Compose | 20.10+ / v2 | For the container quick start |
-| PostgreSQL | 15+ with pgvector | Included in `docker-compose.yml` |
+| PostgreSQL | 15+ with pgvector | Version 18 is included in `docker-compose.yml` |
 | Java + sbt | JDK 21 | Only for running from source |
 | Node.js | 22.22.2+ | Only for building the admin UI from source |
 

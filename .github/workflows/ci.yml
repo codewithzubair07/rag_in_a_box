@@ -171,6 +171,32 @@ jobs:
       - name: Build assembly JAR
         run: sbt assembly
 
+  # The backend job tests on the bundled PostgreSQL version. This runs only the database specs, on the
+  # oldest version supported as an external database.
+  oldest-postgres:
+    name: Oldest PostgreSQL
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # sbt-dynver derives the version from git tags
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'sbt'
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Run integration tests
+        run: sbt -batch "testOnly org.llm4s.ragbox.integration.*"
+        env:
+          TEST_PG_VERSION: '15'
+
   # Playwright end-to-end tests: the built admin UI against the real backend and
   # PostgreSQL, with a stub OpenAI-compatible API (admin-ui/e2e/support/stub-llm.mjs)
   # so no provider is called. Playwright starts the stub, the backend and the UI
@@ -182,7 +208,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_USER: rag
           POSTGRES_PASSWORD: rag

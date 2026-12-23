@@ -386,7 +386,7 @@ postgresql:
     # -- PostgreSQL image (official postgres image with pgvector)
     repository: pgvector/pgvector
     # -- PostgreSQL image tag
-    tag: pg15
+    tag: pg18
     # -- Image pull policy
     pullPolicy: IfNotPresent
 
