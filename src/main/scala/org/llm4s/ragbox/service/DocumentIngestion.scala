@@ -41,6 +41,11 @@ import scala.util.Using
  * last: an update that stops in between is indexed again by the next upsert, whatever its content.
  * A delete that stops part way leaves its documents marked the same way.
  *
+ * '''The stored text.''' The registry keeps each document's full text, written with the final entry, so
+ * that hash, text and revision change together: a write that fails or stops before leaves
+ * the old text, marked as not that of the entry (see [[DocumentEntry.textStored]]). A document indexed before texts were
+ * stored gets its text with its next write, without being indexed again if it is unchanged.
+ *
  * '''Access while a document is replaced.''' Search follows the vectors, the document endpoints the
  * registry, so the registry never admits anyone the vectors would not: from before the vectors
  * change until the last write, the entry admits only who may read both the old and the new version
@@ -108,12 +113,13 @@ final class DocumentIngestion(
     }
 
   /**
-   * Delete a document by ID: its vectors, its visible chunks and its registry entry. llm4s's
-   * `RAG.deleteDocument` removes it from every collection.
+   * Delete a document by ID: its stored text first, then its vectors, its visible chunks and its
+   * registry entry. llm4s's `RAG.deleteDocument` removes it from every collection.
    */
   def deleteDocument(documentId: String, check: DocumentCheck = DocumentCheck.none): IO[Unit] =
     documentLock.withLock(documentId) {
-      documentRegistry.get(documentId).flatMap(check) *> markIncomplete(documentId) *>
+      documentRegistry.get(documentId).flatMap(check) *>
+        documentRegistry.removeText(Some(documentId), DocumentIngestion.IncompleteHash) *>
         deleteVectors(documentId) *> chunkStore.deleteByDocument(documentId) *> documentRegistry.remove(documentId)
     }
 
@@ -128,7 +134,7 @@ final class DocumentIngestion(
   def clearAll: IO[Unit] = {
     val index = pipelines.searchIndex
     val clearVectors = blockingResult(index.collections.list()).flatMap(_.toList.traverse_(c => blockingResult(index.clearCollection(c.path))))
-    documentLock.withAllLocked(documentRegistry.setAllHashes(DocumentIngestion.IncompleteHash) *> clearVectors *> chunkStore.clear() *> documentRegistry.clear())
+    documentLock.withAllLocked(documentRegistry.removeText(None, DocumentIngestion.IncompleteHash) *> clearVectors *> chunkStore.clear() *> documentRegistry.clear())
   }
 
   /**
@@ -167,12 +173,12 @@ final class DocumentIngestion(
   /**
    * An unchanged document a source lists becomes that source's, so the source's sync removes it
    * once it is gone - without re-embedding anything. Upserts not from a source change no owner.
+   * Its text is stored if it is not yet.
    */
-  private def claimForSource(existing: DocumentEntry, sourceId: Option[String]): IO[Unit] =
-    sourceId match {
-      case Some(_) if existing.sourceId != sourceId => documentRegistry.put(existing.copy(sourceId = sourceId))
-      case _ => IO.unit
-    }
+  private def updateUnchanged(existing: DocumentEntry, sourceId: Option[String], content: String): IO[Unit] = {
+    val updated = existing.copy(sourceId = sourceId.orElse(existing.sourceId))
+    IO.unlessA(updated == existing && existing.textStored)(documentRegistry.put(updated, Option.when(!existing.textStored)(content)))
+  }
 
   /**
    * Chunk a document once, with the chunking its collection and file name resolve to (see
@@ -194,17 +200,17 @@ final class DocumentIngestion(
       }
     } yield chunks
 
-  /**
-   * Before a document's stores change: make sure its registered hash matches no content until
-   * [[recordIngest]] sets the new one.
-   */
-  private def markIncomplete(documentId: String): IO[Unit] =
-    documentRegistry.get(documentId).flatMap(
-      _.traverse_(entry => documentRegistry.put(entry.copy(contentHash = DocumentIngestion.IncompleteHash)))
-    )
+  /** Refuse a text over the limit, before anything is embedded or written. */
+  private def checkTextSize(content: String): IO[Unit] = {
+    val size = content.getBytes("UTF-8").length
+    IO.raiseWhen(size > config.documents.maxTextBytes)(InvalidRequestError(
+      s"Document text too large: $size bytes, the limit is ${config.documents.maxTextMb} MB (MAX_DOCUMENT_TEXT_MB)"
+    ))
+  }
 
   /**
-   * [[markIncomplete]] for an ingest: also narrow who may use the document to those whom both
+   * Before a document's stores change: make sure its registered hash matches no content until
+   * [[recordIngest]] sets the new one, and narrow who may use the document to those whom both
    * the version `next` replaces and `next` admit, as its vectors are the one's or the other's until
    * `next` is registered. A new document is registered first, so that its id is protected.
    */
@@ -216,9 +222,10 @@ final class DocumentIngestion(
       )).copy(contentHash = DocumentIngestion.IncompleteHash))
     }
 
-  /** After a successful ingest: store the document's indexed chunks and register the document. */
+  /** After a successful ingest: store the document's indexed chunks and register the document, with its text. */
   private def recordIngest(
     documentId: String,
+    content: String,
     chunks: Seq[ChunkInfo],
     contentHash: String,
     chunkCount: Int,
@@ -239,7 +246,7 @@ final class DocumentIngestion(
         updatedAt = now,
         readableBy = readableBy,
         sourceId = sourceId
-      ))
+      ), Some(content))
   }
 
   /** The chunks llm4s indexed, as the chunk store keeps them: each under the id llm4s gave it. */
@@ -282,7 +289,7 @@ final class DocumentIngestion(
     metadata: Map[String, String] = Map.empty,
     readableBy: Set[PrincipalId] = Set.empty
   ): IO[DocumentUploadResponse] =
-    documentLock.withLock(documentId) {
+    checkTextSize(content) *> documentLock.withLock(documentId) {
       ingestIntoCollection(collectionPath, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None)
     }
 
@@ -293,7 +300,7 @@ final class DocumentIngestion(
    * `RAG.ingestChunksWithPermissions` would keep the copies in other collections.
    *
    * Written in this order: the registry entry, incomplete and restricted; the vectors; the chunk
-   * store; the final registry entry.
+   * store; the final registry entry, with the text.
    */
   private def ingestIntoCollection(
     collectionPath: String,
@@ -335,6 +342,7 @@ final class DocumentIngestion(
         ids <- blockingResult(index.moveDocument(path, documentId, embedded, metadata, readableBy))
         _ <- recordIngest(
           documentId = documentId,
+          content = content,
           chunks = chunkInfos(documentId, registeredCollection, chunks, ids),
           contentHash = contentHash,
           chunkCount = ids.size,
@@ -359,7 +367,8 @@ final class DocumentIngestion(
    *
    * The document is unchanged - and not re-indexed - only when its content hash, collection and
    * access list all match the registry. Otherwise it is re-ingested, which replaces it in
-   * whichever collection holds it (see [[ingestIntoCollection]]).
+   * whichever collection holds it (see [[ingestIntoCollection]]). A client that provides the hash
+   * vouches that it changes with the content.
    *
    * @param sourceId the ingestion source upserting the document, recorded as its owner
    * @param outdated see [[upsertSourceDocument]]
@@ -383,14 +392,14 @@ final class DocumentIngestion(
         .map(result => DocumentUpsertResponse(result.documentId, result.chunks, action, result.message))
 
     // One lock covers the registry read that decides "unchanged" and the writes that follow it
-    documentLock.withLock(documentId) {
+    checkTextSize(content) *> documentLock.withLock(documentId) {
       (DocumentIngestion.parsePath(collectionPath), documentRegistry.get(documentId).flatTap(check)).flatMapN {
         case (path, Some(existing))
             if existing.contentHash == contentHash && !outdated(existing.metadata) &&
               existing.collection.getOrElse(DefaultCollection) == path.value &&
               existing.readableBy == readableBy.map(_.value) =>
           // Content, collection and access list unchanged - skip re-indexing
-          claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
+          updateUnchanged(existing, sourceId, content).as(unchanged(documentId, existing.chunkCount, contentHash))
 
         case (_, existing) =>
           ingest(if (existing.isDefined) "updated" else "created")

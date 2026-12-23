@@ -106,6 +106,8 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
         entry.readableBy shouldBe readable
         entry.contentHash shouldBe DocumentIngestion.contentHash(content)
         service.getDocumentChunks("doc").unsafeRunSync().toSeq.flatMap(_.chunks.map(_.content)) shouldBe Seq(content)
+        query(db, "SELECT full_text FROM document_registry WHERE document_id = 'doc' AND text_hash = content_hash")(_.getString(1))
+          .unsafeRunSync() shouldBe Seq(content)
       }
     }.unsafeRunSync()
   }

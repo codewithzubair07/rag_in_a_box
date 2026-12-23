@@ -28,6 +28,8 @@ import java.time.Instant
  * @param sourceId The configured ingestion source that owns the document, if any. A source's
  *                 sync removes only documents it owns, so sources never delete each other's
  *                 documents (or ones uploaded through the API).
+ * @param textStored Whether the text of the version `contentHash` names is stored. Read only: what
+ *                   is stored is decided by the `text` given to [[DocumentRegistry.put]].
  */
 final case class DocumentEntry(
   documentId: String,
@@ -38,7 +40,8 @@ final case class DocumentEntry(
   indexedAt: Instant,
   updatedAt: Instant,
   readableBy: Set[Int] = Set.empty,
-  sourceId: Option[String] = None
+  sourceId: Option[String] = None,
+  textStored: Boolean = false
 ) {
 
   /**
@@ -97,8 +100,11 @@ trait DocumentRegistry {
 
   /**
    * Put or update a document entry.
+   *
+   * @param text the document's text to store with it, under a new revision; `None` leaves the
+   *             stored text and revision as they are. No read returns the text.
    */
-  def put(entry: DocumentEntry): IO[Unit]
+  def put(entry: DocumentEntry, text: Option[String] = None): IO[Unit]
 
   /**
    * Remove a document entry.
@@ -224,9 +230,9 @@ trait DocumentRegistry {
     })
 
   /**
-   * Set the content hash of every document entry.
+   * Remove the stored text of a document, or with `None` of every document, and set the content hash.
    */
-  def setAllHashes(contentHash: String): IO[Unit]
+  def removeText(documentId: Option[String], contentHash: String): IO[Unit]
 
   /**
    * Clear all document entries.

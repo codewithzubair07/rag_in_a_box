@@ -191,6 +191,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `300` | Login throttling window |
 | `REQUEST_SIZE_ENABLED` | `true` | Enable request size limits |
 | `MAX_BODY_SIZE_MB` | `10` | Maximum request body size |
+| `MAX_DOCUMENT_TEXT_MB` | `50` | Longest text of one document, from any source (see [Document Text Size](guide/configuration.md#document-text-size)) |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Longest wait for open connections on shutdown (see [Graceful Shutdown](guide/configuration.md#graceful-shutdown)) |
 
 ### Observability
@@ -213,6 +214,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 - [ ] Enable `RATE_LIMIT_ENABLED=true` and set `RATE_LIMIT_TRUSTED_PROXIES` to your proxies' addresses
 - [ ] Keep `METRICS_REQUIRE_AUTH=true` (scrape with a bearer credential), or keep `/metrics` off untrusted networks
 - [ ] Decide how long to keep users' questions: the query log keeps them, with user ids, forever unless `QUERY_LOG_RETENTION_DAYS` is set
+- [ ] Encrypt the database's disk and its backups: the database holds the [full text of every document](#stored-texts)
 - [ ] Use TLS termination (nginx, traefik, or cloud load balancer)
 - [ ] Restrict database access to application only
 - [ ] Use secrets management (Vault, AWS Secrets Manager, etc.)
@@ -228,6 +230,24 @@ Scale based on:
 - Document count and chunk size
 - Query throughput requirements
 - Embedding dimensions (1536 for OpenAI, 1024 for Voyage)
+
+### Stored Texts
+
+The server stores the **full text of every document** in the database, in `document_registry.full_text`:
+exactly what was sent, or what was extracted from the file, without the character U+0000. The original
+files are not stored. This is a complete copy of texts that may be sensitive, in addition to the chunks:
+
+- **Encryption** is up to you. The server does not encrypt the texts. Encrypt the database's disk (or use
+  a managed database that does) and the backups.
+- **Deleting** a document, or all, removes the text at once, also when a source no longer lists the document.
+  As with any deleted row, the bytes stay in PostgreSQL's files until `VACUUM` has run and the space is
+  used again, and in backups until those are deleted.
+- **PostgreSQL's own log** has the texts if you make it log statements with their parameters (`log_statement`,
+  `log_min_duration_statement`). Set `log_parameter_max_length` to limit that.
+- **Access**: no endpoint returns the stored text. Whoever can read the database can read it.
+- **Disk use**: PostgreSQL compresses texts from about 2 KB on, to roughly half their size. In a test with English
+  documentation, a text of 5 KB took about 3 KB and one of 100 KB about 50 KB. That is little next to the vectors. One
+  document's text can have `MAX_DOCUMENT_TEXT_MB` at most.
 
 ### Database Tuning
 
@@ -657,6 +677,24 @@ changes for you.
   It did not store who may read them, so everybody who may query their collection can.
 - **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
   the old version can still be there, and searches find it. Sending the document again works too.
+
+### The text of each document is stored
+
+From this version on, the database holds the [full text of every document](#stored-texts). Read what that
+means for encryption, backups and disk use before you upgrade. There is nothing to set, and answers of
+the API do not change.
+
+- **Documents indexed earlier have no text yet.** Each gets it when it is next written, also when it is
+  unchanged, and is not embedded again. Configured sources do this with their next run. Send documents
+  that came through the API once more. An ingester that asks `POST /sync/check` first and skips
+  unchanged documents has to send them all once.
+- **The migration** adds empty columns and does not rewrite the table. It needs a short exclusive lock on
+  `document_registry`, so do not start it during a long transaction on that table, such as a backup.
+- **Rolling updates work.** Servers of the previous version can run on the migrated database, and you can go back to that
+  version. When one of them writes a document, the text stored before no longer counts, and the next write
+  through a new server replaces it. One case is not noticed: a client sends its own `contentHash`, and
+  sends another text with the same hash and another collection or `readableBy` to an old server.
+- **Texts over 50 MB are refused.** Set `MAX_DOCUMENT_TEXT_MB` if a source has longer ones.
 
 ### Large clean-ups at a source need approval
 

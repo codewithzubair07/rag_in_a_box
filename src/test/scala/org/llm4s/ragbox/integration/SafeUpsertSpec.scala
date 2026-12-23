@@ -290,7 +290,7 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         createCollection(service, "new")
         f.execute(s"ALTER TABLE ${db.tableName} ADD CONSTRAINT no_solar CHECK (content NOT LIKE '%solar%') NOT VALID")
         a[RuntimeException] should be thrownBy put("doc", "new")
-        f.entry shouldBe Some(before.copy(contentHash = "incomplete"))
+        f.entry shouldBe Some(before.copy(contentHash = "incomplete", textStored = false))
 
         a[RuntimeException] should be thrownBy put("new-doc", "new")
         service.getDocumentRegistry.listEntries().unsafeRunSync().map(_.documentId) shouldBe Seq("doc")

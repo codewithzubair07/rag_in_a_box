@@ -34,10 +34,17 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  override def put(entry: DocumentEntry): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+  override def put(entry: DocumentEntry, text: Option[String]): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+    val (textColumns, textValues, textUpdates) =
+      if (text.isEmpty) ("", "", "")
+      else (
+        ", full_text, text_hash, revision",
+        ", ?, ?, nextval('document_revision_seq')",
+        ", full_text = EXCLUDED.full_text, text_hash = EXCLUDED.text_hash, revision = EXCLUDED.revision"
+      )
     val sql =
-      """INSERT INTO document_registry (document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id)
-        |VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
+      s"""INSERT INTO document_registry (document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id$textColumns)
+        |VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?$textValues)
         |ON CONFLICT (document_id) DO UPDATE SET
         |    content_hash = EXCLUDED.content_hash,
         |    chunk_count = EXCLUDED.chunk_count,
@@ -45,7 +52,7 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
         |    collection = EXCLUDED.collection,
         |    updated_at = EXCLUDED.updated_at,
         |    readable_by = EXCLUDED.readable_by,
-        |    source_id = EXCLUDED.source_id""".stripMargin
+        |    source_id = EXCLUDED.source_id$textUpdates""".stripMargin
     val stmt = connection.prepareStatement(sql)
     try {
       stmt.setString(1, entry.documentId)
@@ -57,6 +64,11 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
       stmt.setTimestamp(7, Timestamp.from(entry.updatedAt))
       stmt.setArray(8, connection.createArrayOf("integer", entry.readableBy.toSeq.sorted.map(Int.box).toArray))
       stmt.setString(9, entry.sourceId.orNull)
+      text.foreach { t =>
+        // PostgreSQL text cannot hold NUL. A document with one at the edge of a chunk is indexed, as the default chunker trims it
+        stmt.setString(10, t.replace("\u0000", ""))
+        stmt.setString(11, entry.contentHash)
+      }
       stmt.executeUpdate()
     } finally {
       stmt.close()
@@ -363,10 +375,14 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  override def setAllHashes(contentHash: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
-    val stmt = connection.prepareStatement("UPDATE document_registry SET content_hash = ?")
+  override def removeText(documentId: Option[String], contentHash: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+    val stmt = connection.prepareStatement(
+      "UPDATE document_registry SET content_hash = ?, full_text = NULL, text_hash = NULL, revision = NULL" +
+        documentId.fold("")(_ => " WHERE document_id = ?")
+    )
     try {
       stmt.setString(1, contentHash)
+      documentId.foreach(stmt.setString(2, _))
       stmt.executeUpdate()
     } finally {
       stmt.close()
@@ -487,16 +503,18 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
       readableBy = Option(rs.getArray("readable_by"))
         .map(_.getArray.asInstanceOf[Array[java.lang.Integer]].map(_.intValue).toSet)
         .getOrElse(Set.empty),
-      sourceId = Option(rs.getString("source_id"))
+      sourceId = Option(rs.getString("source_id")),
+      textStored = rs.getBoolean("text_stored")
     )
   }
 }
 
 object PgDocumentRegistry {
 
-  /** Columns read into a [[DocumentEntry]] by `rowToEntry`. */
+  /** What is read into a [[DocumentEntry]] by `rowToEntry`: never the text itself, which can be large. */
   private val EntryColumns =
-    "document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id"
+    "document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id, " +
+      "COALESCE(text_hash = content_hash, FALSE) AS text_stored"
 
   /** [[DocumentEntry.readableTo]] in SQL; its parameters are `auth.isAdmin` and the ids of `auth`. */
   private val ReadableBy = "(? OR readable_by = '{}' OR readable_by && ?)"
