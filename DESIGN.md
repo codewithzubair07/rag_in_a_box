@@ -1,7 +1,8 @@
 # RAG in a Box: Design
 
 How the server is put together today. For what it does, see the [README](README.md); for what
-is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md](docs/EXTENDING.md).
+is planned, the [ROADMAP](ROADMAP.md) and [DESIGN-NEXT.md](DESIGN-NEXT.md); for how to extend it,
+[docs/EXTENDING.md](docs/EXTENDING.md).
 
 ## Goals
 
