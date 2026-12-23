@@ -46,7 +46,7 @@ object CollectionPermissionRoutes {
 
   case class UpdatePermissionsRequest(
     queryableBy: Seq[String], // External principal IDs, or "id:<n>" for an entry already in the list
-    expectedQueryableBy: Option[Set[Int]] = None // The list as the client read it; 409 if it is another one now
+    expectedQueryableBy: Option[Set[Int]] // The list as the client read it; 409 if it is another one now
   )
 
   case class CollectionResponse(
