@@ -34,7 +34,8 @@ repository's `.env.example` lists them with placeholders.
 
 The HTTP request log (logger `org.llm4s.ragbox.http`) writes one line per request (method, path,
 query string, status, duration). Headers are not logged, and credential-like query parameters
-(`access_token`, `api_key`, `token`, `code`, `state`, ...) are redacted.
+(`access_token`, `api_key`, `token`, `code`, `state`, ...) are redacted, as are the login, query values
+and fragment of a document id in the path that is a URL.
 
 ---
 
@@ -689,7 +690,8 @@ file extensions such as `*.md`; patterns containing `/`, `\` or `..` are refused
 
 **URLs.** Only `http` and `https` are accepted, without embedded credentials: a URL such as
 `https://user:password@host/` is refused, because the loaders do not send the login. Where a refused
-or configured URL is logged or listed, its login is shown as `****`. The host is
+or configured URL is logged or listed, its login, query values and fragment are shown as `****`; the
+documents [keep the full URL](/api/ingestion#sources). The host is
 resolved and every address must be public: loopback, private (RFC 1918, IPv6 ULA `fc00::/7`),
 link-local (including the cloud metadata endpoints `169.254.169.254` and `fd00:ec2::254`),
 unspecified, multicast, CGNAT `100.64.0.0/10`, reserved ranges and IPv6 forms embedding such an

@@ -4,10 +4,12 @@ import cats.data.{Kleisli, OptionT}
 import cats.effect.IO
 import cats.syntax.all._
 import io.circe.DecodingFailure
+import io.circe.DecodingFailure.Reason.WrongTypeExpectation
 import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.dsl.io._
+import org.llm4s.ragbox.middleware.RequestLogger
 import org.llm4s.ragbox.model.ErrorResponse
 import org.llm4s.ragbox.service.{ConflictError, ForbiddenError, InvalidRequestError, LlmUnavailableError, NotFoundError}
 import org.typelevel.log4cats.Logger
@@ -53,7 +55,7 @@ object ErrorHandling {
       case _: LlmUnavailableError =>
         BadRequest(ErrorResponse.configError(LlmUnavailableError.ClientMessage).asJson)
       case e =>
-        logger.error(e)(s"${req.method} ${req.uri.path.renderString} failed") *>
+        logger.error(e)(s"${req.method} ${RequestLogger.redactPath(req.uri.path)} failed") *>
           InternalServerError(ErrorResponse.internalError(InternalErrorMessage).asJson)
     }
 
@@ -80,11 +82,16 @@ object ErrorHandling {
 
   /**
    * What is wrong with the body, when it is about the client's JSON (a missing field, a value of
-   * the wrong type): circe's description, which names the field.
+   * the wrong type): circe's description, which names the field, without the value it quotes for a
+   * wrong type, as that may be a secret.
    */
   private def decodeDetails(failure: DecodeFailure): Option[String] =
     failure match {
-      case InvalidMessageBodyFailure(_, Some(df: DecodingFailure)) => Some(df.show)
+      case InvalidMessageBodyFailure(_, Some(df: DecodingFailure)) =>
+        Some(df.reason match {
+          case WrongTypeExpectation(expected, _) => df.withMessage(s"Wrong type, expecting '$expected'").show
+          case _ => df.show
+        })
       case m: MalformedMessageBodyFailure => Some(m.details)
       case _ => None
     }

@@ -95,22 +95,42 @@ class UrlPolicySpec extends AnyFlatSpec with Matchers with TableDrivenPropertyCh
     policy().check("").isLeft shouldBe true
   }
 
-  it should "mask the login in a URL to display, and only that" in {
+  it should "mask the login, query values and fragment in a URL to display, and only those" in {
     Seq(
-      "https://me:s3cret@docs.example.com/a?b=c" -> "https://****@docs.example.com/a?b=c",
+      "https://me:s3cret@docs.example.com/a?b=c" -> "https://****@docs.example.com/a?b=****",
       "https://s3cret@docs.example.com/" -> "https://****@docs.example.com/",
       // Unencoded special characters in the password
-      "HTTP://me:s3/c?r#e@t@docs.example.com/" -> "HTTP://****@docs.example.com/",
+      "https://me:s3/c re@t@docs.example.com/" -> "https://****@docs.example.com/",
       "https://me:12/s3 cret@docs.example.com/" -> "https://****@docs.example.com/",
       // Not a URL the policy could accept
       "me:s3/cret@docs.example.com/" -> "****@docs.example.com/",
       "https:me:s3cret@docs.example.com/" -> "****@docs.example.com/",
       // No login
       "https://docs.example.com:8443/a" -> "https://docs.example.com:8443/a",
-      "https://docs.example.com/@me/a?mail=me@example.com" -> "https://docs.example.com/@me/a?mail=me@example.com",
-      "https://docs.example.com?mail=me:x@example.com" -> "https://docs.example.com?mail=me:x@example.com",
+      "https://docs.example.com/@me/a?mail=me@example.com" -> "https://docs.example.com/@me/a?mail=****",
+      "https://docs.example.com?mail=me:x@example.com" -> "https://docs.example.com?mail=****",
+      // The end of a password or of a query value
+      "HTTP://me:s3/c?r#e@t@docs.example.com/" -> "HTTP://****",
+      "https://docs.example.com:8443/a?mail=me@s3cret&token=s3cret" -> "https://****",
+      // Query values: repeated, encoded, with a separator in them, empty
+      "https://docs.example.com/a?token=s3cret&v=1&token=s3cret" -> "https://docs.example.com/a?token=****&v=****&token=****",
+      "https://docs.example.com/a?to%6Ben=s3%26cret%3D&next=https://x.example/?t=s3cret" ->
+        "https://docs.example.com/a?to%6Ben=****&next=****",
+      "https://docs.example.com/a?sig=czNjcmV0==&&empty=" -> "https://docs.example.com/a?sig=****&&****",
+      // Without a name there is nothing to show
+      "https://docs.example.com/a?s3cret" -> "https://docs.example.com/a?****",
+      "https://docs.example.com/a?czNjcmV0==&=s3cret&token%3Ds3cret" -> "https://docs.example.com/a?****&****&****",
+      "https://docs.example.com/a?s3cret?v=1" -> "https://docs.example.com/a?****",
+      "https://docs.example.com/a?" -> "https://docs.example.com/a?",
+      // The fragment, which can be the rest of an unencoded value
+      "https://docs.example.com/a?token=s3#cret&v=s3cret" -> "https://docs.example.com/a?token=****#****",
+      "https://docs.example.com/a#/b?token=s3cret" -> "https://docs.example.com/a#****",
+      // Malformed
+      "https://docs.example.com/a b?token=s3 \ncret" -> "https://docs.example.com/a b?token=****",
+      "docs.example.com/a?token=s3cret" -> "docs.example.com/a?token=****",
+      "https://[::1/a?token=s3cret" -> "https://[::1/a?token=****",
       "" -> ""
-    ).foreach { case (url, masked) => UrlPolicy.maskLogin(url) shouldBe masked }
+    ).foreach { case (url, masked) => UrlPolicy.maskSecrets(url) shouldBe masked }
   }
 
   it should "restrict to the allowed hosts when configured" in {

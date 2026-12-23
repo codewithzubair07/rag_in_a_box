@@ -94,8 +94,22 @@ class RequestLoggerSpec extends AnyFlatSpec with Matchers {
     RequestLogger.redact(uri"/x?TOKEN=t&Access_Token=u") shouldBe "/x?TOKEN=***&Access_Token=***"
   }
 
+  it should "hide the secrets of a document id that is a URL" in {
+    def path(id: String): String = s"/api/v1/documents/${Uri.encode(id, spaceIsPlus = false, toSkip = _ => false)}"
+    Seq(
+      "https://docs.example.com/a?token=s3cret&v=1" -> "https://docs.example.com/a?token=****&v=****",
+      "https://me:s3cret@docs.example.com/a" -> "https://****@docs.example.com/a"
+    ).foreach { case (id, shown) =>
+      val logged = RequestLogger.redact(Uri.unsafeFromString(s"${path(id)}?token=t"))
+      Uri.decode(logged) shouldBe s"/api/v1/documents/$shown?token=***"
+    }
+    val chunk = RequestLogger.redact(Uri.unsafeFromString("/api/v1/visibility/chunks/https%3A%2F%2Fdocs.example.com%2Fa%3Ftoken%3Ds3cret/2"))
+    Uri.decode(chunk) shouldBe "/api/v1/visibility/chunks/https://docs.example.com/a?token=****/2"
+  }
+
   it should "leave other URIs alone" in {
     RequestLogger.redact(uri"/api/v1/documents") shouldBe "/api/v1/documents"
     RequestLogger.redact(uri"/api/v1/documents?collection=docs&page=2") shouldBe "/api/v1/documents?collection=docs&page=2"
+    RequestLogger.redact(uri"/api/v1/documents/me%40home%3Fa%3Db.md") shouldBe "/api/v1/documents/me%40home%3Fa%3Db.md"
   }
 }

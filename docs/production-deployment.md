@@ -591,6 +591,9 @@ After the same upgrade, check that:
   as before, but the log and the source listing used to show the login: remove it and change the
   password. Documents that an old version ingested from such a URL have the login in their id and
   metadata: delete them (`DELETE /api/v1/documents`, with their `documentIds`).
+- no `url` or `web` source has a secret in the query of a URL (`?token=...`). The log and the source
+  listing used to show it: change the secret if others can read them. Its documents
+  [still contain it](/api/ingestion#sources).
 - no API client reads `rag.limitations` from `GET /api/v1/config` or `GET /api/v1/visibility/config`:
   it was always empty and is gone.
 - you know the names of the users you deleted before this release, and do not give one to a new user

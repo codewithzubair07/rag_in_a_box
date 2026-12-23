@@ -3,6 +3,7 @@ package org.llm4s.ragbox.middleware
 import cats.data.Kleisli
 import cats.effect.{Clock, IO}
 import org.http4s.{HttpApp, Request, Uri}
+import org.llm4s.ragbox.ingestion.UrlPolicy
 import org.typelevel.log4cats.Logger
 
 /**
@@ -11,7 +12,8 @@ import org.typelevel.log4cats.Logger
  *
  * Query parameters that can carry a credential or an OAuth secret (`api_key`, `access_token`,
  * `token`, `code`, `state`, ...) are logged as `***`, so a WebSocket `?access_token=` or an
- * OAuth callback's `?code=` never reaches the logs.
+ * OAuth callback's `?code=` never reaches the logs. A document id in the path that is a URL is
+ * logged without its secrets ([[UrlPolicy.maskDocumentId]]).
  */
 object RequestLogger {
 
@@ -23,9 +25,22 @@ object RequestLogger {
 
   private val Redacted = "***"
 
+  /** `path`, with the secrets hidden in a document id that is a URL. */
+  def redactPath(path: Uri.Path): String =
+    Uri.Path(
+      path.segments.map { segment =>
+        val id = segment.decoded()
+        val shown = UrlPolicy.maskDocumentId(id)
+        // Everything else is logged exactly as received
+        if (shown == id) segment else Uri.Path.Segment(shown)
+      },
+      path.absolute,
+      path.endsWithSlash
+    ).renderString
+
   /** `uri`'s path and query string, with sensitive parameter values replaced by `***`. */
   def redact(uri: Uri): String = {
-    val path = uri.path.renderString
+    val path = redactPath(uri.path)
     if (uri.query.isEmpty) path
     else {
       // Work on the raw query so everything else is logged exactly as received

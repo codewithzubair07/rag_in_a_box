@@ -227,12 +227,33 @@ object UrlPolicy {
   /** The `endpoint` llm4s's `UrlPolicy.Standard` gives its own refusals. */
   private val Llm4sRefusal = "ssrf-protection"
 
+  /** The scheme, and the login up to the last `@`. */
+  private val Login = "(?is)^(\\s*https?:/++)?+([^/?#:@]*+(?:[:@].*)?)@".r
+
   /**
-   * `url` without its login (`user:password@` or `token@`), to log or display it. Up to the last `@`, as
-   * an unencoded password may contain any character: so also in `https://host:8080/@name`, which has none.
+   * `url` without its login (`user:password@` or `token@`), the values of its query parameters and its
+   * fragment, to log or display it. A parameter with no value may be a secret itself, so it is hidden whole.
+   *
+   * The login ends at the last `@`, as an unencoded password may contain any character: so also in
+   * `https://host:8080/@name`, which has none. With a `?` or `#` before that `@`, what follows it can be the
+   * host or the end of a query value (`https://host:8080/?mail=me@example.com`), so nothing is shown.
    */
-  def maskLogin(url: String): String =
-    url.replaceFirst("(?is)^(\\s*https?:/++)?+[^/?#:@]*+(?:[:@].*)?@", "$1****@")
+  def maskSecrets(url: String): String =
+    Login.findFirstMatchIn(url) match {
+      case Some(m) =>
+        val scheme = Option(m.group(1)).getOrElse("")
+        if (m.group(2).exists("?#".contains(_))) s"$scheme****" else s"$scheme****@${maskQuery(m.after.toString)}"
+      case None => maskQuery(url)
+    }
+
+  private def maskQuery(url: String): String = {
+    val (page, query) = url.replaceFirst("(?s)#.*", "#****").span(_ != '?')
+    page + query.take(1) + query.drop(1).replaceAll("([^&=#?]+=(?==*[^&=#]))?[^&#]+", "$1****")
+  }
+
+  /** `id` to log it: the id of a document from a `url` or `web` source is its URL, any other is shown as it is. */
+  def maskDocumentId(id: String): String =
+    if (id.matches("(?is)\\s*https?:.*")) maskSecrets(id) else id
 
   private val Unresolved = "URL host could not be resolved"
 
