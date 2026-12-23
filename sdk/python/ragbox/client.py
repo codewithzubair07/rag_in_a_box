@@ -547,7 +547,7 @@ class RagBoxClient:
             data["collection"] = doc.collection
         if doc.readable_by:
             data["readableBy"] = list(doc.readable_by)
-        if self.source:
+        if self.source is not None:
             data["source"] = self.source
 
         response = self._request(
@@ -722,9 +722,9 @@ class RagBoxClient:
         temperature: Optional[float],
     ) -> Dict[str, Any]:
         data: Dict[str, Any] = {"question": question}
-        if top_k:
+        if top_k is not None:
             data["topK"] = top_k
-        if collection:
+        if collection is not None:
             data["collection"] = collection
         if not include_metadata:
             data["includeMetadata"] = False
@@ -819,9 +819,9 @@ class RagBoxClient:
             SearchResult with matching contexts
         """
         data: Dict[str, Any] = {"query": query}
-        if top_k:
+        if top_k is not None:
             data["topK"] = top_k
-        if collection:
+        if collection is not None:
             data["collection"] = collection
 
         response = self._request("POST", "/api/v1/search", json=data)
@@ -1003,8 +1003,10 @@ class RagBoxClient:
                 data["dryRun"] = True
             if scope is not None:
                 data["scope"] = scope
-            if scope != "all" and (source or self.source):
-                data["source"] = source or self.source
+            if source is None:
+                source = self.source
+            if scope != "all" and source is not None:
+                data["source"] = source
 
         response = self._request("POST", "/api/v1/sync", json=data)
 
