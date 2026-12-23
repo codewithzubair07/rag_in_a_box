@@ -45,7 +45,7 @@ object CollectionPermissionRoutes {
   )
 
   case class UpdatePermissionsRequest(
-    queryableBy: Seq[String] // External principal IDs
+    queryableBy: Seq[String] // External principal IDs, or "id:<n>" for an entry already in the list
   )
 
   case class CollectionResponse(
@@ -167,8 +167,14 @@ object CollectionPermissionRoutes {
       for {
         body <- req.as[UpdatePermissionsRequest]
         path <- parsePath(pathStr)
-        _ <- requireCollection(collectionStore, path)
-        queryableBy <- RAGService.resolvePrincipals(body.queryableBy, principalStore)
+        collection <- requireCollection(collectionStore, path)
+        // An entry whose principal was deleted has no name: it can only be kept by its id
+        (keptIds, names) = body.queryableBy.partition(_.startsWith("id:"))
+        current = collection.queryableBy.map(id => s"id:${id.value}" -> id).toMap
+        kept <- keptIds.traverse(id => IO.fromOption(current.get(id))(
+          ConflictError(s"'$id' is not in the access list of '${path.value}'; it may have been changed since you read it")))
+        added <- RAGService.resolvePrincipals(names, principalStore)
+        queryableBy = added ++ kept
         // An empty list is the API's way to make a collection public
         visibility = queryableBy.toList match {
           case Nil => Visibility.Public

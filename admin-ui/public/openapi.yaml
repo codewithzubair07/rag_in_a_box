@@ -1366,7 +1366,7 @@ paths:
     put:
       tags: [Collections]
       summary: Replace who may query a collection
-      description: "Auth: admin. An empty list makes the collection public. 404 if the collection does not exist."
+      description: "Auth: admin. An empty list makes the collection public. 404 if the collection does not exist; 409 if an `id:<n>` is not in its current list."
       parameters:
         - $ref: '#/components/parameters/CollectionPath'
       requestBody:
@@ -1379,9 +1379,10 @@ paths:
               properties:
                 queryableBy:
                   type: array
+                  description: External principal ids, or `id:<n>` to keep an entry of the current list (one whose principal was deleted has no external id)
                   items:
                     type: string
-                  example: ["user:alice", "group:engineering"]
+                  example: ["user:alice", "group:engineering", "id:17"]
       responses:
         '200':
           description: Updated collection
@@ -1397,6 +1398,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/collections/{path}/stats:
     get:
