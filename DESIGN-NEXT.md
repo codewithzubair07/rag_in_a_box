@@ -1,6 +1,6 @@
 # RAG in a Box: where the design is going
 
-**Status: draft for review.** [DESIGN.md](DESIGN.md) describes the server as it is. This document
+**Status: agreed, being built.** [DESIGN.md](DESIGN.md) describes the server as it is. This document
 describes what it should become, for [#179](https://github.com/llm4s/rag_in_a_box/issues/179).
 As each part is built, its description moves to DESIGN.md. This file is deleted at the end.
 
@@ -120,12 +120,12 @@ a retired index has to be emptied or dropped, not forgotten.
 
 ## 3. One permission mode
 
-The server always uses the permission-aware index
+**Done** (#198). The server always uses the permission-aware index
 ([#181](https://github.com/llm4s/rag_in_a_box/issues/181)). A simple setup has one default collection that everyone
 may read, so nobody has to think about permissions before they need them. If the permission
 tables cannot be created, the server does not start.
 
-This comes first, as it removes the second path through ingestion, search and statistics before they are changed.
+This came first, as it removed the second path through ingestion, search and statistics before they are changed.
 
 ## 4. One image, several roles
 
@@ -187,7 +187,7 @@ release notes. It becomes stable after two connectors that we did not write for 
 
 Each step is released and useful by itself.
 
-1. One permission mode (#181).
+1. One permission mode (#181). **Done.**
 2. Store documents and index from them, inside the server (#182). The hash for interrupted writes goes away.
 3. Index versions and rebuild (#183).
 4. Split into modules (#185), when the code that would have moved twice is gone.
@@ -195,18 +195,16 @@ Each step is released and useful by itself.
 6. Schedules for each source and run history (#174).
 7. Worker role, limits and the failed list (#175, #187).
 
-The PostgreSQL update (#184) and the quickstart check (#192) fit in at any time, best early.
-
 **Upgrading existing installations:** documents indexed by an older version have no stored text. Configured sources bring
 theirs back with their next run. Documents pushed through the API have to be sent again. Users, tokens, collections,
 permissions and chats stay.
 
-## 8. Decisions for review
+## 8. Decisions
 
-| # | Question | Proposal |
+| # | Question | Decision |
 |---|---|---|
 | 1 | Embedding fails during an API write: fail, or accept and try again later? | Accept, and say that it is not searchable yet |
 | 2 | Store the text of every document, or let a source opt out? | Every document at first. Without the text, a rebuild depends on the source |
 | 3 | Large texts in PostgreSQL or in object storage? | PostgreSQL, with a size limit |
 | 4 | Keep the original files (PDF, Office)? | No, only the extracted text |
-| 5 | Experiments, suggestions and analytics: part of the core? | Leave them as they are now, and make them optional only if they get in the way |
+| 5 | Experiments, suggestions and analytics: part of the core? | They stay as they are, and become optional only if they get in the way |
