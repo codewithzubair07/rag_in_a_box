@@ -481,7 +481,7 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
           searchLatencyMs: Option[Int], llmLatencyMs: Option[Int], totalLatencyMs: Int, chunksRetrieved: Int, chunksUsed: Int,
           answerTokens: Option[Int], experimentId: Option[String], configSnapshot: Option[QueryConfigSnapshot],
           promptTokens: Option[Int], embeddingTokens: Option[Int], costUsd: Option[Double], variant: Option[String],
-          failed: Boolean, errorMessage: Option[String], id: Option[String]
+          failed: Boolean, errorMessage: Option[String], id: Option[String], accountId: Option[Int]
         ): IO[String] = IO.raiseError(new RuntimeException(detail))
       }
       val (statuses, messages, causes) = run((chat(freshDatabase(pg), logs = logs), LogCapture.of("org.llm4s.ragbox.registry.QueryLogging")).tupled.use { case (c, log) =>

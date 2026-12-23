@@ -34,6 +34,9 @@ trait QueryLogRegistryBase {
    * @param errorMessage Why it failed
    * @param id The id to log the query under (a new UUID when absent). Routes choose it up front
    *           so they can return it (`queryId`) before or without waiting for the log.
+   * @param accountId The ragbox user (`users.id`) that `userId` names, if any. If they have been
+   *                  deleted meanwhile, the query is logged without a user: a new user with their
+   *                  name would get it
    * @return The query log ID
    */
   def logQuery(
@@ -55,7 +58,8 @@ trait QueryLogRegistryBase {
     variant: Option[String] = None,
     failed: Boolean = false,
     errorMessage: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String]
 
   /**

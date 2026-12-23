@@ -40,7 +40,8 @@ class InMemoryQueryLogRegistry extends QueryLogRegistryBase {
     variant: Option[String] = None,
     failed: Boolean = false,
     errorMessage: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String] = IO {
     val logId = id.getOrElse(UUID.randomUUID().toString)
     val entry = QueryLogEntry(

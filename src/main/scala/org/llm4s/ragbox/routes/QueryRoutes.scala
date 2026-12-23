@@ -50,13 +50,12 @@ object QueryRoutes {
               queryId <- IO.randomUUID.map(_.toString)
               started <- IO.monotonic
               collectionPattern = body.collection.getOrElse("*")
-              userId: Option[String] = Some(PermissionContext.userId(principal))
 
               // The experiment group (if an experiment applies) and the settings the query runs with
               plan <- planQuery(ragService, experimentService, body)
               result <- runQuery(ragService, principal, body.question, collectionPattern, plan).attempt
               finished <- IO.monotonic
-              _ <- logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId,
+              _ <- logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, principal,
                 (finished - started).toMillis.toInt, plan, result)
               // A failure is answered by ErrorHandling (400 invalid / no LLM, else a generic 500)
               resp <- IO.fromEither(result).flatMap(queryResponse => Ok(queryResponse.copy(queryId = Some(queryId)).asJson))
@@ -94,7 +93,6 @@ object QueryRoutes {
           case Some(errorResponse) => errorResponse
           case None =>
             val collectionPattern = body.collection.getOrElse("*")
-            val userId: Option[String] = Some(PermissionContext.userId(principal))
             for {
               // The query-log id: the `start`/`complete` events' queryId, for POST /feedback
               queryId <- IO.randomUUID.map(_.toString)
@@ -111,9 +109,9 @@ object QueryRoutes {
               }
             )(
               onCompleted = (answer, latencyMs) =>
-                logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId, latencyMs, plan, Right(answer)),
+                logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, principal, latencyMs, plan, Right(answer)),
               onFailed = (error, latencyMs) =>
-                logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, userId, latencyMs, plan, Left(error)) *>
+                logOutcome(queryLogRegistry, queryId, body.question, collectionPattern, principal, latencyMs, plan, Left(error)) *>
                   ErrorHandling.clientMessage(error, "Query failed")
             )
         }
@@ -222,7 +220,7 @@ object QueryRoutes {
     queryId: String,
     question: String,
     collectionPattern: String,
-    userId: Option[String],
+    principal: Principal,
     totalLatencyMs: Int,
     plan: QueryPlan,
     result: Either[Throwable, QueryResponse]
@@ -233,13 +231,14 @@ object QueryRoutes {
           queryLogRegistry,
           queryText = question,
           collectionPattern = Some(collectionPattern),
-          userId = userId,
+          userId = Some(PermissionContext.userId(principal)),
           totalLatencyMs = totalLatencyMs,
           response = queryResponse,
           experimentId = plan.experimentId,
           configSnapshot = plan.snapshot,
           variant = plan.variant,
-          id = Some(queryId)
+          id = Some(queryId),
+          accountId = principal.userId
         )).void
       case Left(_: InvalidRequestError) => IO.unit
       case Left(e) =>
@@ -247,13 +246,14 @@ object QueryRoutes {
           queryLogRegistry,
           queryText = question,
           collectionPattern = Some(collectionPattern),
-          userId = userId,
+          userId = Some(PermissionContext.userId(principal)),
           totalLatencyMs = totalLatencyMs,
           error = e,
           experimentId = plan.experimentId,
           configSnapshot = plan.snapshot,
           variant = plan.variant,
-          id = Some(queryId)
+          id = Some(queryId),
+          accountId = principal.userId
         )).void
     }
 

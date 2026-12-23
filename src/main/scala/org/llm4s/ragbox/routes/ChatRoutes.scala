@@ -298,7 +298,7 @@ object ChatRoutes {
      * entry. An answer that cannot be logged is stored without the link.
      */
     def storeAnswer(answer: QueryResponse, totalLatencyMs: Int, queryId: Option[String]): IO[ChatMessageRecord] =
-      QueryLogging.attempt(QueryLogging.logAnswer(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, answer, id = queryId))
+      QueryLogging.attempt(QueryLogging.logAnswer(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, answer, id = queryId, accountId = principal.userId))
         .flatMap(logId => chatRegistry.addMessage(
           sessionId = session.id,
           role = "assistant",
@@ -322,7 +322,7 @@ object ChatRoutes {
           case _: InvalidRequestError => IO.pure(None)
           case e =>
             QueryLogging.attempt(
-              QueryLogging.logFailure(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, e, id = queryId))
+              QueryLogging.logFailure(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, e, id = queryId, accountId = principal.userId))
         }
         reply <- chatRegistry.addMessage(
           sessionId = session.id,

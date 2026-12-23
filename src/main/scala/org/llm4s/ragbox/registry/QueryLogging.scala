@@ -25,7 +25,8 @@ object QueryLogging {
     experimentId: Option[String] = None,
     configSnapshot: Option[QueryConfigSnapshot] = None,
     variant: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String] = {
     val metrics = response.metrics
     registry.logQuery(
@@ -45,7 +46,8 @@ object QueryLogging {
       embeddingTokens = metrics.flatMap(_.embeddingTokens),
       costUsd = metrics.flatMap(_.costUsd),
       variant = variant,
-      id = id
+      id = id,
+      accountId = accountId
     )
   }
 
@@ -64,7 +66,8 @@ object QueryLogging {
     experimentId: Option[String] = None,
     configSnapshot: Option[QueryConfigSnapshot] = None,
     variant: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String] =
     registry.logQuery(
       queryText = queryText,
@@ -82,6 +85,7 @@ object QueryLogging {
       variant = variant,
       failed = true,
       errorMessage = Some(Option(error.getMessage).getOrElse(error.getClass.getSimpleName)),
-      id = id
+      id = id,
+      accountId = accountId
     )
 }

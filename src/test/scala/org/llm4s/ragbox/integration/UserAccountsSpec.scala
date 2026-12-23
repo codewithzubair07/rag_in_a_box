@@ -374,6 +374,33 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }
   }
 
+  it should "not get a query of the deleted user that was still running" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    withApp(db) { (http, app) =>
+      def queriesOf(user: Option[String]): IO[Int] = connect(db).use(conn => IO.blocking {
+        val rs = conn.createStatement().executeQuery(
+          s"SELECT count(*) FROM query_logs WHERE user_id ${user.fold("IS NULL")(u => s"= '$u'")}")
+        rs.next()
+        rs.getInt(1)
+      })
+      for {
+        bob <- app.authService.createUser("bob", "bob-password-123", UserRole.User).map(_.toOption.get)
+        jwt <- login(http, "bob", "bob-password-123")
+        // Without an LLM a query fails, and is logged all the same
+        query = json(http, request(Method.POST, "/api/v1/query", jwt, Json.obj("question" -> "q".asJson)))
+        _ <- query
+        before <- queriesOf(Some("bob"))
+        _ <- duringDelete(db, bob)(query)
+        after <- queriesOf(Some("bob"))
+        unnamed <- queriesOf(None)
+      } yield {
+        before shouldBe 1
+        after shouldBe 1 // the one from before: this delete is bare SQL, which renames nothing
+        unnamed shouldBe 1
+      }
+    }
+  }
+
   it should "be possible for a name of any length" in withContainers { pg =>
     pool(freshDatabase(pg)).use { ds =>
       val name = "\uD83D\uDE00" * 240 // `chat_sessions.owner_id` holds 255 characters
