@@ -1,27 +1,31 @@
 #!/usr/bin/env node
 /**
- * Deterministic stand-in for an OpenAI-compatible API, used by the e2e suite so the
- * backend runs against a real database without calling (or paying for) a real provider.
+ * Deterministic stand-in for an OpenAI-compatible API, used by the e2e suite and
+ * scripts/quickstart-check.sh so the backend runs against a real database without calling
+ * (or paying for) a real provider.
  *
  * The backend is pointed at it with LLM_BASE_URL / EMBEDDING_BASE_URL (see
  * playwright.config.ts). It implements:
  *
  *   POST /v1/embeddings        hashed bag-of-words vectors: texts sharing words are similar;
  *                              a text containing UNEMBEDDABLE fails, as in an outage
- *   POST /v1/chat/completions  a fixed answer (STUB_ANSWER), plain or streamed (SSE)
+ *   POST /v1/chat/completions  a fixed answer (STUB_ANSWER) citing the first context, plain or
+ *                              streamed (SSE)
  *   GET  /v1/models            a minimal model list
  *   GET  /health               liveness for Playwright's webServer check
  *
- * Paths are also accepted without the /v1 prefix. Listens on STUB_LLM_PORT (default 18081).
+ * Paths are also accepted without the /v1 prefix. Listens on STUB_LLM_PORT (default 18081)
+ * of STUB_LLM_HOST (default 127.0.0.1).
  */
 /* global process, Buffer, console */
 /* eslint-disable no-console */
 import { createServer } from 'node:http'
 
-const STUB_ANSWER = 'E2E stub answer: RAG in a Box found the answer in your documents.'
+const STUB_ANSWER = 'E2E stub answer: RAG in a Box found the answer in your documents. [1]'
 const UNEMBEDDABLE = 'embedding-outage'
 const DEFAULT_DIMENSIONS = 1536
 const port = Number(process.env.STUB_LLM_PORT ?? 18081)
+const host = process.env.STUB_LLM_HOST ?? '127.0.0.1'
 const verbose = process.env.STUB_LLM_VERBOSE === 'true'
 
 /** FNV-1a, so the vector for a word is the same on every run and platform. */
@@ -142,5 +146,5 @@ const server = createServer(async (req, res) => {
   }
 })
 
-server.listen(port, '127.0.0.1', () => console.log(`[stub-llm] listening on http://127.0.0.1:${port}`))
+server.listen(port, host, () => console.log(`[stub-llm] listening on http://${host}:${port}`))
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close(() => process.exit(0)))

@@ -68,7 +68,7 @@ rag_in_a_box/
 │   │   ├── types/         # TypeScript type definitions
 │   │   └── views/         # Page components
 │   └── package.json
-├── scripts/                # Database init scripts
+├── scripts/                # Database init script, quickstart check
 ├── sdk/python/            # Python SDK
 ├── docker-compose.yml     # Docker orchestration
 ├── Dockerfile             # Multi-stage Docker build
@@ -144,6 +144,14 @@ rag_in_a_box/
 Build the complete Docker image:
 ```bash
 docker compose build
+```
+
+Check that the [quickstart](docs/getting-started/quickstart.md) works with this image, with a fake
+model provider (needs `jq`). The CI job `Quickstart` runs the same script, which runs the commands
+of the quickstart's "Verify", "Add a Document" and "Ask a Question" sections as written there, and
+sets the limits for the time to become ready and the image size:
+```bash
+scripts/quickstart-check.sh
 ```
 
 ### Database migrations

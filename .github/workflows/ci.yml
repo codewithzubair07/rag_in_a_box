@@ -287,6 +287,28 @@ jobs:
             admin-ui/test-results
           retention-days: 7
 
+  # The documented quickstart, with the real image and Docker Compose
+  quickstart:
+    name: Quickstart
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Fills the builder with the layers the Docker job cached on main, for the script's own build
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          cache-from: type=gha
+
+      - name: Follow the quickstart
+        run: scripts/quickstart-check.sh
+
   # Lint and render the Helm chart
   helm:
     name: Helm
