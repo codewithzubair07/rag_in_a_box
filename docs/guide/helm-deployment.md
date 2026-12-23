@@ -381,6 +381,7 @@ helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 
 The bundled PostgreSQL is now version 18. It does not start on the volume of an older version: first
 [move the data](../production-deployment.md#postgres-18), or stay on 15 with `postgresql.image.tag: pg15`.
+If you come from the image `9e5427d`, also [check these settings](../production-deployment.md#from-9e5427d).
 
 ## Uninstalling
 

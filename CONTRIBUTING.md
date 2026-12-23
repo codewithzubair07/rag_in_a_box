@@ -154,6 +154,17 @@ sets the limits for the time to become ready and the image size:
 scripts/quickstart-check.sh
 ```
 
+### The image in the Helm chart and the Kubernetes manifests
+
+They name a published image by its commit, as `latest` would change without notice. A change to the
+server therefore reaches them only when somebody updates the tag. Do this after merging something they
+depend on, such as a new setting in the chart, and before a release:
+
+1. Take the newest commit on `main` whose `Docker Build & Push` job passed.
+2. Put its short SHA in `appVersion` in `deploy/helm/ragbox/Chart.yaml`, `deploy/kubernetes/api.yaml` and
+   `docs/guide/configuration.md`, and raise the chart's `version`.
+3. Install the chart on a test cluster, and upgrade a release of the previous chart.
+
 ### Database migrations
 
 ragbox's schema is managed by [Flyway](https://documentation.red-gate.com/flyway). Components

@@ -34,7 +34,7 @@ spec:
       containers:
         - name: api
           # Pinned to a published commit-SHA tag; bump to a release version when available
-          image: ghcr.io/llm4s/rag_in_a_box:9e5427d
+          image: ghcr.io/llm4s/rag_in_a_box:0c8cfdb
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
