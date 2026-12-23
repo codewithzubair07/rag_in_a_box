@@ -173,6 +173,103 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     } yield columns.mkString should not include "secret").unsafeRunSync()
   }
 
+  // ------------------------------------------------------------ the provider's address
+
+  private val Gateway = "https://gateway.internal:8443/v1"
+  private def at(url: String)(config: AppConfig): AppConfig = config.copy(embedding = config.embedding.copy(baseUrl = Some(url)))
+  private def withKey(config: AppConfig): AppConfig = config.copy(apiKeys = ApiKeysConfig.of("keyed" -> Some(Secret("very-secret"))))
+  private def address(db: DatabaseConfig): IO[String] =
+    rows(db, "SELECT concat_ws(' ', embedding_provider, embedding_model, embedding_base_url, embedding_base_url_usable) FROM search_indexes").map(_.mkString)
+
+  /** Start with this, search and send a document. Returns where texts were sent, the search, and the warnings. */
+  private def used(db: DatabaseConfig, configure: AppConfig => AppConfig, id: String = "rye", during: IO[Unit] = IO.unit) = {
+    val embeddings = FakeEmbeddings()
+    server(db, configure, embeddings) { service =>
+      for {
+        _ <- during
+        found <- service.search("sourdough", None)
+        added <- service.ingestDocument(s"Rye bread rises slowly, says $id.", id)
+        shown <- info(service)
+        metrics = new AppMetrics
+        scraped <- metrics.refresh(service) *> metrics.scrape
+        _ <- IO(scraped should (include("ragbox_index_matches_configuration{") and not include "gateway" and not include "elsewhere"))
+      } yield (embeddings.sentTo.keySet.toSet, found.keywordOnly, added.indexed, shown)
+    }
+  }
+
+  "The provider of an index" should "be called at the address the index was built with, once another provider is configured" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val old = model(Model, "keyed", fusion = "rrf") andThen at(Gateway) andThen withKey
+    // An address of its own, which is not the old provider's
+    val other = model(OtherModel, fusion = "rrf") andThen at("https://elsewhere.example")
+    (for {
+      _ <- server(db, old)(ingest(_))
+      (sent, keywordOnly, indexed, shown) <- used(db, other andThen withKey)
+      _ <- IO {
+        sent shouldBe Set("keyed" -> Gateway)
+        (keywordOnly, indexed, shown.embeddingBaseUrl, shown.embeddingBaseUrlUsable) shouldBe (false, true, Some(Gateway), true)
+        shown.warnings.mkString should include(
+          s"Questions and new documents are STILL SENT to keyed at $Gateway. To stop that at once, remove KEYED_API_KEY and restart, or run in the database: ${ActiveIndex.StopOldProvider}. Searches then use keywords only"
+        )
+      }
+      // Without its key
+      (sent, keywordOnly, indexed, shown) <- used(db, other, "no-key")
+      _ <- IO((sent, keywordOnly, indexed) shouldBe (Set.empty, true, false))
+      _ <- IO(shown.warnings.mkString should not include "STILL SENT")
+      // With a key it shares, or without needing one: at once, in a server that runs
+      (sent, keywordOnly, indexed, shown) <- used(db, other andThen withKey, "stopped", during = execute(db, ActiveIndex.StopOldProvider))
+      _ <- IO((sent, keywordOnly, indexed) shouldBe (Set.empty, true, false))
+      _ <- IO(shown.warnings.mkString should (include("an administrator stopped its use") and not include "STILL SENT"))
+      // It holds for later starts, until the provider is configured again
+      (sent, _, _, _) <- used(db, other andThen withKey, "stopped-2")
+      _ <- IO(sent shouldBe Set.empty)
+      _ <- server(db, old)(finishWaiting(db, _))
+      _ <- expectVectorsOf(db, Model, 7)
+    } yield succeed).unsafeRunSync()
+  }
+
+  it should "be named with its default address, and without a key to remove if it needs none" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    (server(db)(ingest(_)) *> used(db, model(Model, "keyed") andThen at("https://elsewhere.example") andThen withKey)).map { case (sent, _, _, shown) =>
+      sent shouldBe Set("openai" -> FakeEmbeddings.DefaultUrl)
+      shown.warnings.mkString should include(s"STILL SENT to openai at ${FakeEmbeddings.DefaultUrl}. To stop that at once, run in the database:")
+    }.unsafeRunSync()
+  }
+
+  it should "be called at the configured address while it is the configured one, which is then recorded" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val moved = "http://ollama_server:11434"
+    (for {
+      _ <- server(db, model(Model) andThen at(Gateway))(ingest(_))
+      _ <- address(db).map(_ shouldBe s"openai $Model $Gateway t")
+      (sent, _, _, shown) <- used(db, model(Model) andThen at(moved))
+      _ <- IO((sent, shown.warnings) shouldBe (Set("openai" -> moved), Nil))
+      _ <- address(db).map(_ shouldBe s"openai $Model $moved t")
+      // Another model of it
+      (sent, _, _, shown) <- used(db, model(OtherModel) andThen at(Gateway), "other-model")
+      _ <- IO(sent shouldBe Set("openai" -> Gateway))
+      _ <- IO(shown.warnings.mkString should (include("not used until") and not include "STILL SENT"))
+      _ <- address(db).map(_ shouldBe s"openai $Model $Gateway t")
+      _ <- server(db, model(Model))(_ => IO.unit) *> address(db).map(_ shouldBe s"openai $Model t")
+    } yield succeed).unsafeRunSync()
+  }
+
+  for (secret <- Seq("https://user:s3cret/x@gateway.internal/v1", "https://gateway.internal/v1?key=s3cret", "https://gateway.internal/v1#s3cret"))
+    it should s"not be called any more if its address had a secret in it (${secret.replace("s3cret", "...")})" in withContainers { pg =>
+      val db = freshDatabase(pg)
+      LogCapture.of(classOf[ActiveIndex]).use { log =>
+        for {
+          (sent, _, _, shown) <- used(db, model(Model, fusion = "rrf") andThen at(secret))
+          _ <- IO((sent, shown.embeddingBaseUrl, shown.embeddingBaseUrlUsable, shown.warnings) shouldBe (Set("openai" -> secret), None, false, Nil))
+          (sent, keywordOnly, indexed, later) <- used(db, model(OtherModel, "keyed", fusion = "rrf") andThen withKey, "later")
+          _ <- IO((sent, keywordOnly, indexed) shouldBe (Set.empty, true, false))
+          _ <- IO(later.warnings.mkString should include("its address had a login, a query or a fragment and so was not recorded"))
+          stored <- rows(db, "SELECT s::text FROM search_indexes s UNION ALL SELECT i::text FROM document_index i")
+          logged <- log.messages
+        } yield (stored ++ logged ++ Seq(shown, later).map(_.toString)).mkString should not include "s3cret"
+      }.unsafeRunSync()
+    }
+
   // ------------------------------------------------------------ an empty index
 
   "An empty index" should "follow the configuration, also to other dimensions, at first and after all documents were deleted" in withContainers { pg =>
@@ -260,6 +357,12 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       _ <- IO(record shouldBe s"openai $Model 64")
       _ <- server(db, model(OtherModel))(expectFound(_, Model))
     } yield succeed).unsafeRunSync()
+  }
+
+  it should "be taken to be built at the configured address" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    (server(db)(ingest(_)) *> backToV7(db) *> upgrade(db) *> server(db, model(Model) andThen at(Gateway))(_ => IO.unit) *>
+      address(db).map(_ shouldBe s"openai $Model $Gateway t")).unsafeRunSync()
   }
 
   it should "be searched by keywords only while a model of another length is configured" in withContainers { pg =>

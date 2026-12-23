@@ -14,8 +14,9 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * '''The embedding model is the index's''', whatever is configured, for questions and for documents: vectors of two
  * models in one index would be compared, and mean nothing to each other. The configured model is used from the
- * next start at which the index has no vectors. It is read from the database for each use, as another server
- * may have started with other settings while the index was empty.
+ * next start at which the index has no vectors. If its provider is another one than configured, it is called at the address
+ * recorded with the index, never at a guessed one. The record is read from the database
+ * for each use, as another server may have started with other settings while the index was empty.
  *
  * '''The chunking''' only makes an index outdated: new documents get the current one.
  */
@@ -24,8 +25,11 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
 
   private val configured = IndexEmbedding(
     providerRegistry.canonicalEmbeddingId(config.embedding.providerId).asString, config.embedding.model,
-    Llm4sPipeline.embeddingDimensions(config, providerRegistry)
+    Llm4sPipeline.embeddingDimensions(config, providerRegistry),
+    config.embedding.baseUrl.filter(ActiveIndex.isPlain), config.embedding.baseUrl.forall(ActiveIndex.isPlain)
   )
+
+  private def isConfiguredProvider(used: IndexEmbedding): Boolean = used.provider == configured.provider
 
   private def chunking: ChunkingSettings = {
     val now = settings.current
@@ -48,6 +52,9 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
       )
       opened <- records.current
       _ <- IO.whenA(opened.embedding.isEmpty)(adopt)
+      _ <- IO.whenA(opened.embedding.exists(e =>
+        isConfiguredProvider(e) && (e.baseUrl, e.baseUrlUsable) != (configured.baseUrl, configured.baseUrlUsable)
+      ))(records.moved(configured) *> IO(logger.info(s"The address of the index's embedding provider '${configured.provider}' changed; it is recorded")))
       record <- records.current
       _ <- IO(logger.info(s"Search index in '${records.vectors}': embedding model ${record.embedding.fold("unknown")(_.toString)}"))
       _ <- report
@@ -73,9 +80,12 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
     case None => Left(s"it is not known which embedding model the index was built with, as no vector is as long as those of $configured")
     case Some(used) if used.matches(configured) =>
       Right(config.embedding.copy(dimensions = used.dimensions.orElse(configured.dimensions)))
+    case Some(used) if !isConfiguredProvider(used) && !used.baseUrlUsable =>
+      Left(s"the index needs $used, whose provider is not configured any more, and it is not called: its address had a login, a query or a " +
+        "fragment and so was not recorded, or an administrator stopped its use")
     case Some(used) =>
       // The configured URL is the configured provider's: another one must not get its texts and key
-      val embedding = EmbeddingConfig(used.provider, used.model, used.dimensions, config.embedding.baseUrl.filter(_ => used.provider == configured.provider))
+      val embedding = EmbeddingConfig(used.provider, used.model, used.dimensions, if (isConfiguredProvider(used)) config.embedding.baseUrl else used.baseUrl)
       Llm4sPipeline.embeddingProviderConfig(config.copy(embedding = embedding), providerRegistry)(used.provider).bimap(
         error => s"the index needs $used, which cannot be used (${error.message}). If its key was removed, set ${ApiKeysConfig.envVarFor(used.provider)} again",
         _ => embedding
@@ -91,7 +101,7 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
       s"The index was built with $used, not with the configured $configured, which is not used until the index is rebuilt. " +
         usable(record).fold(
           reason => s"Searches use keywords only, and new documents wait: $reason. ",
-          _ => "Questions and new documents are embedded with the index's model. "
+          stillUsed => if (record.embedding.forall(isConfiguredProvider)) "Questions and new documents are embedded with the index's model. " else stillSent(stillUsed)
         ) + "Configure the index's model again, or delete all documents, restart, and send them again"
     }
     val otherChunking = record.chunking.filter(_ != chunking && !empty).map { used =>
@@ -104,6 +114,8 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
       embeddingProvider = record.embedding.map(_.provider),
       embeddingModel = record.embedding.map(_.model),
       embeddingDimensions = record.embedding.flatMap(_.dimensions),
+      embeddingBaseUrl = record.embedding.flatMap(_.baseUrl),
+      embeddingBaseUrlUsable = record.embedding.forall(_.baseUrlUsable),
       chunkingStrategy = record.chunking.map(_.strategy),
       chunkSize = record.chunking.map(_.size),
       chunkOverlap = record.chunking.map(_.overlap),
@@ -112,6 +124,16 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
       chunkingMatches = otherChunking.isEmpty,
       warnings = (otherEmbedding ++ otherChunking).toSeq
     )
+  }
+
+  /** Said about a provider that is not configured any more but still gets texts: where they go, and how to stop that. */
+  private def stillSent(used: EmbeddingConfig): String = {
+    def resolved(apiKeys: ApiKeysConfig) =
+      Llm4sPipeline.embeddingProviderConfig(config.copy(embedding = used, apiKeys = apiKeys), providerRegistry)(used.provider)
+    val address = resolved(config.apiKeys).fold(_ => "an unknown address", _.baseUrl.asUrl)
+    val removeKey = if (resolved(ApiKeysConfig()).isLeft) s"remove ${ApiKeysConfig.envVarFor(used.provider)} and restart, or " else ""
+    s"Questions and new documents are STILL SENT to ${used.provider} at $address. To stop that at once, ${removeKey}run in the database: " +
+      s"${ActiveIndex.StopOldProvider}. Searches then use keywords only, and new documents wait. "
   }
 
   private val reported = new AtomicReference[Seq[String]](Nil)
@@ -126,6 +148,12 @@ object ActiveIndex {
 
   /** Nothing can be embedded for the index; the message says why, and has no text of a document. */
   final class EmbeddingUnavailable(message: String) extends RuntimeException(message)
+
+  /** SQL: do not call the index's embedding provider while another one is configured. Every server follows it at its next use. */
+  val StopOldProvider: String = "UPDATE search_indexes SET embedding_base_url_usable = false"
+
+  /** Whether `url` is only a scheme, host, port and path. A login, query or fragment can be a secret, so such a URL is not recorded. */
+  private def isPlain(url: String): Boolean = !url.exists("@?#".contains(_))
 
   private val logger = org.slf4j.LoggerFactory.getLogger(classOf[ActiveIndex])
 }

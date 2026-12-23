@@ -127,7 +127,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `EMBEDDING_PROVIDER` | `openai` | Embedding provider (openai, voyage, ollama) |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name. Another one is not used until the index is empty: see [Changing the embedding model](guide/configuration.md#changing-embedding-model) |
 | `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions; needed for the [vector index](#vector-index) with a model that is not in the table |
-| `EMBEDDING_BASE_URL` | - | Embedding provider endpoint when not the default |
+| `EMBEDDING_BASE_URL` | - | Embedding provider endpoint when not the default. Recorded with the index, unless it has a login, a query or a fragment |
 
 ### RAG Settings
 
@@ -668,6 +668,9 @@ configured. See [Changing the embedding model](guide/configuration.md#changing-e
 - **If only some vectors have that length**, the model was changed earlier. Searches by meaning find only those, as before.
   A warning says how many others there are. Delete their documents and send them again. If the earlier
   change was to a model of the same length, the server cannot tell: if you know of one, delete all documents and send them again.
+- **If you configure another embedding provider later, the old one still gets every question and new document**, at the address recorded
+  with the index (`EMBEDDING_BASE_URL` at the first start). See
+  [how to stop that](guide/configuration.md#stop-old-provider).
 - **`PG_TABLE_NAME` no longer switches to another vector table.** The first start records it.
 - **The migration** adds a small table and a column. It copies and changes no vectors. It needs a short exclusive lock on `document_index`.
 - **Rolling updates work**, and you can go back to the previous version. Older servers do not know the record and use the model they are

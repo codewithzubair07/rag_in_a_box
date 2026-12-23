@@ -290,9 +290,12 @@ The log says `The index was built with …, not with the configured …`. The se
 because vectors of different models cannot be compared. `GET /api/v1/visibility/config` shows both, and what to do.
 
 - **You did not want to change the model:** configure the one the message names, and restart.
+- **It says `STILL SENT to …`:** the old provider still gets every question and new document. See
+  [how to stop that](guide/configuration.md#stop-old-provider).
 - **You want the new model:** follow [Changing the embedding model](guide/configuration.md#changing-embedding-model).
-- **It also says `Searches use keywords only`:** the index's model cannot be called. Usually its key was removed: set it again,
-  and restart. Waiting documents are then indexed by themselves.
+- **It also says `Searches use keywords only`:** the index's model cannot be called, and the message says why. Usually its
+  key was removed: set it again, and restart. If its address was not recorded or its use was stopped, configure that provider
+  again. Waiting documents are then indexed by themselves.
 - **`an unknown embedding model`:** after an [upgrade](production-deployment.md#index-record), no vector is as long as
   the configured model's. Configure the model the documents were indexed with, or correct `EMBEDDING_DIMENSIONS`, and restart.
 

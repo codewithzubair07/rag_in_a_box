@@ -8,6 +8,10 @@ CREATE TABLE IF NOT EXISTS search_indexes (
     embedding_provider TEXT,
     embedding_model TEXT,
     embedding_dimensions INTEGER,
+    -- The provider's address; NULL is its default one. Never one with a login, a query or a fragment: then it is not usable
+    embedding_base_url TEXT,
+    -- Whether the provider may be called there once another one is configured. An administrator can set it to false to stop that
+    embedding_base_url_usable BOOLEAN NOT NULL DEFAULT true,
     chunking_strategy TEXT,
     chunk_size INTEGER,
     chunk_overlap INTEGER,

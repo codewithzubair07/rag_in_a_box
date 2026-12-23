@@ -196,14 +196,19 @@ embedder in the registry.
 
 Vectors of two embedding models mean nothing to each other, also if they are equally long. So the embedding model belongs to
 the index, not to the server. `search_indexes` has a row for each index, for now only one: its embedding provider, model and
-dimensions, its default chunking, its vector table and its state. Never a key or a URL. Exactly one row is active; the
+dimensions, its provider's address, its default chunking, its vector table and its state. Never a key, nor an address with a login, a query
+or a fragment. Exactly one row is active; the
 database enforces that.
 
 - **At startup**, an index without vectors takes the configured settings, while no document is written (`DocumentLock.withAllLocked`).
   So the model can change until the first vector is stored, also with documents waiting. If servers start with
   different models, the last one wins, and all use its model.
 - **Another model is configured** than the index has: questions and new documents are embedded with the index's. If that cannot
-  be used any more (its key or provider is gone), searches use keywords only and documents wait.
+  be used any more, searches use keywords only and documents wait.
+- **Another provider is configured:** the index's is called at the recorded address, and the warning says that it still gets the texts.
+  It is not called if its key is gone, or if the address may not be used (`embedding_base_url_usable`): it could not be recorded, or
+  an administrator stopped it. The server never guesses an address.
+- **The same provider at another address:** the server was moved. The configured address is used, and recorded.
 - **Other default chunking** only makes the index outdated: new documents get the current one.
 - **An index from before V8** has no settings recorded. The first start takes the configured model if any vectors are as long as
   its own. Otherwise the model stays unknown, as if it could not be used.

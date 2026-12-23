@@ -4,7 +4,7 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import org.llm4s.ragbox.config.RuntimeSettings
-import org.llm4s.ragbox.model.{CollectionMetrics, OptimizationSuggestion, QueryAnalyticsSummary, RuntimeConfig}
+import org.llm4s.ragbox.model.{CollectionMetrics, IndexInfo, OptimizationSuggestion, QueryAnalyticsSummary, RuntimeConfig}
 import org.llm4s.ragbox.registry.QueryLogRegistryBase
 import org.llm4s.ragbox.testkit.{InMemoryQueryLogRegistry, NonFinite, TestFixtures}
 import org.scalatest.flatspec.AnyFlatSpec
@@ -209,6 +209,14 @@ class SuggestionServiceSpec extends AnyFlatSpec with Matchers {
     rule.currentValue shouldBe Some(s"${TestFixtures.testAppConfig.embedding.provider}/${TestFixtures.testAppConfig.embedding.model}")
     firedTitles(healthy.copy(averageRating = Some(2.5))) should not contain title
     firedTitles(healthy.copy(averageRating = Some(2.4), averageChunksRetrieved = 3, averageChunksUsed = 3)) should not contain title
+  }
+
+  it should "name the model of the index, not the configured one" in {
+    val index = IndexInfo(1, Some("voyage"), Some("voyage-3"), None, None, true, None, None, None, Instant.EPOCH, false, true, Nil)
+    val service = SuggestionService(
+      new CraftedRegistry(healthy.copy(averageRating = Some(2.4)), Nil), TestFixtures.testAppConfig, RuntimeSettings.fixed(TestFixtures.testAppConfig), IO.pure(Some(index))
+    )
+    service.generateSuggestions().unsafeRunSync().suggestions.flatMap(_.currentValue) should contain("voyage/voyage-3")
   }
 
   "The per-collection rules" should "need at least 5 queries to the collection" in {

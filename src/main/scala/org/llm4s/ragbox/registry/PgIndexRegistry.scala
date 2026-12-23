@@ -9,10 +9,15 @@ import java.time.Instant
 import javax.sql.DataSource
 import scala.util.Using
 
-/** An embedding model. Vectors of two models cannot be compared, also if they are equally long. */
-final case class IndexEmbedding(provider: String, model: String, dimensions: Option[Int]) {
+/**
+ * An embedding model. Vectors of two models cannot be compared, also if they are equally long.
+ *
+ * @param baseUrl       where the provider is called, without anything secret; none for its default address
+ * @param baseUrlUsable whether it may be called there when another provider is configured
+ */
+final case class IndexEmbedding(provider: String, model: String, dimensions: Option[Int], baseUrl: Option[String] = None, baseUrlUsable: Boolean = true) {
 
-  /** Whether both are the same model, as far as is known. */
+  /** Whether both are the same model, as far as is known, at whatever address. */
   def matches(other: IndexEmbedding): Boolean =
     provider == other.provider && model == other.model && dimensions.zip(other.dimensions).forall(_ == _)
 
@@ -38,11 +43,13 @@ final class PgIndexRegistry(dataSource: DataSource, val vectors: String) {
 
   def current: IO[IndexRecord] = query(
     dataSource,
-    s"""SELECT embedding_provider, embedding_model, embedding_dimensions, chunking_strategy, chunk_size, chunk_overlap, created_at
-       |FROM search_indexes WHERE id = $TheIndex""".stripMargin
+    s"""SELECT embedding_provider, embedding_model, embedding_dimensions, chunking_strategy, chunk_size, chunk_overlap, created_at,
+       |  embedding_base_url, embedding_base_url_usable FROM search_indexes WHERE id = $TheIndex""".stripMargin
   ) { rs =>
     IndexRecord(
-      Option(rs.getString(2)).map(IndexEmbedding(rs.getString(1), _, Option(rs.getObject(3)).map(_ => rs.getInt(3)))),
+      Option(rs.getString(2)).map(IndexEmbedding(
+        rs.getString(1), _, Option(rs.getObject(3)).map(_ => rs.getInt(3)), Option(rs.getString(8)), rs.getBoolean(9)
+      )),
       Option(rs.getString(4)).map(ChunkingSettings(_, rs.getInt(5), rs.getInt(6))),
       rs.getTimestamp(7).toInstant
     )
@@ -63,8 +70,16 @@ final class PgIndexRegistry(dataSource: DataSource, val vectors: String) {
   private def set(embedding: IndexEmbedding, chunking: ChunkingSettings, condition: String): IO[Unit] = update(
     dataSource,
     s"""UPDATE search_indexes SET embedding_provider = ?, embedding_model = ?, embedding_dimensions = ?::integer,
-       |  chunking_strategy = ?, chunk_size = ?, chunk_overlap = ? WHERE id = $TheIndex AND $condition""".stripMargin,
-    embedding.provider, embedding.model, embedding.dimensions.map(Int.box).orNull, chunking.strategy, chunking.size, chunking.overlap
+       |  embedding_base_url = ?, embedding_base_url_usable = ?, chunking_strategy = ?, chunk_size = ?, chunk_overlap = ? WHERE id = $TheIndex AND $condition""".stripMargin,
+    embedding.provider, embedding.model, embedding.dimensions.map(Int.box).orNull,
+    embedding.baseUrl.orNull, embedding.baseUrlUsable, chunking.strategy, chunking.size, chunking.overlap
+  )
+
+  /** Record another address of the same provider. */
+  def moved(embedding: IndexEmbedding): IO[Unit] = update(
+    dataSource,
+    s"UPDATE search_indexes SET embedding_base_url = ?, embedding_base_url_usable = ? WHERE id = $TheIndex AND embedding_provider = ?",
+    embedding.baseUrl.orNull, embedding.baseUrlUsable, embedding.provider
   )
 
   /** Record that the first vectors will be of documents with this chunking. Does nothing if there are vectors. */

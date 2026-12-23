@@ -15,7 +15,7 @@ object RouteTemplates {
   val Unmatched: String = "unmatched"
 
   /** Every route: its methods and its template. `{collection}` and `{file}` can span segments. */
-  private[routes] val all: Seq[(Method, String)] = """
+  private[ragbox] val all: Seq[(Method, String)] = """
     |GET             /health
     |GET             /health/ready
     |GET             /health/live

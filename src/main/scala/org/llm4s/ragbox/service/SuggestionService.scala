@@ -17,7 +17,8 @@ import java.util.UUID
 class SuggestionService(
   queryLogRegistry: QueryLogRegistryBase,
   config: AppConfig,
-  runtime: RuntimeSettings
+  runtime: RuntimeSettings,
+  index: IO[Option[IndexInfo]] = IO.pure(None)
 ) {
 
   // Thresholds for triggering suggestions
@@ -51,7 +52,8 @@ class SuggestionService(
     for {
       summary <- queryLogRegistry.getSummary(periodStart, periodEnd)
       collectionMetrics <- getCollectionMetrics(periodStart, periodEnd)
-      configSnapshot = getCurrentConfig
+      index <- index
+      configSnapshot = getCurrentConfig(index)
       suggestions = analyzeSuggestions(summary, collectionMetrics, configSnapshot, periodStart, periodEnd, collection)
     } yield SuggestionsResponse(
       suggestions = suggestions.sortBy(s => (Severity.fromString(s.severity).map(_.priority).getOrElse(99), s.title)),
@@ -437,16 +439,16 @@ class SuggestionService(
   // Helper Methods
   // ============================================================
 
-  /** The settings in effect now: the runtime settings, and the embedding model from the configuration. */
-  private def getCurrentConfig: ConfigSnapshot = {
+  /** The settings in effect now: the runtime settings, and the embedding model of the index. */
+  private def getCurrentConfig(index: Option[IndexInfo]): ConfigSnapshot = {
     val current = runtime.current
     ConfigSnapshot(
       chunkingStrategy = current.chunkingStrategy,
       chunkSize = current.chunkSize,
       chunkOverlap = current.chunkOverlap,
       topK = current.topK,
-      embeddingProvider = config.embedding.provider,
-      embeddingModel = config.embedding.model
+      embeddingProvider = index.flatMap(_.embeddingProvider).getOrElse(config.embedding.provider),
+      embeddingModel = index.flatMap(_.embeddingModel).getOrElse(config.embedding.model)
     )
   }
 
@@ -498,9 +500,10 @@ object SuggestionService {
   def apply(
     queryLogRegistry: QueryLogRegistryBase,
     config: AppConfig,
-    runtime: RuntimeSettings
+    runtime: RuntimeSettings,
+    index: IO[Option[IndexInfo]] = IO.pure(None)
   ): SuggestionService =
-    new SuggestionService(queryLogRegistry, config, runtime)
+    new SuggestionService(queryLogRegistry, config, runtime, index)
 
   /** A service that judges the configuration file's settings. */
   def apply(queryLogRegistry: QueryLogRegistryBase, config: AppConfig): SuggestionService =

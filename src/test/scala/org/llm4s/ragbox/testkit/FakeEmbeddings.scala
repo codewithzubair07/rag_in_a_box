@@ -43,14 +43,18 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   /** The HTTP status failing calls report; None as when the provider is not reached. */
   @volatile var failingStatus: Option[String] = None
 
+  /** Where texts were sent, as provider id and base URL. */
+  val sentTo: scala.collection.concurrent.TrieMap[(String, String), Unit] = scala.collection.concurrent.TrieMap.empty
+
   /** Number of texts this instance has embedded. */
   def embeddedCount: Int = embedded.get()
 
-  private final class Provider extends EmbeddingProvider {
+  private final class Provider(config: EmbeddingProviderConfig) extends EmbeddingProvider {
     override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing || request.input.exists(failingOn)) {
       Left(EmbeddingError(failingStatus, "fake embedding provider down", Descriptor.id))
     } else {
       embedded.addAndGet(request.input.size)
+      sentTo.update((config.providerId.asString, config.baseUrl.asUrl), ())
       // Reports token usage as a real provider does, so llm4s traces the call (with its duration)
       val tokens = request.input.map(_.split("\\s+").count(_.nonEmpty)).sum
       Right(EmbeddingResponse(
@@ -74,11 +78,11 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
       context: EmbeddingConfigContext
     ): Result[EmbeddingProviderConfig] =
       if (needsKey && section.apiKey.isEmpty) Left(ConfigurationError(s"$name needs an API key"))
-      else Right(EmbeddingProviderConfig(id, BaseUrl("http://fake-embeddings.invalid"), context.modelOverride.getOrElse(ModelName(Model))))
+      else Right(EmbeddingProviderConfig(id, section.baseUrl.getOrElse(BaseUrl(DefaultUrl)), context.modelOverride.getOrElse(ModelName(Model))))
 
     override def build(config: EmbeddingProviderConfig, context: EmbeddingBuildContext): Result[EmbeddingProvider] =
       if (remainingBuildFailures.getAndDecrement() > 0) Left(ConfigurationError("fake embedding provider unavailable"))
-      else Right(new Provider)
+      else Right(new Provider(config))
   }
 
   /** A provider registry whose only embedding providers are these, registered as `openai` and `keyed`. */
@@ -86,6 +90,8 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
 }
 
 object FakeEmbeddings {
+
+  val DefaultUrl: String = "http://fake-embeddings.invalid"
 
   val Model: String = "fake-embedding"
   val Dimensions: Int = 64

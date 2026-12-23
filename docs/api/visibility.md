@@ -43,6 +43,8 @@ which is the configured one, differs (see [Changing the embedding model](/guide/
     "embeddingProvider": "openai",
     "embeddingModel": "text-embedding-3-small",
     "embeddingDimensions": 1536,
+    "embeddingBaseUrl": null,
+    "embeddingBaseUrlUsable": true,
     "chunkingStrategy": "sentence",
     "chunkSize": 800,
     "chunkOverlap": 150,
@@ -55,6 +57,10 @@ which is the configured one, differs (see [Changing the embedding model](/guide/
 ```
 
 `warnings` says what does not match, and what to do. The embedding fields are `null` while the model is not known.
+
+`embeddingBaseUrl` is where the index's provider is called while another one is configured, or `null` for its default address.
+`embeddingBaseUrlUsable` is `false` if it is not called then: its address had a login, a query or a fragment and is not
+recorded, or [its use was stopped](/guide/configuration#stop-old-provider). Only this endpoint, for administrators, and the log show the address.
 
 ## List Chunks {#chunks}
 
