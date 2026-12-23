@@ -221,7 +221,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
       // Too long to accept, and cut off before the @ when quoted
       s"https://me:${"qx77xq" * 400}@docs.example.com/a"
     )
-    val masked = "https://****@docs.example.com/a"
+    // After a `?`, the text behind the @ could also be the end of a query value
+    val masked = urls.map(url => if (url.contains('?')) "https://****" else "https://****@docs.example.com/a")
     val config = IngestionConfig(
       enabled = true,
       sources = Seq(
@@ -250,16 +251,114 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
 
     run should include(s""""documentsFailed":${urls.size}""")
     run should include("Seed URL refused by ingestion policy: URLs with embedded credentials are not allowed")
-    val listed = urls.map(_ => masked).mkString(",")
+    val listed = masked.mkString(",")
     sources should include(s""""urls":"$listed"""")
     sources should include(s""""seed-urls":"$listed"""")
-    oneShot.foreach(_ should include(s"URL '$masked' refused"))
+    oneShot.zip(masked).foreach { case (response, url) => response should include(s"URL '$url' refused") }
     val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
-    logged.count(_.contains(s"Ingestion policy refused URL '$masked'")) shouldBe urls.size
+    logged.flatMap("(?<=Ingestion policy refused URL ')https://\\*{4}[^']*".r.findFirstIn(_)) should contain theSameElementsAs masked
     ((Seq(run, sources) ++ others ++ oneShot) ++ logged ++ events.asScala.map(_.toString)).foreach { text =>
       text should not include "qx7"
       text should not include "7xq"
     }
+  }
+
+  it should "keep query values of source URLs out of the source listing, results, status, events and log, but fetch and store the full URL" in {
+    import scala.jdk.CollectionConverters._
+    // Every secret contains "qz8" or "8zq", which no suite running in parallel logs
+    val requested = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/", exchange => {
+      requested.add(exchange.getRequestURI.toString)
+      def redirect(to: String): Unit = {
+        exchange.getResponseHeaders.add("Location", to)
+        exchange.sendResponseHeaders(302, -1)
+      }
+      exchange.getRequestURI.getPath match {
+        case "/page" =>
+          val body = "<p>page</p>".getBytes("UTF-8")
+          exchange.getResponseHeaders.add("Content-Type", "text/html")
+          exchange.sendResponseHeaders(200, body.length.toLong)
+          exchange.getResponseBody.write(body)
+        case "/moved" => redirect("/page?token=qz88zq")
+        case "/refused" => redirect("https://docs.example.com/a?token=qz88zq")
+        case "/broken" => redirect("https://docs.example.com/a b?token=qz88zq")
+        case _ => exchange.sendResponseHeaders(404, -1)
+      }
+      exchange.close()
+    })
+    server.start()
+    try {
+      val site = s"http://127.0.0.1:${server.getAddress.getPort}"
+      val fetched = Seq("page", "moved", "refused", "broken", "missing").map(p => s"$site/$p?token=qz88zq&v=8zq")
+      val refused = Seq(
+        "https://docs.example.com/a?token=qz88zq&v=8zq",
+        "https://docs.example.com/a b?token=qz88zq&v=8zq"
+      )
+      val stored = new java.util.concurrent.ConcurrentLinkedQueue[(String, Map[String, String])]()
+      val orphan = "https://docs.example.com/old?token=qz88zq&v=8zq"
+      val ragService = new MockRAGService() {
+        override def upsertSourceDocument(
+          sourceId: String,
+          documentId: String,
+          content: String,
+          metadata: Map[String, String]
+        ): IO[DocumentUpsertResponse] = IO(stored.add(documentId -> metadata)).as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
+        override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(orphan))
+        override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] =
+          IO.raiseError(new RuntimeException(s"no connection to delete $documentId"))
+      }
+      val config = IngestionConfig(
+        enabled = true,
+        sources = Seq(
+          UrlSourceConfig(name = "pages", urls = fetched ++ refused),
+          WebCrawlerSourceConfig(name = "site", seedUrls = fetched ++ refused, delayMs = 0),
+          WebCrawlerSourceConfig(name = "small-site", seedUrls = fetched.take(1), delayMs = 0),
+          WebCrawlerSourceConfig(name = "refused-site", seedUrls = refused, delayMs = 0)
+        ),
+        policy = IngestionPolicyConfig(url = UrlPolicyConfig(allowedHosts = Seq("127.0.0.1"), allowPrivateNetworks = true))
+      )
+      val events = new java.util.concurrent.ConcurrentLinkedQueue[IngestionEvent]()
+      val service = IngestionService(ragService, config, e => IO(events.add(e)).void)
+      val routes = IngestionRoutes.routes(service).asAdmin.orNotFound
+      def body(method: Method, path: String): String =
+        routes.run(Request[IO](method, Uri.unsafeFromString(s"/api/v1/ingest/$path"))).flatMap(_.as[String]).unsafeRunSync()
+      def ingestUrl(json: String): String =
+        routes.run(Request[IO](Method.POST, uri"/api/v1/ingest/url").withEntity(json)).flatMap(_.as[String]).unsafeRunSync()
+
+      val log = new ListAppender[ILoggingEvent]()
+      val rootLogger = LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME).asInstanceOf[LogbackLogger]
+      log.start()
+      rootLogger.addAppender(log)
+      val (sources, responses) =
+        try {
+          IngestionScheduler.runLogged("startup", service.runAll()).unsafeRunSync()
+          (
+            body(Method.GET, "sources"),
+            Seq(body(Method.POST, "run"), body(Method.GET, "status")) ++
+              config.sources.map(s => body(Method.POST, s"run/${s.name}")) ++ (fetched ++ refused).map(url => ingestUrl(s"""{"urls": ["$url"]}""")) :+
+              ingestUrl(s"""{"urls": "${refused.head}"}""")
+          )
+        } finally rootLogger.detachAppender(log)
+
+      requested.asScala should contain allElementsOf fetched.map(_.stripPrefix(site))
+      stored.asScala.toMap.apply(fetched.head)("url") shouldBe fetched.head
+
+      val shown = (fetched ++ refused).map(_.replace("qz88zq", "****").replace("8zq", "****"))
+      sources should include(s""""urls":"${shown.mkString(",")}"""")
+      sources should include(s""""seed-urls":"${shown.mkString(",")}"""")
+      val logged = log.list.asScala.toSeq.map(e => e.getFormattedMessage + Option(e.getThrowableProxy).fold("")(ThrowableProxyUtil.asString))
+      shown.takeRight(refused.size).foreach { url =>
+        logged.exists(_.contains(s"Ingestion policy refused URL '$url'")) shouldBe true
+        responses.exists(_.contains(s"URL '$url' refused")) shouldBe true
+      }
+      responses.last should include("DecodingFailure at .urls: Wrong type, expecting 'array'")
+      logged.exists(_.contains("small-site: failed to remove 'https://docs.example.com/old?token=****&v=****'")) shouldBe true
+      ((sources +: responses) ++ logged ++ events.asScala.map(_.toString)).foreach { text =>
+        text should not include "qz8"
+        text should not include "8zq"
+      }
+    } finally server.stop(0)
   }
 
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {

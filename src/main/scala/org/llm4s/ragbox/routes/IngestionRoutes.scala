@@ -122,7 +122,7 @@ object IngestionRoutes {
         sourceType = "url",
         enabled = url.enabled,
         config = Map(
-          "urls" -> url.urls.map(UrlPolicy.maskLogin).mkString(",")
+          "urls" -> url.urls.map(UrlPolicy.maskSecrets).mkString(",")
         )
       )
     case db: DatabaseSourceConfig =>
@@ -141,7 +141,7 @@ object IngestionRoutes {
         sourceType = "web",
         enabled = web.enabled,
         config = Map(
-          "seed-urls" -> web.seedUrls.map(UrlPolicy.maskLogin).mkString(","),
+          "seed-urls" -> web.seedUrls.map(UrlPolicy.maskSecrets).mkString(","),
           "max-depth" -> web.maxDepth.toString,
           "max-pages" -> web.maxPages.toString
         )

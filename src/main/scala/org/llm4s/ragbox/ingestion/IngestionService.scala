@@ -277,7 +277,7 @@ class IngestionService(
 
   private def refusals(refused: Seq[(String, String)], documentIds: Boolean): DocumentLoader =
     FixedResultsLoader(refused.map { case (url, reason) =>
-      logger.warn(s"Ingestion policy refused URL '${UrlPolicy.maskLogin(url)}': $reason")
+      logger.warn(s"Ingestion policy refused URL '${UrlPolicy.maskSecrets(url)}': $reason")
       val error = NetworkError(s"Refused by ingestion policy: $reason", None, "ingestion-policy")
       // Naming the document keeps its previously ingested version
       if (documentIds) LoadResult.failure(url, error, documentId = url) else LoadResult.failure(url, error)
@@ -458,7 +458,9 @@ class IngestionService(
     ragService.listSourceDocumentIds(sourceId).flatMap { owned =>
       owned.filterNot(seenIds.contains).toList.traverse { id =>
         ragService.deleteDocument(id, DocumentCheck.ownedBy(sourceId)).attempt.flatTap {
-          case Left(e) => IO(logger.warn(s"$sourceId: failed to remove '$id': ${e.getMessage}"))
+          case Left(e) =>
+            // The error can quote the id too
+            IO(logger.warn(s"$sourceId: failed to remove '$id': ${e.getMessage}".replace(id, UrlPolicy.maskDocumentId(id))))
           case Right(_) => IO.unit
         }
       }.map(_.count(_.isRight))
@@ -504,7 +506,7 @@ class IngestionService(
         _ <- IO.raiseWhen(urls.isEmpty)(IngestionRequestRejected("At least one URL is required"))
         checked <- partitionUrls(urls)
         _ <- checked._2.headOption.traverse_ { case (url, reason) =>
-          IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskLogin(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
+          IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskSecrets(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
         }
         loader = UrlLoader(urls = urls, metadata = metadata + ("source" -> "api"), urlPolicy = urlPolicy)
         result <- reporting("url-ingest")(syncSource("api:url", "url-ingest", "url", loader, removeUnlisted = false, startTime))

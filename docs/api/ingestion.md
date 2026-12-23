@@ -86,6 +86,8 @@ URLs must be `http`/`https`. When `INGEST_URL_ALLOWED_HOSTS` is set (comma-separ
 link-local addresses are refused unless `INGEST_URL_ALLOW_PRIVATE_NETWORKS=true`. Refused URLs
 answer `400`.
 
+A URL with a secret in its query (`?token=...`) is [stored with its documents](#sources).
+
 ---
 
 ## Run All Sources {#run}
@@ -151,5 +153,19 @@ GET /api/v1/ingest/sources
 ]
 ```
 
-`sourceType` is `directory`, `url`, `database`, `web` or `s3`. Database passwords in
-connection URLs are masked.
+`sourceType` is `directory`, `url`, `database`, `web` or `s3`.
+
+Secrets in the listed URLs are shown as `****`, here and in the status:
+
+- `database` sources: the passwords in the connection URL.
+- `url` and `web` sources: the login, the value of every query parameter, and the fragment (after
+  the `#`). `https://docs.example.com/page?token=abc&lang=en` is listed as
+  `https://docs.example.com/page?token=****&lang=****`. When it is not clear where a secret ends,
+  more is hidden: with a port and an `@` in the query, only `https://****` is left.
+
+The log and the `400` for a refused URL hide the same parts. The full URL is still what is fetched.
+
+**Documents keep the full URL.** The id and metadata of a document from a `url` source or from
+`POST /api/v1/ingest/url`, and the `url` metadata of one from a `web` source, contain the URL with its
+query values. Everyone who can read the document can see them, also in search results. Do not use a URL
+that contains a secret, unless everyone who can read its documents may know the secret.
