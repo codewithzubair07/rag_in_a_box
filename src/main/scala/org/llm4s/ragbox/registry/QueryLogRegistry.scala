@@ -433,11 +433,6 @@ class QueryLogRegistry(dataSource: DataSource) extends QueryLogRegistryBase {
       }
     }
 
-  /**
-   * Close the registry: a no-op, since the connection pool is owned by the caller.
-   */
-  def close(): IO[Unit] = IO.unit
-
   private def rowToEntry(rs: ResultSet): QueryLogEntry = {
     val configSnapshotJson = Option(rs.getString("config_snapshot"))
     val configSnapshot = configSnapshotJson.flatMap { json =>

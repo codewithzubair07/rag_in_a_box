@@ -248,9 +248,4 @@ trait DocumentRegistry {
    * Mark sync as completed.
    */
   def markSyncComplete(): IO[Unit]
-
-  /**
-   * Close any resources.
-   */
-  def close(): IO[Unit]
 }

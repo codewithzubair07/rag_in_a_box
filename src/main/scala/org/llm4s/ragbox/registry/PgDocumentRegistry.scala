@@ -470,8 +470,6 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  override def close(): IO[Unit] = IO.unit
-
   private def rowToEntry(rs: ResultSet): DocumentEntry = {
     val metadataJson = rs.getString("metadata")
     val metadata: Map[String, String] = parse(metadataJson)

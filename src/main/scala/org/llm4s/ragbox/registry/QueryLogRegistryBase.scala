@@ -107,9 +107,4 @@ trait QueryLogRegistryBase {
       }
     all(1, Vector.empty).map(CollectionMetrics.fromEntries(_, limit))
   }
-
-  /**
-   * Close any resources.
-   */
-  def close(): IO[Unit]
 }

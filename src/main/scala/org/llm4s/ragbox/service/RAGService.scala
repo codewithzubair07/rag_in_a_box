@@ -396,19 +396,10 @@ class RAGService(
   def readinessCheck: IO[ReadinessResponse] = system.readinessCheck
 
   /**
-   * Close resources: the pipelines (each once the requests using it finish), the document
-   * registry and the chunk store. Every one is closed even if closing another fails; the first
-   * failure is re-raised with the others attached as suppressed exceptions.
+   * Close the pipelines (each once the requests using it finish) and then the document lock. The
+   * registry and the chunk store hold nothing: the connection pool is the caller's.
    */
-  def close(): IO[Unit] =
-    List(pipelines.close, documentRegistry.close(), chunkStore.close(), documentLock.close())
-      .traverse(_.attempt)
-      .flatMap { results =>
-        results.collect { case Left(e) => e } match {
-          case Nil => IO.unit
-          case first :: rest => IO(rest.foreach(first.addSuppressed)) *> IO.raiseError(first)
-        }
-      }
+  def close(): IO[Unit] = pipelines.close.guarantee(documentLock.close())
 }
 
 object RAGService {

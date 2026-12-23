@@ -118,8 +118,6 @@ class PgCollectionConfigRegistry(dataSource: DataSource) extends CollectionConfi
     }
   }
 
-  override def close(): IO[Unit] = IO.unit
-
   private def rowToConfig(rs: ResultSet): CollectionChunkingConfig = {
     val fileTypeJson = Option(rs.getString("file_type_strategies")).getOrElse("{}")
     val fileTypeStrategies: Map[String, String] = parse(fileTypeJson)

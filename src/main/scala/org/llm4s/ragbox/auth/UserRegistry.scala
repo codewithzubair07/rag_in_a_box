@@ -243,11 +243,6 @@ class UserRegistry(dataSource: DataSource) {
     }
   }
 
-  /**
-   * Nothing to close: the connection pool is owned by the caller.
-   */
-  def close(): IO[Unit] = IO.unit
-
   private def rowToUser(rs: ResultSet): User = {
     User(
       id = rs.getInt("id"),

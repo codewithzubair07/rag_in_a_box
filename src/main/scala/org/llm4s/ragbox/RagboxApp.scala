@@ -170,16 +170,16 @@ object RagboxApp {
       logger <- Resource.eval(Slf4jLogger.create[IO])
       // The ones ragService reads, when the caller built it with them (as Main does); otherwise new
       runtimeConfigManager <- runtimeConfigManager.fold(
-        Resource.make(RuntimeConfigManager(config, pool))(_.close())
+        Resource.eval(RuntimeConfigManager(config, pool))
       )(Resource.pure(_))
       // Pick up settings changed through other replicas
       _ <- runtimeConfigManager.refreshPeriodically()
       collectionConfigRegistry <- collectionConfigRegistry.fold(
-        Resource.make(PgCollectionConfigRegistry(pool))(_.close())
+        Resource.eval(PgCollectionConfigRegistry(pool))
       )(Resource.pure(_))
-      queryLogRegistry <- Resource.make(QueryLogRegistry(pool))(_.close())
-      userRegistry <- Resource.make(UserRegistry(pool))(_.close())
-      tokenRegistry <- Resource.make(AccessTokenRegistry(pool))(_.close())
+      queryLogRegistry <- Resource.eval(QueryLogRegistry(pool))
+      userRegistry <- Resource.eval(UserRegistry(pool))
+      tokenRegistry <- Resource.eval(AccessTokenRegistry(pool))
       _ <- Resource.eval(warnOfRestrictedAdmins(tokenRegistry, logger))
       authService <- Resource.eval(AuthService(userRegistry, config.security.auth))
       hub <- Resource.eval(BroadcastHub.create)

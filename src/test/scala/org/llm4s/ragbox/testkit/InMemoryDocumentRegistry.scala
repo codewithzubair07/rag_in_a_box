@@ -85,8 +85,6 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def markSyncComplete(): IO[Unit] =
     IO { lastSyncTime = Some(Instant.now()) }
 
-  override def close(): IO[Unit] = IO.unit
-
   // ============================================================
   // Test Helper Methods
   // ============================================================

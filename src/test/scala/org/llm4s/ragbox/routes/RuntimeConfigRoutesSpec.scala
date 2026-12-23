@@ -25,7 +25,7 @@ class RuntimeConfigRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFix
       val db = freshDatabase(pg)
       (for {
         ds <- pool(db)
-        manager <- Resource.make(RuntimeConfigManager(testConfig(db), ds))(_.close())
+        manager <- Resource.eval(RuntimeConfigManager(testConfig(db), ds))
       } yield RuntimeConfigRoutes.routes(manager).asPrincipal(principal).orNotFound)
         .use(f).timeout(60.seconds).unsafeRunSync()
     }

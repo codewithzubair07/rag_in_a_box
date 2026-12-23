@@ -138,7 +138,6 @@ class AnalyticsRoutesSpec extends AnyFlatSpec with Matchers {
       }
     }
 
-    override def close() = IO.unit
   }
 
   private def createRoutes(): (HttpRoutes[IO], MockQueryLogRegistry) = {

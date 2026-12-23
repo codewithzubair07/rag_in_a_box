@@ -200,11 +200,6 @@ class InMemoryQueryLogRegistry extends QueryLogRegistryBase {
     }
   }
 
-  /**
-   * Close the registry (no-op for in-memory).
-   */
-  override def close(): IO[Unit] = IO.unit
-
   // ============================================================
   // Test Helper Methods
   // ============================================================
