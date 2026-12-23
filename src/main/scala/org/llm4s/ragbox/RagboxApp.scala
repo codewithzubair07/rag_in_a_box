@@ -12,7 +12,8 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionLock, IngestionScheduler, IngestionService}
-import org.llm4s.ragbox.middleware.{Authenticator, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
+import org.llm4s.ragbox.metrics.AppMetrics
+import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
 import org.llm4s.ragbox.registry.{ChatSessionRegistry, ExperimentRegistry, PgCollectionConfigRegistry, QueryLogRegistry}
 import org.llm4s.ragbox.routes._
 import org.llm4s.ragbox.routes.WebSocketRoutes.BroadcastHub
@@ -43,6 +44,7 @@ final class RagboxApp private (
   val ingestionService: IngestionService,
   val hub: BroadcastHub,
   val oidc: Option[RagboxApp.Oidc],
+  val metrics: Option[AppMetrics],
   queryLogRegistry: QueryLogRegistry,
   routes: RagboxApp.Routes,
   limiters: RateLimitMiddleware.Limiters,
@@ -58,8 +60,8 @@ final class RagboxApp private (
    * The complete HTTP app: public routes, then every other route behind the [[authenticator]].
    * Errors any route raises are turned into responses by [[ErrorHandling]].
    * Outside the authenticator, from the inside out: rate limits (so failed authentication is
-   * limited too), the request-size limit, CORS, request logging (credentials redacted) and the
-   * removal of untrusted identity headers.
+   * limited too), the request-size limit, CORS, request logging (credentials redacted), the
+   * removal of untrusted identity headers and, when enabled, request metrics.
    */
   def httpApp(wsb: WebSocketBuilder2[IO]): HttpApp[IO] = {
     // Errors raised by any route (or the authenticator) become ErrorResponses here
@@ -84,14 +86,19 @@ final class RagboxApp private (
       else CORS.policy.withAllowOriginHostCi(origin => cors.allows(origin.toString))(limited)
 
     // Identity headers only count in trusted-proxy mode; otherwise nothing downstream sees them
-    Authenticator.stripIdentityHeaders(config.security.auth.trustedProxyHeaders)(
+    val app = Authenticator.stripIdentityHeaders(config.security.auth.trustedProxyHeaders)(
       RequestLogger(httpLogger)(withCors)
     )
+    metrics.fold(app)(HttpMetrics(_)(app))
   }
 
+  /** What the metrics port (`METRICS_PORT`) serves: `GET /metrics`, without sign-in, and nothing else. */
+  def metricsApp: Option[HttpApp[IO]] = metrics.map(MetricsRoutes.routes(_).orNotFound)
+
   /**
-   * Background work: the ingestion schedule, expired OAuth session/state cleanup and, when a
-   * retention age is configured, the deletion of old query log entries.
+   * Background work: the ingestion schedule, expired OAuth session/state cleanup, reading what the
+   * metrics need from the database and, when a retention age is configured, the deletion of old
+   * query log entries.
    * Runs until `supervisor` is released. (The rate limiters bound and expire their own entries.)
    */
   def startBackgroundTasks(supervisor: Supervisor[IO]): IO[Unit] = {
@@ -119,7 +126,8 @@ final class RagboxApp private (
         logger.info(s"Query log entries older than $days day(s) are deleted daily")
     }
 
-    startScheduler *> sessionCleanup *> queryLogCleanup
+    startScheduler *> sessionCleanup *> queryLogCleanup *>
+      metrics.traverse_(m => supervisor.supervise(m.refreshPeriodically(ragService)))
   }
 }
 
@@ -157,6 +165,7 @@ object RagboxApp {
    *                       Ember client
    * @param runtimeConfigManager the runtime settings `ragService` reads (created when not given)
    * @param collectionConfigRegistry the collection chunking configs `ragService` reads (created when not given)
+   * @param metrics the metrics `ragService` reports to (created when not given, if metrics are enabled)
    */
   def resource(
     config: AppConfig,
@@ -164,7 +173,8 @@ object RagboxApp {
     ragService: RAGService,
     oidcHttpClient: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build,
     runtimeConfigManager: Option[RuntimeConfigManager] = None,
-    collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None
+    collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None,
+    metrics: Option[AppMetrics] = None
   ): Resource[IO, RagboxApp] =
     for {
       logger <- Resource.eval(Slf4jLogger.create[IO])
@@ -195,12 +205,13 @@ object RagboxApp {
       oidc <- oidcComponents(config, pool, oidcHttpClient)
       limiters <- Resource.eval(RateLimitMiddleware.createLimiters(RateLimitMiddleware.Config.from(config.production.rateLimit)))
     } yield {
+      val appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
       val public: HttpRoutes[IO] = Seq(
         Some(HealthRoutes.routes(ragService)),
         Some(AuthRoutes.publicRoutes(authService, config.security)),
         oidc.map(o => OAuthRoutes(o.service, o.config.session, o.config.stateTtl).routes),
         Some(StaticRoutes.routes),
-        Option.when(config.metrics.enabled && !config.metrics.requireAuth)(MetricsRoutes.routes(ragService))
+        appMetrics.filterNot(_ => config.metrics.requireAuth).map(MetricsRoutes.routes)
       ).flatten.reduce(_ <+> _)
 
       // Order matters where paths overlap (e.g. /collections/...): same order as before
@@ -221,11 +232,11 @@ object RagboxApp {
         TokenRoutes.routes(tokenRegistry),
         PrincipalRoutes.routes(ragService.principals),
         CollectionPermissionRoutes.routes(ragService.collections, ragService.principals)
-      ) ++ Option.when(config.metrics.enabled && config.metrics.requireAuth)(MetricsRoutes.authedRoutes(ragService))
+      ) ++ appMetrics.filter(_ => config.metrics.requireAuth).map(MetricsRoutes.authedRoutes)
       ).reduce(_ <+> _)
 
       new RagboxApp(
-        config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc,
+        config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc, appMetrics,
         queryLogRegistry, Routes(public, authed), limiters, logger
       )
     }

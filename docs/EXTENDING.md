@@ -27,8 +27,9 @@ org/llm4s/ragbox/
 ├── db/                     # ConnectionPool (the shared HikariCP pool), Migrations (Flyway)
 ├── ingestion/              # IngestionConfig (sources), IngestionService (per-source sync),
 │                           # IngestionScheduler, IngestionPolicy (path and URL policy)
+├── metrics/                # AppMetrics (the server's Prometheus registry)
 ├── middleware/             # Authenticator, RateLimitMiddleware, RequestSizeMiddleware,
-│                           # RequestLogger, ClientIp
+│                           # RequestLogger, HttpMetrics, ClientIp
 ├── model/                  # Request/response types and JSON codecs
 ├── registry/               # Document, collection-config, query-log, chat-session and
 │                           # experiment registries (PostgreSQL)
@@ -177,11 +178,12 @@ endpoint, to `public` as an `HttpRoutes[IO]`). Notes:
   other exception a generic 500 (logged, never echoed). Use `Params` for query parameters, so a
   bad value is a 400 naming the parameter.
 - Add the path to `admin-ui/public/openapi.yaml`; the build checks that every route is
-  documented there.
+  documented there. Add its template to `routes/RouteTemplates` too, for the metrics; the same test
+  checks that.
 
 ### 5. Middleware
 
-Middleware is assembled in `RagboxApp.httpApp`. From the outside in: identity-header
+Middleware is assembled in `RagboxApp.httpApp`. From the outside in: request metrics, identity-header
 stripping, request logging (credentials redacted), CORS, the request-size limit, rate limits,
 then the public routes and the authenticator in front of every other route. Wrap the routes at
 the appropriate layer there; for example, a response header for every API response:

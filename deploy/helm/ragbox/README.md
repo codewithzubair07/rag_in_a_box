@@ -79,6 +79,7 @@ See [values.yaml](values.yaml) for the full list of configurable parameters.
 | `config.rateLimit.loginMaxAttempts` | Failed logins per IP and per username per window | `10` |
 | `config.queryLog.retentionDays` | Delete query log entries (questions and user ids) older than this many days | kept forever |
 | `config.metrics.requireAuth` | `/metrics` for administrators only | `true` |
+| `config.metrics.port` | Also serve `/metrics` without sign-in on this container port | off |
 | `ingress.enabled` | Enable ingress | `false` |
 | `ingestion.*` | Ingestion settings (`INGEST_DIR`, `INGEST_SCHEDULE`, `INGEST_URL_ALLOWED_HOSTS`, ...) | unset |
 | `extraEnv` / `extraEnvFrom` | Extra variables / envFrom sources for the server and the migration job | `[]` |
@@ -258,10 +259,21 @@ Cross-origin browser access is off by default (the admin UI is same-origin); lis
 
 ### Metrics
 
-`/metrics` is for administrators only (`config.metrics.requireAuth: true`). The
-`prometheus.io/*` pod annotations cannot send credentials: either scrape with a bearer
+`/metrics` is for administrators only (`config.metrics.requireAuth: true`): scrape it with a bearer
 credential (the API key or an admin-scoped `rat_` token, e.g. in a ServiceMonitor's
-`authorization`), or set `requireAuth: false` and keep `/metrics` off the public ingress.
+`authorization`). For a Prometheus that finds pods by their annotations, which cannot send
+credentials, turn on the separate metrics port:
+
+```yaml
+config:
+  metrics:
+    port: 9090
+```
+
+It serves `/metrics` without sign-in and nothing else, and the chart points the `prometheus.io/*` pod
+annotations at it (without the port, they are set only with `requireAuth: false`). The port is not
+in the Service or the ingress. Keep it inside the cluster, with a NetworkPolicy if other workloads
+should not read it: the metrics show collection names.
 
 ## Upgrading
 

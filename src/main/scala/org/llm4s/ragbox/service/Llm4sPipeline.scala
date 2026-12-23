@@ -3,10 +3,11 @@ package org.llm4s.ragbox.service
 import org.llm4s.chunking.{ChunkerFactory, DocumentChunker}
 import org.llm4s.config.NamedProviderConfig
 import org.llm4s.error.ConfigurationError
-import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
+import org.llm4s.llmconnect.{EmbeddingClient, LLMClient, LlmClientOptions}
 import org.llm4s.llmconnect.config.{EmbeddingModelConfig, EmbeddingProviderConfig, ProviderConfig}
 import org.llm4s.llmconnect.model.{AssistantMessage, Message, UserMessage}
 import org.llm4s.llmconnect.spi.{EmbeddingBuildContext, EmbeddingConfigContext, EmbeddingProviderSection, ProviderBuildContext, ProviderConfigContext, ProviderRegistry}
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RAGConfig
 import org.llm4s.rag.permissions.SearchIndex
@@ -32,11 +33,15 @@ object Llm4sPipeline {
    * Build the answer LLM client: resolve the configured provider id through the registry, let its
    * descriptor turn ragbox's settings into the provider's config, then build the client. llm4s's
    * clients send one request per call, so it is wrapped in a [[ReliableClient]] (retries with
-   * backoff, and a circuit breaker).
+   * backoff, and a circuit breaker). Both report to `metrics`.
    *
    * @return the client and the provider config it was built from, or the reason it could not be built
    */
-  def llmClient(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): Result[(LLMClient, ProviderConfig)] = {
+  def llmClient(
+    config: AppConfig,
+    registry: ProviderRegistry,
+    metrics: MetricsCollector = MetricsCollector.noop
+  )(using ModelRegistryService): Result[(LLMClient, ProviderConfig)] = {
     val id = registry.canonicalId(config.llm.providerId)
     val apiKey = config.apiKeys.getKey(id.asString)
     for {
@@ -53,8 +58,8 @@ object Llm4sPipeline {
         apiKey = apiKey.map(key => ApiKey(key.reveal))
       )
       providerConfig <- descriptor.buildConfig(section, ProviderConfigContext.of(id.asString))
-      client <- descriptor.build(providerConfig, ProviderBuildContext.of())
-    } yield (ReliableClient(client, id.asString, ReliabilityConfig.default), providerConfig)
+      client <- descriptor.build(providerConfig, ProviderBuildContext.of(LlmClientOptions(metrics)))
+    } yield (ReliableClient(client, id.asString, ReliabilityConfig.default).withMetrics(metrics), providerConfig)
   }
 
   /**

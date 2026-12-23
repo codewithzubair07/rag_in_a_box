@@ -158,6 +158,7 @@ paths:
       description: |
         Auth: admin by default (`METRICS_REQUIRE_AUTH=true`); public when
         `METRICS_REQUIRE_AUTH=false`. Not served at all when `METRICS_ENABLED=false`.
+        Also served without sign-in on `METRICS_PORT`, when that is set.
       responses:
         '200':
           description: Metrics in the Prometheus text format

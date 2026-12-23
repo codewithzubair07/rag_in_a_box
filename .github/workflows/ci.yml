@@ -392,6 +392,24 @@ jobs:
           grep -q 'name: JAVA_TOOL_OPTIONS' /tmp/job.yaml
           grep -q 'name: ragbox-extra-env' /tmp/job.yaml
 
+      - name: Lint and render chart with and without the metrics port
+        run: |
+          set -euo pipefail
+          common="--set secrets.security.jwtSecret=ci-jwt-secret-0123456789abcdef0123456789 --set secrets.security.adminPassword=ci-admin-password --set postgresql.auth.password=ci-db-password"
+          # Off, /metrics needs credentials, which an annotation cannot give
+          helm template ragbox deploy/helm/ragbox $common > /tmp/defaults.yaml
+          if grep -E 'prometheus.io|METRICS_PORT' /tmp/defaults.yaml; then
+            echo "default render contains scrape annotations or a metrics port"; exit 1
+          fi
+          helm lint deploy/helm/ragbox $common --set config.metrics.port=9090
+          helm template ragbox deploy/helm/ragbox $common --set config.metrics.port=9090 > /tmp/metrics.yaml
+          grep -q 'prometheus.io/port: "9090"' /tmp/metrics.yaml
+          grep -q 'METRICS_PORT: "9090"' /tmp/metrics.yaml
+          grep -q 'containerPort: 9090' /tmp/metrics.yaml
+          # Not reachable through the Service
+          helm template ragbox deploy/helm/ragbox $common --set config.metrics.port=9090 --show-only templates/service.yaml > /tmp/service.yaml
+          if grep -E '9090|metrics' /tmp/service.yaml; then echo "the Service has the metrics port"; exit 1; fi
+
   # Install the Python SDK and run its tests (HTTP mocked with `responses`)
   python-sdk:
     name: Python SDK (${{ matrix.python-version }})

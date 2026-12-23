@@ -67,9 +67,11 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
    rate limiters) and assembles the routes; `RagboxApp.httpApp` is what Ember serves. Tests
    build the same `RagboxApp` over a Testcontainers database, so they exercise the real stack.
    It also starts the periodic check for runtime settings changed on other replicas.
-7. The Ember server starts listening.
+7. The Ember server starts listening; before it, with `METRICS_PORT`, a second one that serves only
+   `/metrics`, without sign-in.
 8. Background tasks start under a `Supervisor`: startup ingestion if configured, the ingestion
-   schedule and OAuth session cleanup. None of them holds up the others or readiness.
+   schedule, OAuth session cleanup and, for metrics, reading the index's size and the readiness.
+   None of them holds up the others or readiness.
 
 On shutdown the server stops first: it accepts no new connections and waits up to
 `SHUTDOWN_TIMEOUT_SECONDS` for open ones. Then the background tasks are cancelled, the periodic
@@ -80,6 +82,8 @@ no delay for load balancers in the server; the Kubernetes deployments have a `pr
 
 `RagboxApp.httpApp`, from the outside in:
 
+0. **Request metrics** (`middleware/HttpMetrics`), when metrics are enabled: labelled with the
+   template of the route (`routes/RouteTemplates`), never the path.
 1. **Identity-header stripping**: `X-User-Id`, `X-Group-Ids` and `X-Admin` are removed unless
    `AUTH_TRUSTED_PROXY_HEADERS=true`.
 2. **Request logger**: method, path, status and latency; credentials are redacted;
@@ -149,6 +153,14 @@ collections, documents and chat sessions they may see, and get 404 for the rest.
 returns chunks from collections whose `queryableBy` admits them and documents whose `readableBy`
 does. Administrators query unrestricted. The document endpoints apply the same rule to registry
 entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
+
+## Metrics
+
+`metrics/AppMetrics` is a server's Prometheus registry, which llm4s's `PrometheusMetrics` reports the
+model calls to as well. It belongs to the `RagboxApp`, so one JVM can run several. A scrape reads
+memory only: a background task reads what needs the database. Labels come from fixed sets or the
+configuration, never from a request, and collection names are limited. The metrics are documented in
+`docs/api/health.md`; `MetricsStackSpec` compares that list with `/metrics`.
 
 ## RAG pipeline
 

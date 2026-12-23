@@ -72,6 +72,12 @@ final case class AppConfig(
       errors += s"ALLOWED_ORIGINS entry '$o' is not an origin (expected e.g. https://app.example.com or *)"
     }
 
+    metrics.port.foreach { port =>
+      if (port < 1 || port > 65535) errors += s"METRICS_PORT must be between 1 and 65535 (got $port)"
+      if (port == server.port) errors += s"METRICS_PORT must not be the server's own port ($port)"
+      if (!metrics.enabled) errors += "METRICS_PORT needs METRICS_ENABLED=true"
+    }
+
     // Rate limiting
     production.rateLimit.trustedProxyErrors.foreach(errors += _)
     if (production.rateLimit.maxRequests < 1) {
@@ -543,7 +549,8 @@ final case class SecurityConfig(
  */
 final case class MetricsConfig(
   enabled: Boolean,
-  requireAuth: Boolean = true  // serve /metrics to administrators only (e.g. Bearer API_KEY)
+  requireAuth: Boolean = true, // serve /metrics to administrators only (e.g. Bearer API_KEY)
+  port: Option[Int] = None     // also serve it, without sign-in, on this port and nothing else there
 )
 
 /**
@@ -776,7 +783,8 @@ object AppConfig {
       metrics = MetricsConfig(
         enabled = Try(config.getBoolean("metrics.enabled")).getOrElse(false),
         // Not wrapped in Try: an invalid METRICS_REQUIRE_AUTH must not silently expose /metrics
-        requireAuth = !config.hasPath("metrics.require-auth") || config.getBoolean("metrics.require-auth")
+        requireAuth = !config.hasPath("metrics.require-auth") || config.getBoolean("metrics.require-auth"),
+        port = getOptionalString(config, "metrics.port").map(_ => config.getInt("metrics.port"))
       ),
       production = ProductionConfig(
         rateLimit = RateLimitConfig(

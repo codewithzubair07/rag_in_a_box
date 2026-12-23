@@ -3,6 +3,7 @@ package org.llm4s.ragbox.testkit
 import cats.effect.{IO, Resource}
 import com.dimafeng.testcontainers.GenericContainer
 import com.dimafeng.testcontainers.scalatest.TestContainerForAll
+import org.llm4s.metrics.MetricsCollector
 import org.llm4s.rag.permissions.{CollectionConfig, CollectionPath, UserAuthorization}
 import org.llm4s.rag.permissions.pg.PgSearchIndex
 import com.zaxxer.hikari.HikariDataSource
@@ -168,7 +169,8 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
     db: DatabaseConfig,
     embeddings: FakeEmbeddings = FakeEmbeddings(),
     llm: Option[FakeLLM] = None,
-    configure: AppConfig => AppConfig = identity
+    configure: AppConfig => AppConfig = identity,
+    llmMetrics: MetricsCollector = MetricsCollector.noop
   ): Resource[IO, LiveService] = {
     val config = configure(testConfig(db, llm))
     for {
@@ -177,7 +179,7 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
       collections <- Resource.eval(PgCollectionConfigRegistry(ds))
       index <- searchIndex(ds, db)
       service <- Resource.make(
-        RAGService.create(config, ds, index, registryFor(embeddings, llm), Some(runtime), Some(collections))
+        RAGService.create(config, ds, index, registryFor(embeddings, llm), Some(runtime), Some(collections), llmMetrics = llmMetrics)
       )(_.close())
     } yield LiveService(service, runtime, collections, ds)
   }
@@ -217,5 +219,5 @@ final case class LiveService(
   service: RAGService,
   runtime: RuntimeConfigManager,
   collectionConfigs: PgCollectionConfigRegistry,
-  dataSource: javax.sql.DataSource
+  dataSource: HikariDataSource
 )
