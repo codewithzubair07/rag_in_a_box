@@ -27,7 +27,8 @@ class AdvisoryLockSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         locked <- AdvisoryLock.waitFor(ds, Key, 10.millis).use { conn =>
           // In a failed transaction every statement fails, the unlock too, but the session lives on
           backend(conn) <* IO.blocking {
-            conn.setAutoCommit(false)
+            // Not setAutoCommit: Hikari resets that in close(), which fails if the eviction closed the connection first
+            conn.createStatement().execute("BEGIN")
             conn.createStatement().execute("SELECT no_such_column")
           }.attempt.map(_.isLeft shouldBe true)
         }
