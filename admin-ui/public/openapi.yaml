@@ -2655,6 +2655,8 @@ paths:
         Server messages are JSON `{"type", "payload", "timestamp"}` (types `ingestion_progress`
         and `stats_update`) and are sent to administrators only; other clients stay connected and
         receive just the WebSocket ping. Client messages are ignored.
+        The credentials are checked again every 30 seconds: the server closes the connection with
+        code 3000 when they are no longer valid, and applies a gained or lost administrator role.
         A handshake with an `Origin` header must come from the server's own origin or an origin in
         `ALLOWED_ORIGINS` (403 otherwise); clients without `Origin` are unaffected.
       security:

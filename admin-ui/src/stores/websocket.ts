@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { getApiKey, getAuthToken } from '@/api/credentials'
+import { notifyUnauthorized } from '@/api/unauthorized'
 
 // Message shapes sent by the backend's WebSocketRoutes (`/ws`)
 export interface WebSocketMessage {
@@ -31,6 +32,9 @@ export function reconnectDelay(attempt: number, baseMs = 1000, maxMs = 30000): n
 }
 
 export const MAX_RECONNECT_ATTEMPTS = 10
+
+/** Close code of the server's `/ws` for credentials that are no longer valid. */
+export const UNAUTHORIZED_CLOSE_CODE = 3000
 
 /**
  * `/ws` URL. Browsers can't set headers on a WebSocket handshake, so a stored
@@ -96,11 +100,15 @@ export const useWebSocketStore = defineStore('websocket', () => {
         }
       }
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         // Ignore close events from a socket we've already replaced
         if (ws !== socket) return
         connected.value = false
         ws = null
+        // Like a 401 from the API, unless another tab has logged in again since: then just reconnect
+        if (event.code === UNAUTHORIZED_CLOSE_CODE && buildWebSocketUrl(protocol, window.location.host) === wsUrl) {
+          notifyUnauthorized()
+        }
         if (!manuallyClosed) scheduleReconnect()
       }
 

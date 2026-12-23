@@ -578,6 +578,9 @@ After the same upgrade, check that:
 - no ingester or script depends on an access token of a user you are about to delete: deleting a user
   now also deletes the [access tokens they created](/guide/access-tokens#deleted-users) (it used to
   fail with a `500`).
+- WebSocket (`/ws`) clients expect the server to close the connection with code `3000` when their
+  credentials expire or are revoked; it used to stay open. See
+  [Who receives what](/api/websocket#who-receives-what).
 - API clients send a `topK` of at most 100 with a search or query; a larger one is now a `400`.
 - `RAG_TOP_K` (or `rag.search.top-k`) is between 1 and 100; the server no longer starts with another
   value, even where a `topK` saved in the runtime settings overrides it.

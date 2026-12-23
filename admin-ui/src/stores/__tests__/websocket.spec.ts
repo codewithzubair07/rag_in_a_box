@@ -1,7 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { useWebSocketStore, reconnectDelay, buildWebSocketUrl, MAX_RECONNECT_ATTEMPTS } from '../websocket'
+import {
+  useWebSocketStore,
+  reconnectDelay,
+  buildWebSocketUrl,
+  MAX_RECONNECT_ATTEMPTS,
+  UNAUTHORIZED_CLOSE_CODE,
+} from '../websocket'
 import { setApiKey, setAuthToken } from '@/api/credentials'
+import { setUnauthorizedHandler } from '@/api/unauthorized'
 
 class FakeWebSocket {
   static CONNECTING = 0
@@ -12,7 +19,7 @@ class FakeWebSocket {
 
   readyState = FakeWebSocket.CONNECTING
   onopen: (() => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((e: { code: number }) => void) | null = null
   onerror: (() => void) | null = null
   onmessage: ((e: { data: string }) => void) | null = null
 
@@ -25,14 +32,14 @@ class FakeWebSocket {
     this.onopen?.()
   }
 
-  serverClose() {
+  serverClose(code = 1006) {
     this.readyState = FakeWebSocket.CLOSED
-    this.onclose?.()
+    this.onclose?.({ code })
   }
 
   close() {
     this.readyState = FakeWebSocket.CLOSED
-    this.onclose?.()
+    this.onclose?.({ code: 1005 })
   }
 }
 
@@ -91,6 +98,32 @@ describe('websocket store', () => {
     expect(FakeWebSocket.instances).toHaveLength(2)
     FakeWebSocket.instances[1].open()
     expect(store.reconnectAttempts).toBe(0)
+  })
+
+  it('reports credentials that are no longer valid like a 401, but not ones already replaced', () => {
+    const onUnauthorized = vi.fn(() => store.disconnect()) // as App.vue does when the login is gone
+    setUnauthorizedHandler(onUnauthorized)
+    setAuthToken('old.jwt')
+    const store = useWebSocketStore()
+    store.connect()
+    FakeWebSocket.instances[0].open()
+    FakeWebSocket.instances[0].serverClose()
+    expect(onUnauthorized).not.toHaveBeenCalled()
+
+    // Another tab logged in again: carry on with the new token
+    vi.advanceTimersByTime(30000)
+    FakeWebSocket.instances[1].open()
+    setAuthToken('new.jwt')
+    FakeWebSocket.instances[1].serverClose(UNAUTHORIZED_CLOSE_CODE)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(30000)
+    expect(FakeWebSocket.instances[2].url).toContain('new.jwt')
+
+    FakeWebSocket.instances[2].open()
+    FakeWebSocket.instances[2].serverClose(UNAUTHORIZED_CLOSE_CODE)
+    expect(onUnauthorized).toHaveBeenCalledOnce()
+    localStorage.clear()
+    setUnauthorizedHandler(null)
   })
 
   it('does not reconnect after a manual disconnect', () => {

@@ -376,8 +376,8 @@ await client.upsertDocument(
 
 ### Monitoring
 
-- `lastUsedAt` is updated every time the token authenticates a request; check it to identify
-  unused tokens
+- `lastUsedAt` is updated every time the token authenticates a request, and every 30 seconds while
+  a [WebSocket](/api/websocket) is open with it; check it to identify unused tokens
 - Review token list regularly
 - Revoke tokens for departed team members
 

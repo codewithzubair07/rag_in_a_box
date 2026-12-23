@@ -38,9 +38,22 @@ Every message below goes to **administrators only** (admin users, the `API_KEY`,
 the `admin` scope, and everyone in `open` mode without an `API_KEY`): they carry source names, error
 messages and totals over every collection, which the REST API also shows to administrators only.
 
-Any other authenticated client may connect and stays connected, but receives only the ping. Whether
-a client is an administrator is decided when it connects; a change of its rights applies from its
-next connection.
+Any other authenticated client may connect and stays connected, but receives only the ping.
+
+The server checks the credentials the client connected with again **every 30 seconds**, with the
+ping, by the same rules as any request:
+
+- No longer valid (the user was deleted, their password was changed or reset, the JWT or SSO session
+  expired or was logged out, the access token was revoked, expired or deleted with its user): the
+  server closes the connection with code **`3000`** and the reason `Unauthorized`. Do not reconnect
+  with the same credentials; the admin UI goes to its login page.
+- Valid, but the client has become or is no longer an administrator: it gets the messages, or stops
+  getting them, on the same connection.
+- Not checkable, because the database does not answer: the connection stays open, but gets no
+  messages until a check succeeds. Messages sent meanwhile are lost.
+
+So a client that loses its rights can receive messages for up to 30 seconds, or 40 if the database is
+slow to answer. For an access token, each check counts as a use (`lastUsedAt`).
 
 With several servers, these messages reach only the clients connected to the server that runs the
 ingestion; the others receive nothing about it.

@@ -317,7 +317,9 @@ sessions and login states are removed periodically.
 `GET /ws` streams `ingestion_progress` and `stats_update` messages to administrators (other
 clients may connect but receive no messages). It needs the same
 authentication as the API: the session cookie works in oauth mode; otherwise pass the JWT, API
-key or access token as `?access_token=` (only accepted on `/ws`).
+key or access token as `?access_token=` (only accepted on `/ws`). The credentials are checked again
+every 30 seconds while the connection is open: see
+[Who receives what](/api/websocket#who-receives-what).
 
 Browsers send the cookie on cross-site WebSocket handshakes too, so a handshake from a browser
 page is only accepted from the server's own origin or an origin in `ALLOWED_ORIGINS`; others get

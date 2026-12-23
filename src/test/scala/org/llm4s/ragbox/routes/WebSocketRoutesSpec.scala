@@ -1,7 +1,8 @@
 package org.llm4s.ragbox.routes
 
-import cats.effect.IO
+import cats.effect.{Deferred, IO, Ref}
 import cats.effect.std.Queue
+import cats.effect.testkit.TestControl
 import cats.effect.unsafe.implicits.global
 import fs2.Stream
 import io.circe.parser.parse
@@ -11,6 +12,7 @@ import org.http4s.server.websocket.{WebSocketBuilder2, WebSocketTestSupport}
 import org.http4s.websocket.WebSocketFrame
 import org.llm4s.ragbox.config.CorsConfig
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionResult}
+import org.llm4s.ragbox.middleware.Authenticator.AuthFailure
 import org.llm4s.ragbox.routes.WebSocketRoutes.BroadcastHub
 import org.llm4s.ragbox.auth.Principal
 import org.llm4s.ragbox.testkit.TestAuth
@@ -24,7 +26,8 @@ import scala.concurrent.duration._
 
 /**
  * The `/ws` endpoint and its broadcast hub. The handshake's authentication is covered by the
- * stack specs (`AuthStackSpec`), and the `Origin` rules by `SecurityHardeningStackSpec`.
+ * stack specs (`AuthStackSpec`), the `Origin` rules by `SecurityHardeningStackSpec`, and changed
+ * credentials of every kind by `WebSocketRecheckSpec`.
  */
 class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
 
@@ -32,10 +35,16 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
   private type Client = WebSocketTestSupport.ServerSide[IO]
 
   /** Open `/ws` on `hub` the way the server would, without a network connection. */
-  private def connect(hub: BroadcastHub, origin: Option[String] = None, principal: Principal = TestAuth.Admin): IO[Either[Status, Client]] =
+  private def connect(
+    hub: BroadcastHub,
+    origin: Option[String] = None,
+    principal: Principal = TestAuth.Admin,
+    check: Option[IO[Either[AuthFailure, Principal]]] = None
+  ): IO[Either[Status, Client]] =
     for {
       wsb <- WebSocketBuilder2[IO]
-      routes = WebSocketRoutes.routes(wsb, hub, CorsConfig(allowedOrigins = Seq.empty, allowAllOrigins = false)).asPrincipal(principal)
+      cors = CorsConfig(allowedOrigins = Seq.empty, allowAllOrigins = false)
+      routes = WebSocketRoutes.routes(wsb, hub, cors, _ => check.getOrElse(IO.pure(Right(principal)))).asPrincipal(principal)
       req = Request[IO](Method.GET, uri"/ws").putHeaders(Header.Raw(ci"Host", "ragbox.example"))
       response <- routes.orNotFound.run(origin.fold(req)(o => req.putHeaders(Header.Raw(ci"Origin", o))))
     } yield WebSocketTestSupport.serverSide(wsb, response).toRight(response.status)
@@ -151,6 +160,57 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
         .take(WebSocketRoutes.ClientBufferSize + 1L)
         .compile.toList.timeout(5.seconds)
     } yield text(frames.last) should include("\"documentCount\":-1")).unsafeRunSync()
+  }
+
+  private val expired: Either[AuthFailure, Principal] = Left(AuthFailure.Invalid("Token expired"))
+
+  /** The `documentCount` of a statistics message, or the code of a close frame. */
+  private def number(frame: WebSocketFrame): Option[Int] = frame match {
+    case WebSocketFrame.Close(data) => Some(WebSocketFrame.Close(data).closeCode)
+    case WebSocketFrame.Text(t, _) => parse(t).toOption.flatMap(_.hcursor.downField("payload").get[Int]("documentCount").toOption)
+    case _ => None
+  }
+
+  it should "check a client's credentials with each heartbeat, and apply what it finds" in {
+    TestControl.executeEmbed(for {
+      hub <- BroadcastHub.create
+      checks <- Ref[IO].of(List[IO[Either[AuthFailure, Principal]]](
+        IO.pure(Right(TestAuth.user("demoted"))), // at 30 s
+        IO.pure(Right(TestAuth.Admin)), // 60 s
+        IO.raiseError(new RuntimeException("database down")), // 90 s
+        IO.pure(Right(TestAuth.Admin)), // 120 s
+        IO.sleep(15.seconds).as(Right(TestAuth.Admin)), // 150 s, answered at 165 s
+        IO.pure(expired) // 195 s
+      ))
+      client <- connect(hub, check = Some(checks.modify(cs => (cs.tail, cs.head)).flatten)).map(_.toOption.get)
+      frames <- client.send.compile.toList.start
+      _ <- List(15, 45, 75, 105, 135, 155, 163, 170, 200).foldLeft(IO.pure(0)) { (before, at) =>
+        before.flatMap(t => IO.sleep((at - t).seconds)) *> hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(at, 0, 0)).as(at)
+      }
+      sent <- frames.joinWithNever.timeout(10.minutes) // virtual: a connection left open would tick for ever
+      left <- hub.subscriberCount
+    } yield {
+      // Not at 45 (not an administrator), 105 (unchecked) or 163 (the check takes over 10 s)
+      sent.flatMap(number) shouldBe List(15, 75, 135, 155, 170, WebSocketRoutes.UnauthorizedCode)
+      sent.collect { case p: WebSocketFrame.Ping => p } should have size 5
+      left shouldBe 0
+    }).unsafeRunSync()
+  }
+
+  it should "send a client that stopped reading nothing more once its credentials are invalid" in {
+    TestControl.executeEmbed(for {
+      hub <- BroadcastHub.create
+      reading <- Deferred[IO, Unit]
+      client <- connect(hub, check = Some(IO.pure(expired))).map(_.toOption.get)
+      frames <- client.send.evalTap(_ => reading.get).compile.toList.start
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(1, 0, 0))
+      _ <- IO.sleep(1.second)
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(2, 0, 0))
+      _ <- IO.sleep(1.minute)
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(3, 0, 0))
+      _ <- reading.complete(())
+      sent <- frames.joinWithNever.timeout(10.minutes) // virtual: a connection left open would tick for ever
+    } yield sent.flatMap(number) shouldBe List(1, WebSocketRoutes.UnauthorizedCode)).unsafeRunSync()
   }
 
   it should "refuse a cross-site handshake without subscribing it" in {
