@@ -28,7 +28,7 @@ Thank you for your interest in contributing to RAG in a Box! This document provi
      -e POSTGRES_DB=ragdb \
      -v $(pwd)/scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql \
      -p 15432:5432 \
-     pgvector/pgvector:pg15
+     pgvector/pgvector:pg18
    ```
 
 3. **Configure environment**
@@ -88,6 +88,8 @@ rag_in_a_box/
    ```bash
    sbt test
    ```
+   The database tests start PostgreSQL 18 in Docker. CI also runs `org.llm4s.ragbox.integration.*`
+   on the oldest supported version; to do the same, set `TEST_PG_VERSION=15`.
 
 3. **Build fat JAR**
    ```bash

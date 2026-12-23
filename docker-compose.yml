@@ -1,14 +1,17 @@
 services:
   # PostgreSQL with pgvector extension
   postgres:
-    image: pgvector/pgvector:pg15
+    image: pgvector/pgvector:pg18
     container_name: ragbox-postgres
     environment:
       POSTGRES_USER: rag
       POSTGRES_PASSWORD: rag
       POSTGRES_DB: ragdb
+      # The volume itself is the data directory, so a volume from another PostgreSQL version stops
+      # the start with an error instead of being ignored (docs/production-deployment.md)
+      PGDATA: /var/lib/postgresql
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
       - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql
     ports:
       - "15432:5432"

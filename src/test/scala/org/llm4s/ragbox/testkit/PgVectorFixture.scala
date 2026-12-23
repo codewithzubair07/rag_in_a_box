@@ -44,7 +44,7 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
   private val Password = "ragbox"
 
   override val containerDef: GenericContainer.Def[GenericContainer] = GenericContainer.Def(
-    dockerImage = "pgvector/pgvector:pg16",
+    dockerImage = s"pgvector/pgvector:pg${PgVectorFixture.PgVersion}",
     exposedPorts = Seq(5432),
     env = Map(
       "POSTGRES_USER" -> User,
@@ -204,6 +204,12 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
       })(_.close())
     } yield LiveService(service, runtime, collections, ds)
   }
+}
+
+object PgVectorFixture {
+
+  /** Major version of the test databases; CI also runs the integration specs on the oldest supported one. */
+  val PgVersion: String = sys.env.getOrElse("TEST_PG_VERSION", "18")
 }
 
 /** A [[PgVectorFixture.liveService]]: the service and the runtime config it reads. */

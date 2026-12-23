@@ -12,7 +12,7 @@ This guide covers deploying RAG in a Box to production environments using Docker
 ## Prerequisites
 
 - Docker 20.10+ and Docker Compose 2.0+
-- PostgreSQL 15+ with pgvector extension
+- PostgreSQL 15 or later with the pgvector extension (tested with 15 and 18; Compose and Helm include 18)
 - API keys for your chosen embedding/LLM providers
 - At least 2GB RAM, 2 CPU cores recommended
 
@@ -305,13 +305,15 @@ version: '3.8'
 
 services:
   postgres:
-    image: pgvector/pgvector:pg15
+    image: pgvector/pgvector:pg18
     environment:
       POSTGRES_USER: ${PG_USER}
       POSTGRES_PASSWORD: ${PG_PASSWORD}
       POSTGRES_DB: ${PG_DATABASE}
+      # The volume itself is the data directory: see "Bundled database: PostgreSQL 15 to 18"
+      PGDATA: /var/lib/postgresql
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_USER} -d ${PG_DATABASE}"]
       interval: 5s
@@ -565,6 +567,82 @@ pg_restore -U rag -h localhost -d ragdb ragbox_backup.dump
 See [troubleshooting.md](troubleshooting.md) for common issues and solutions.
 
 ## Upgrading
+
+### Bundled database: PostgreSQL 15 to 18 {#postgres-18}
+
+The database in the Compose files, the Helm chart and the Kubernetes manifests is now PostgreSQL 18; it
+was 15. PostgreSQL 18 cannot read the files of version 15. On an old volume it stops with `database files
+are incompatible with server`, the server does not start, and the data is not changed. Either move
+the data as below, or stay on 15 for now. An external database is not affected.
+
+**Stay on 15.** Compose: set the image to `pgvector/pgvector:pg15`. Helm: set `postgresql.image.tag: pg15`.
+Kubernetes manifests: set the image in `postgres.yaml`. Nothing else changes.
+
+In the steps below, stop if a command fails. The commands use the default user `rag` and database `ragdb`.
+Rebuilding the vector index makes the restore of a large database slow.
+
+#### Compose
+
+Works before or after you update `docker-compose.yml`. Find the volume with `docker volume ls`: its name
+is the project (by default the directory) followed by `_postgres_data`.
+
+```bash
+VOLUME=rag_in_a_box_postgres_data
+docker compose down   # without -v, which would delete the data
+
+# 1. Dump the database with PostgreSQL 15
+docker run -d --name ragbox-pg15 -v $VOLUME:/var/lib/postgresql/data pgvector/pgvector:pg15
+until docker exec ragbox-pg15 pg_isready -U rag -d ragdb; do sleep 1; done
+docker exec ragbox-pg15 pg_dump -U rag -d ragdb -Fc > ragbox-pg15.dump
+docker stop ragbox-pg15
+docker rm ragbox-pg15
+
+# 2. Copy the old volume, then remove it
+docker volume create ragbox-pg15-backup
+docker run --rm -v $VOLUME:/from:ro -v ragbox-pg15-backup:/to pgvector/pgvector:pg15 cp -a /from/. /to/
+docker volume rm $VOLUME
+
+# 3. With the new docker-compose.yml: start only the database, and restore
+docker compose up -d --wait postgres
+docker compose exec -T postgres pg_restore -h localhost -U rag -d ragdb --single-transaction < ragbox-pg15.dump
+
+# 4. Start the server
+docker compose up -d
+```
+
+When you have checked the result, delete the copy: `docker volume rm ragbox-pg15-backup`.
+
+#### Helm
+
+The names below are for a release called `ragbox`. If you have already upgraded the chart, first go back to
+15: `helm upgrade` with `--set postgresql.image.tag=pg15`, then `kubectl delete pod ragbox-postgresql-0`,
+as Kubernetes does not replace the failing pod by itself.
+
+```bash
+# 1. Stop the server and dump the database with PostgreSQL 15
+kubectl delete deployment ragbox
+kubectl exec ragbox-postgresql-0 -- pg_dump -U rag -d ragdb -Fc > ragbox-pg15.dump
+
+# 2. Keep the old disk, and remove the old database and its claim
+PV=$(kubectl get pvc data-ragbox-postgresql-0 -o jsonpath='{.spec.volumeName}')
+kubectl patch pv $PV -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl delete statefulset ragbox-postgresql
+kubectl delete pvc data-ragbox-postgresql-0
+
+# 3. With the new chart: start only the database, and restore
+helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml \
+  --set replicaCount=0 --set autoscaling.enabled=false --set migrations.job.enabled=false
+kubectl rollout status statefulset/ragbox-postgresql
+kubectl exec -i ragbox-postgresql-0 -- pg_restore -h localhost -U rag -d ragdb --single-transaction < ragbox-pg15.dump
+
+# 4. Start the server
+helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
+```
+
+When you have checked the result, delete the old volume (`$PV`).
+
+**Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
+and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
 
 ### Large clean-ups at a source need approval
 
