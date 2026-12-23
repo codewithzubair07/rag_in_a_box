@@ -78,8 +78,10 @@ POST /api/v1/ingest/url
 ```
 
 ```json
-{ "urls": ["https://docs.example.com/guide.html"], "metadata": { "source": "docs-site" } }
+{ "urls": ["https://docs.example.com/guide.html"], "metadata": { "collection": "guides", "team": "docs" } }
 ```
+
+The metadata key `collection` sets the collection of the documents.
 
 URLs must be `http`/`https`. When `INGEST_URL_ALLOWED_HOSTS` is set (comma-separated;
 `*.example.com` matches subdomains) only those hosts are allowed. Private, loopback and
