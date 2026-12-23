@@ -17,7 +17,9 @@ import org.llm4s.ragbox.registry.PgCollectionConfigRegistry
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
 import org.llm4s.ragbox.ingestion.{IngestionScheduler, IngestionService}
 import org.llm4s.ragbox.metrics.AppMetrics
-import org.llm4s.ragbox.service.RAGService
+import org.llm4s.llmconnect.spi.ProviderRegistry
+import org.llm4s.model.ModelRegistryService
+import org.llm4s.ragbox.service.{Llm4sPipeline, RAGService}
 
 import javax.sql.DataSource
 import scala.concurrent.duration._
@@ -74,7 +76,9 @@ object Main extends IOApp {
       _ <- logger.info("Starting RAG in a Box...")
       config <- AppConfig.load
       // Validate configuration at startup
-      _ <- config.validate() match {
+      llmAuthErrors = ModelRegistryService.default().fold(e => List(e.message), registry =>
+        Llm4sPipeline.llmAuthErrors(config, ProviderRegistry.default)(using registry))
+      _ <- config.validate() ++ llmAuthErrors match {
         case Nil => IO.unit
         case errors =>
           errors.traverse_(e => logger.error(s"Configuration error: $e")) *>

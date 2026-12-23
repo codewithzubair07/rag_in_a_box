@@ -3,11 +3,13 @@ package org.llm4s.ragbox.config
 import cats.effect.IO
 import com.typesafe.config.{Config, ConfigFactory, ConfigUtil}
 import org.llm4s.chunking.ChunkerFactory
+import org.llm4s.llmconnect.auth.{AuthConfig => LlmAuthConfig, IdentitySource}
 import org.llm4s.security.Secret
 import org.llm4s.vectorstore.FusionStrategy
 import org.llm4s.ragbox.auth.{ClaimMappingConfig, OAuthConfig, OAuthSessionConfig, OAuthSessionStorage, OidcProviderConfig, OidcProviders}
 import org.llm4s.ragbox.ingestion.IngestionConfig
 
+import java.nio.file.Path
 import scala.util.Try
 
 /**
@@ -258,12 +260,21 @@ final case class EmbeddingConfig(
  *                so any registered provider works. A bare model name means OpenAI.
  * @param baseUrl the provider's endpoint, when it is not the provider's default (Ollama, an
  *                OpenAI-compatible gateway, ...)
+ * @param auth    workload identity instead of an API key: the keys of llm4s's `auth` block that are
+ *                set (checked at startup by `Llm4sPipeline.llmAuthErrors`)
  */
 final case class LLMConfig(
   model: String,
   temperature: Double,
-  baseUrl: Option[String] = None
+  baseUrl: Option[String] = None,
+  auth: Map[String, String] = Map.empty
 ) {
+  /** [[auth]] as llm4s takes it, when a token file is set. */
+  def workloadIdentity: Option[LlmAuthConfig] =
+    auth.get(LLMConfig.TokenFileKey).map { file =>
+      LlmAuthConfig(IdentitySource.File(Path.of(file).toAbsolutePath.normalize), auth - LLMConfig.TokenFileKey)
+    }
+
   /** The provider id part of [[model]] (`openai` when it names none). */
   def providerId: String = model.split("/", 2) match {
     case Array(provider, _) => provider.trim.toLowerCase
@@ -275,6 +286,15 @@ final case class LLMConfig(
     case Array(_, name) => name.trim
     case _ => model.trim
   }
+}
+
+object LLMConfig {
+
+  /** llm4s's `auth` key for the file with the identity token. */
+  val TokenFileKey: String = "identityTokenFile"
+
+  /** The environment variable of an `auth` key: `LLM_AUTH_TOKEN_URL` for `tokenUrl`. */
+  def authEnvVar(key: String): String = "LLM_AUTH_" + key.replaceAll("([A-Z])", "_$1").toUpperCase
 }
 
 final case class RAGSettings(
@@ -720,7 +740,12 @@ object AppConfig {
       llm = LLMConfig(
         model = config.getString("llm.model"),
         temperature = config.getDouble("llm.temperature"),
-        baseUrl = getOptionalString(config, "llm.base-url")
+        baseUrl = getOptionalString(config, "llm.base-url"),
+        auth = {
+          import scala.jdk.CollectionConverters._
+          val keys = if (config.hasPath("llm.auth")) config.getObject("llm.auth").keySet.asScala.toSeq else Nil
+          keys.flatMap(key => getOptionalString(config, s"llm.auth.$key").map(key -> _.trim)).filter(_._2.nonEmpty).toMap
+        }
       ),
       rag = RAGSettings(
         chunking = ChunkingSettings(

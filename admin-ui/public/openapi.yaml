@@ -117,7 +117,7 @@ paths:
     get:
       tags: [Health]
       summary: Readiness probe
-      description: "Auth: public. Ready when the database and the RAG pipeline are available."
+      description: "Auth: public. Ready when the database and the RAG pipeline are available and, with workload identity for the LLM, its token file can be read."
       security: []
       responses:
         '200':
@@ -3836,6 +3836,9 @@ components:
               type: string
             temperature:
               type: number
+            authMethod:
+              type: string
+              enum: [api_key, workload_identity, none]
         rag:
           type: object
           properties:

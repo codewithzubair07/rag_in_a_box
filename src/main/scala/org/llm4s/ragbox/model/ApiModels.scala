@@ -363,9 +363,11 @@ final case class EmbeddingConfigInfo(
   dimensions: Option[Int]
 ) derives Codec.AsObject
 
+/** @param authMethod how the server signs in to the provider: `api_key`, `workload_identity` or `none` */
 final case class LLMConfigInfo(
   model: String,
-  temperature: Double
+  temperature: Double,
+  authMethod: String
 ) derives Codec.AsObject
 
 /**

@@ -248,6 +248,44 @@ same for both). `extraEnv` comes after the chart's variables and `extraEnvFrom` 
 ConfigMap, so a variable set there overrides the chart's. The migration job runs before the
 install / upgrade, so anything it references must already exist.
 
+### LLM workload identity
+
+The LLM can sign in with a service account token instead of an API key (see
+[Configuration: Workload Identity](configuration.md#llm-workload-identity)). The kubelet writes the token and
+renews it; the provider must trust the cluster's OIDC issuer. Embeddings still need their own key.
+
+```yaml
+config:
+  llm:
+    model: openai-compatible/<serving endpoint name>
+extraEnv:
+  - name: LLM_BASE_URL
+    value: https://<workspace>.cloud.databricks.com/serving-endpoints
+  - name: LLM_AUTH_IDENTITY_TOKEN_FILE
+    value: /var/run/secrets/llm/token
+  - name: LLM_AUTH_TOKEN_URL
+    value: https://<workspace>.cloud.databricks.com/oidc/v1/token
+  - name: LLM_AUTH_CLIENT_ID
+    value: <service principal UUID>
+  - name: LLM_AUTH_SCOPE
+    value: all-apis
+extraVolumes:
+  - name: llm-identity
+    projected:
+      sources:
+        - serviceAccountToken:
+            path: token
+            audience: <audience the provider expects>
+            expirationSeconds: 3600
+extraVolumeMounts:
+  - name: llm-identity
+    mountPath: /var/run/secrets/llm
+    readOnly: true
+```
+
+A `spiffe-helper` sidecar works the same way, with a volume that it shares with the server, but the
+chart has no value for an extra container: add it to the Deployment yourself.
+
 ### Ingress Configuration
 
 Enable ingress with TLS:

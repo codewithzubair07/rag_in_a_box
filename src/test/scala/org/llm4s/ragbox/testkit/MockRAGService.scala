@@ -331,7 +331,8 @@ class MockRAGService(
       ),
       llm = LLMConfigInfo(
         model = config.llm.model,
-        temperature = config.llm.temperature
+        temperature = config.llm.temperature,
+        authMethod = "none"
       ),
       rag = RAGConfigInfo(
         chunkingStrategy = config.rag.chunking.strategy,

@@ -596,7 +596,7 @@ export interface RAGConfigInfo {
 /** Scala `ConfigResponse` (GET /config). */
 export interface PipelineConfigResponse {
   embedding: { provider: string; model: string; dimensions?: number | null }
-  llm: { model: string; temperature: number }
+  llm: { model: string; temperature: number; authMethod: string }
   rag: RAGConfigInfo
   database: { host: string; port: number; database: string; tableName: string; connected: boolean }
 }
