@@ -346,12 +346,6 @@ class ChatSessionRegistry(dataSource: DataSource) {
     }
   }
 
-  /**
-   * Close the registry. The connection pool is owned externally, so there
-   * is nothing to release here.
-   */
-  def close(): IO[Unit] = IO.unit
-
   private def selectSession(conn: Connection, id: String): Option[ChatSession] = {
     val stmt = conn.prepareStatement(s"SELECT $SessionColumns FROM chat_sessions WHERE id = ?")
     try {

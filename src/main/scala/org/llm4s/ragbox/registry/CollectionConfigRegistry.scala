@@ -72,11 +72,6 @@ trait CollectionConfigRegistry {
     defaultMaxSize: Int,
     defaultOverlap: Int
   ): IO[EffectiveCollectionConfig]
-
-  /**
-   * Close any resources.
-   */
-  def close(): IO[Unit]
 }
 
 object CollectionConfigRegistry {

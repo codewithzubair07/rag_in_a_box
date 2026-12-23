@@ -10,23 +10,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class RAGServiceLifecycleSpec extends AnyFlatSpec with Matchers {
 
-  private class FailingCloseRegistry extends InMemoryDocumentRegistry {
-    override def close(): IO[Unit] = IO.raiseError(new IllegalStateException("registry close failed"))
-  }
-
-  private class TrackingChunkStore extends InMemoryChunkStore {
+  "RAGService.close" should "close the document lock" in {
     val closed = new AtomicBoolean(false)
-    override def close(): IO[Unit] = IO(closed.set(true))
-  }
+    val lock = new DocumentLock {
+      def withLock[A](documentId: String)(work: IO[A]): IO[A] = work
+      def withAllLocked[A](work: IO[A]): IO[A] = work
+      override def close(): IO[Unit] = IO(closed.set(true))
+    }
+    val service = new RAGService(
+      TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, documentLock = lock
+    )
 
-  "RAGService.close" should "close every resource even when one of them fails to close" in {
-    val chunks = new TrackingChunkStore
-    val service = new RAGService(TestFixtures.testAppConfig, new FailingCloseRegistry, chunks)
+    service.close().unsafeRunSync()
 
-    val result = service.close().attempt.unsafeRunSync()
-
-    result.left.map(_.getMessage) shouldBe Left("registry close failed")
-    chunks.closed.get() shouldBe true
+    closed.get() shouldBe true
   }
 
   it should "stop the RAG instance from being built afterwards" in {

@@ -393,19 +393,6 @@ final class DocumentIngestion(
     )
 
   /**
-   * Delete the documents not in `keepDocumentIds` (garbage collection after a sync). A document
-   * that fails to delete, or changes before its lock is held, is skipped.
-   *
-   * @return how many were deleted
-   */
-  def pruneDocuments(keepDocumentIds: Set[String]): IO[Int] =
-    documentRegistry.findOrphans(keepDocumentIds)
-      // Every entry is read before the first delete, which may wait
-      .flatMap(_.toList.traverse(documentRegistry.get))
-      .flatMap(_.flatten.traverse(picked => deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)))
-      .map(_.count(identity))
-
-  /**
    * Ingest a document with permission controls.
    *
    * @param collectionPath collection for the document; [[RAGService.DefaultCollection]] for

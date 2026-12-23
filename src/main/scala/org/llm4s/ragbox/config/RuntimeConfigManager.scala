@@ -253,11 +253,6 @@ class RuntimeConfigManager private (
         stmt.close()
       }
     }
-
-  /**
-   * Nothing to close: the connection pool is owned by the caller.
-   */
-  def close(): IO[Unit] = IO.unit
 }
 
 object RuntimeConfigManager {

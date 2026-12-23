@@ -29,7 +29,7 @@ class CollectionConfigRoutesSpec extends AnyFlatSpec with Matchers with PgVector
       val db = freshDatabase(pg)
       (for {
         ds <- pool(db)
-        runtime <- Resource.make(RuntimeConfigManager(testConfig(db), ds))(_.close())
+        runtime <- Resource.eval(RuntimeConfigManager(testConfig(db), ds))
         configs <- Resource.eval(PgCollectionConfigRegistry(ds))
         documents <- Resource.eval(PgDocumentRegistry(ds))
       } yield Fixture(CollectionConfigRoutes.routes(configs, documents, runtime, _ => IO.pure(Access.All)).asPrincipal(principal).orNotFound, configs, documents))

@@ -203,11 +203,6 @@ class AccessTokenRegistry(dataSource: DataSource) {
     }
   }
 
-  /**
-   * Nothing to close: the connection pool is owned by the caller.
-   */
-  def close(): IO[Unit] = IO.unit
-
   private def updateLastUsed(connection: Connection, id: String): Unit = {
     val sql = "UPDATE access_tokens SET last_used_at = NOW() WHERE id = ?::uuid"
     val stmt = connection.prepareStatement(sql)

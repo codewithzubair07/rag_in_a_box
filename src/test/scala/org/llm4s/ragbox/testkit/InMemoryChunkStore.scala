@@ -87,8 +87,6 @@ class InMemoryChunkStore extends ChunkStore {
   override def clear(): IO[Unit] =
     IO(chunks.clear())
 
-  override def close(): IO[Unit] = IO.unit
-
   // ============================================================
   // Test Helper Methods
   // ============================================================

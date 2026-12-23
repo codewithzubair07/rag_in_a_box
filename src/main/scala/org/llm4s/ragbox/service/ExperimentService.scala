@@ -300,11 +300,6 @@ class ExperimentService(
       s"$minutes minute${if (minutes != 1) "s" else ""}"
     }
   }
-
-  /**
-   * Close the service.
-   */
-  def close(): IO[Unit] = experimentRegistry.close()
 }
 
 object ExperimentService {

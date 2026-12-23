@@ -281,6 +281,8 @@ Permissions, chat sessions and query log entries go by username. When you
 - A gateway user with the same name ([trusted proxy headers](#trusted-proxy-headers)) is the same user
   to RAG in a Box, so they start with nothing too.
 
+A query that is still running when its user is deleted is logged without a user.
+
 Permissions given to `user:bob` after the delete do apply to a new user `bob`. Remove the name from
 the systems that send it, such as an ingester that puts it in `readableBy`.
 

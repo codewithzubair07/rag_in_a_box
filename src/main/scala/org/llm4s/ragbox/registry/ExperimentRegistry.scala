@@ -239,12 +239,6 @@ class ExperimentRegistry(dataSource: DataSource) {
   }
 
   /**
-   * Close the registry. The connection pool is owned externally, so there
-   * is nothing to release here.
-   */
-  def close(): IO[Unit] = IO.unit
-
-  /**
    * Run a status-changing `UPDATE` (parameters: optional timestamp, then id) and return the
    * updated row through `RETURNING` - one statement on one connection, so it never needs a
    * second pooled connection while holding the first.

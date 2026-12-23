@@ -15,13 +15,16 @@ import org.llm4s.ragbox.service.AnswerEvent
  * The events, in order: `start`; a `context` per chunk the answer is generated from, before the
  * model is called; a `chunk` for each piece of the answer as the provider sends it; then `answer`
  * (the whole text), `usage` when the provider reported it, and `complete`. A failure - at any
- * point after `start` - is an `error` event, the last one.
+ * point after `start`, storing the answer included - is an `error` event, the last one.
  */
 object AnswerSse {
 
   /** Format a message as a Server-Sent Event. */
   def format(event: String, data: Json): String =
     s"event: $event\ndata: ${data.noSpaces}\n\n"
+
+  private def errorEvent(message: String): String =
+    format("error", QueryErrorEvent("query_failed", message).asJson)
 
   /**
    * The `text/event-stream` response for `events`.
@@ -30,13 +33,14 @@ object AnswerSse {
    * @param queryId     the query-log id, repeated in `complete`
    * @param onCompleted run with the answer and its latency in milliseconds, before the `answer`
    *                    event: logging the query, storing a chat reply
-   * @param onFailed    run with the failure and its latency, before the `error` event
+   * @param onFailed    run with the failure and its latency, before the `error` event; returns what
+   *                    the client is told ([[ErrorHandling.clientMessage]])
    */
   def response(
     start: Json,
     queryId: String,
     events: Stream[IO, AnswerEvent]
-  )(onCompleted: (QueryResponse, Int) => IO[Unit], onFailed: (Throwable, Int) => IO[Unit]): Response[IO] = {
+  )(onCompleted: (QueryResponse, Int) => IO[Unit], onFailed: (Throwable, Int) => IO[String]): Response[IO] = {
     val body: Stream[IO, String] = Stream.eval(IO.monotonic).flatMap { started =>
       val elapsedMs = IO.monotonic.map(now => (now - started).toMillis.toInt)
       Stream.emit(format("start", start)) ++ events.attempt.flatMap {
@@ -47,15 +51,15 @@ object AnswerSse {
         case Right(AnswerEvent.Delta(text)) =>
           Stream.emit(format("chunk", QueryChunkEvent(text).asJson))
         case Right(AnswerEvent.Completed(answer)) =>
-          Stream.exec(elapsedMs.flatMap(onCompleted(answer, _))) ++
-            Stream.emit(format("answer", QueryAnswerEvent(answer.answer, answer.citations, answer.keywordOnly).asJson)) ++
-            Stream.emits(answer.usage.toSeq.map(usage => format("usage", QueryUsageEvent(usage).asJson))) ++
-            Stream.emit(format("complete", QueryCompleteEvent(queryId, answer.contexts.size).asJson))
+          Stream.eval(elapsedMs.flatMap(onCompleted(answer, _)).attempt).flatMap {
+            case Right(_) =>
+              Stream.emit(format("answer", QueryAnswerEvent(answer.answer, answer.citations, answer.keywordOnly).asJson)) ++
+                Stream.emits(answer.usage.toSeq.map(usage => format("usage", QueryUsageEvent(usage).asJson))) ++
+                Stream.emit(format("complete", QueryCompleteEvent(queryId, answer.contexts.size).asJson))
+            case Left(e) => Stream.eval(ErrorHandling.clientMessage(e, "Query failed")).map(errorEvent)
+          }
         case Left(e) =>
-          Stream.exec(elapsedMs.flatMap(onFailed(e, _))) ++
-            Stream.eval(ErrorHandling.clientMessage(e, "Query failed")).map { message =>
-              format("error", QueryErrorEvent("query_failed", message).asJson)
-            }
+          Stream.eval(elapsedMs.flatMap(onFailed(e, _)).handleErrorWith(ErrorHandling.clientMessage(_, "Query failed"))).map(errorEvent)
       }
     }
     // Raw UTF-8: an entity encoder would pick the circe one and JSON-quote every event

@@ -234,9 +234,10 @@ trait DocumentRegistry {
   def clear(): IO[Unit]
 
   /**
-   * Get documents not in the provided keep list.
+   * The entries of the documents not in `keepIds`, restricted like [[listEntriesPage]] to
+   * `collections` and, when given, to those sync source `source` owns.
    */
-  def findOrphans(keepIds: Set[String]): IO[Seq[String]]
+  def findOrphans(keepIds: Set[String], collections: CollectionScope, source: Option[String]): IO[Seq[DocumentEntry]]
 
   /**
    * Get sync status.
@@ -247,9 +248,4 @@ trait DocumentRegistry {
    * Mark sync as completed.
    */
   def markSyncComplete(): IO[Unit]
-
-  /**
-   * Close any resources.
-   */
-  def close(): IO[Unit]
 }

@@ -15,7 +15,7 @@ import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.ChatSessionRegistry
 import org.llm4s.ragbox.service.InvalidRequestError
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
-import org.llm4s.ragbox.testkit.{InMemoryQueryLogRegistry, MockRAGService, PgVectorFixture, TestAuth, TestFixtures}
+import org.llm4s.ragbox.testkit.{InMemoryQueryLogRegistry, LogCapture, MockRAGService, PgVectorFixture, TestAuth, TestFixtures}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -318,6 +318,25 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     messages.map(_.content) shouldBe Seq("q", s"${ChatRoutes.ErrorReplyPrefix} No such reranker")
   }
 
+  it should "end with an error event when the reply cannot be stored, whether or not there is an answer" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val streams = run(chat(db).use { c =>
+      def stream(id: String) =
+        c.raw(Method.POST, s"/api/v1/chat/sessions/$id/messages/stream", Some(Json.obj("content" -> "q".asJson)))
+          .flatMap(_.bodyText.compile.string).map(events)
+      for {
+        id <- c.newSession()
+        _ <- connect(db).use(conn => IO.blocking(conn.createStatement().execute(
+          "ALTER TABLE chat_messages ADD CONSTRAINT no_replies CHECK (role <> 'assistant')")))
+        answered <- stream(id)
+        _ <- IO(c.rag.setError(new RuntimeException("internal detail")))
+        failed <- stream(id)
+      } yield List(answered, failed)
+    })
+    streams.map(_.map(_._1)) shouldBe List(Seq("start", "context", "context", "chunk", "error"), Seq("start", "error"))
+    streams.map(_.last._2.hcursor.get[String]("message")).distinct shouldBe List(Right("Query failed"))
+  }
+
   it should "answer 404 for an unknown session and 400 for an empty message" in withContainers { pg =>
     val (unknown, empty) = run(chat(freshDatabase(pg)).use { c =>
       for {
@@ -423,6 +442,14 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       nextHistory shouldBe (Nil, 2)
     }
 
+    it should "write an unexpected failure to the application log once" in withContainers { pg =>
+      val detail = s"only in the log of $endpoint"
+      val causes = run((chat(freshDatabase(pg)), LogCapture.of("org.llm4s.ragbox.errors")).tupled.use { case (c, log) =>
+        c.newSession().flatMap(id => IO(c.rag.setError(new RuntimeException(detail))) *> ask(c, id, "q")) *> log.causes
+      })
+      causes.count(_ == detail) shouldBe 1
+    }
+
     it should "log a latency that a change of the server's clock does not skew" in withContainers { pg =>
       @volatile var clockChange = 0L
       val clock = new Scheduler {
@@ -446,29 +473,31 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       logged should have size 1
     }
 
-    it should "store no answer it could not log, but still store a failure" in withContainers { pg =>
+    it should "answer and store the reply when the query cannot be logged, and say so in the application log" in withContainers { pg =>
+      val detail = s"no query log for $endpoint"
       val logs = new InMemoryQueryLogRegistry {
         override def logQuery(
           queryText: String, collectionPattern: Option[String], userId: Option[String], embeddingLatencyMs: Option[Int],
           searchLatencyMs: Option[Int], llmLatencyMs: Option[Int], totalLatencyMs: Int, chunksRetrieved: Int, chunksUsed: Int,
           answerTokens: Option[Int], experimentId: Option[String], configSnapshot: Option[QueryConfigSnapshot],
           promptTokens: Option[Int], embeddingTokens: Option[Int], costUsd: Option[Double], variant: Option[String],
-          failed: Boolean, errorMessage: Option[String], id: Option[String]
-        ): IO[String] = IO.raiseError(new RuntimeException("no database"))
+          failed: Boolean, errorMessage: Option[String], id: Option[String], accountId: Option[Int]
+        ): IO[String] = IO.raiseError(new RuntimeException(detail))
       }
-      val (answered, messages) = run(chat(freshDatabase(pg), logs = logs).use { c =>
+      val (statuses, messages, causes) = run((chat(freshDatabase(pg), logs = logs), LogCapture.of("org.llm4s.ragbox.registry.QueryLogging")).tupled.use { case (c, log) =>
         for {
           id <- c.newSession()
-          answered <- ask(c, id, "answered").attempt
+          answered <- ask(c, id, "answered")
           _ <- IO(c.rag.setError(new RuntimeException("internal detail")))
-          _ <- ask(c, id, "failed")
+          failed <- ask(c, id, "failed")
           messages <- c.registry.getMessages(id)
-        } yield (answered.toOption, messages)
+          causes <- log.causes
+        } yield (List(answered, failed), messages, causes)
       })
-      // A stream has already started with 200 by then, so it breaks off instead
-      answered shouldBe Option.when(endpoint == "messages")(Status.InternalServerError)
+      statuses shouldBe List(Status.Ok, Status.Ok)
       messages.map(m => (m.content, m.queryLogId)) shouldBe
-        Seq("answered" -> None, "failed" -> None, s"${ChatRoutes.ErrorReplyPrefix} Query failed" -> None)
+        Seq("answered" -> None, answer.answer -> None, "failed" -> None, s"${ChatRoutes.ErrorReplyPrefix} Query failed" -> None)
+      causes.count(_ == detail) shouldBe 2
     }
 
     it should "keep only the question when the client disconnects before the answer" in withContainers { pg =>

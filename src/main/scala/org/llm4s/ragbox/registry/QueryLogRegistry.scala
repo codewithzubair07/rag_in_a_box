@@ -41,16 +41,19 @@ class QueryLogRegistry(dataSource: DataSource) extends QueryLogRegistryBase {
     variant: Option[String] = None,
     failed: Boolean = false,
     errorMessage: Option[String] = None,
-    id: Option[String] = None
+    id: Option[String] = None,
+    accountId: Option[Int] = None
   ): IO[String] = ConnectionPool.withConnection(dataSource) { conn =>
     val logId = id.getOrElse(UUID.randomUUID().toString)
+    // The lock makes this wait for a deletion in progress, and a later one for this: it then renames the entry
+    val user = accountId.fold("?")(account => s"(SELECT ? FROM users WHERE id = $account FOR KEY SHARE)")
     val sql =
-      """INSERT INTO query_logs
+      s"""INSERT INTO query_logs
         |    (id, query_text, collection_pattern, user_id,
         |     embedding_latency_ms, search_latency_ms, llm_latency_ms, total_latency_ms,
         |     chunks_retrieved, chunks_used, answer_tokens, experiment_id, config_snapshot,
         |     prompt_tokens, embedding_tokens, cost_usd, variant, failed, error_message)
-        |VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)""".stripMargin
+        |VALUES (?::uuid, ?, ?, $user, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)""".stripMargin
     val stmt = conn.prepareStatement(sql)
     try {
       stmt.setQueryTimeout(30)
@@ -429,11 +432,6 @@ class QueryLogRegistry(dataSource: DataSource) extends QueryLogRegistryBase {
         stmt.close()
       }
     }
-
-  /**
-   * Close the registry: a no-op, since the connection pool is owned by the caller.
-   */
-  def close(): IO[Unit] = IO.unit
 
   private def rowToEntry(rs: ResultSet): QueryLogEntry = {
     val configSnapshotJson = Option(rs.getString("config_snapshot"))
