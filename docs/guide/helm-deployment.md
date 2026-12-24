@@ -366,8 +366,6 @@ autoscaling:
 To index documents and run the ingestion schedules on [servers of their own](../production-deployment.md#server-roles):
 
 ```yaml
-image:
-  tag: "<a version with server roles>"
 worker:
   enabled: true
   replicaCount: 2
@@ -375,7 +373,7 @@ worker:
 ```
 
 - This adds the deployment `<release>-ragbox-worker`, and gives the existing one the role `api`. Both have the same image, settings, secrets, service account, extra variables and volumes.
-- **The chart's default image is older than server roles**, so `helm` refuses `worker.enabled` with it. It cannot check a tag of your own: with an older one the workers would be full servers.
+- **With an `image.tag` of your own from before server roles**, the workers would be full servers. `helm` cannot check that.
 - **First upgrade the image, then enable the workers** in a second `helm upgrade`.
 - Workers are not behind the Service or the ingress. The PodDisruptionBudget and `autoscaling` are for the `api` servers only: change `worker.replicaCount` yourself.
 - A worker that stops gives its documents back, and another one goes on. `terminationGracePeriodSeconds` applies to it too.
@@ -385,7 +383,7 @@ worker:
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `replicaCount` | Number of API replicas | `2` |
-| `worker.enabled` | Separate [workers](#workers) for indexing and ingestion schedules; needs a newer `image.tag` than the default | `false` |
+| `worker.enabled` | Separate [workers](#workers) for indexing and ingestion schedules | `false` |
 | `worker.replicaCount` | Number of workers | `1` |
 | `worker.resources` | Resources of a worker | those of the server |
 | `image.repository` | Container image | `ghcr.io/llm4s/rag_in_a_box` |
@@ -431,7 +429,9 @@ helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 
 The bundled PostgreSQL is now version 18. It does not start on the volume of an older version: first
 [move the data](../production-deployment.md#postgres-18), or stay on 15 with `postgresql.image.tag: pg15`.
-If you come from the image `9e5427d`, also [check these settings](../production-deployment.md#from-9e5427d).
+
+Before you upgrade, read the notes for the image you come from: [`0c8cfdb`](../production-deployment.md#from-0c8cfdb)
+(chart 0.5.0) or [`9e5427d`](../production-deployment.md#from-9e5427d) (chart 0.4.0).
 
 ## Uninstalling
 

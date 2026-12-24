@@ -2,10 +2,10 @@ apiVersion: v2
 name: ragbox
 description: A Helm chart for RAG in a Box - a turnkey RAG solution powered by LLM4S
 type: application
-version: 0.5.0
+version: 0.6.0
 # Default image tag (image.tag overrides it). CI publishes images tagged with the
 # short commit SHA on every push to main, and semver tags on releases.
-appVersion: "0c8cfdb"
+appVersion: "73be62b"
 home: https://github.com/llm4s/rag_in_a_box
 sources:
   - https://github.com/llm4s/rag_in_a_box

@@ -418,9 +418,8 @@ jobs:
           common="--set secrets.security.jwtSecret=ci-jwt-secret-0123456789abcdef0123456789 --set secrets.security.adminPassword=ci-admin-password --set postgresql.auth.password=ci-db-password"
           oauth="--set config.auth.mode=oauth --set config.auth.oauth.clientId=ragbox --set config.auth.oauth.redirectUri=https://rag.example.com/api/v1/oauth/callback --set secrets.oauth.clientSecret=ci-client-secret"
           helm lint deploy/helm/ragbox $common $oauth
-          # The default image needs it to share sessions between replicas, whatever older values say
-          helm template ragbox deploy/helm/ragbox $common $oauth --set config.auth.oauth.sessionStorage=memory --show-only templates/configmap.yaml > /tmp/oauth.yaml
-          grep -q '^  OAUTH_SESSION_STORAGE: "postgres"$' /tmp/oauth.yaml
+          helm template ragbox deploy/helm/ragbox $common $oauth --show-only templates/configmap.yaml > /tmp/oauth.yaml
+          grep -q '^  OAUTH_CLIENT_ID: "ragbox"$' /tmp/oauth.yaml
 
       - name: Lint and render chart with and without the metrics port
         run: |
@@ -444,10 +443,10 @@ jobs:
         run: |
           set -euo pipefail
           common="--set secrets.security.jwtSecret=ci-jwt-secret-0123456789abcdef0123456789 --set secrets.security.adminPassword=ci-admin-password --set postgresql.auth.password=ci-db-password"
-          chart() { helm template ragbox deploy/helm/ragbox $common --set image.tag=ci --set autoscaling.enabled=true "$@"; }
+          chart() { helm template ragbox deploy/helm/ragbox $common --set autoscaling.enabled=true "$@"; }
           chart > /tmp/off.yaml
           if grep -iE 'SERVER_ROLE|worker' /tmp/off.yaml; then echo "default render contains workers"; exit 1; fi
-          helm lint deploy/helm/ragbox $common --set worker.enabled=true --set image.tag=ci
+          helm lint deploy/helm/ragbox $common --set worker.enabled=true
           chart --set worker.enabled=true --set worker.replicaCount=3 > /tmp/on.yaml
           # Only additions: the selectors of what exists cannot change, and the Service must not select workers
           if grep '^<' <(diff /tmp/off.yaml /tmp/on.yaml); then echo "workers change what exists"; exit 1; fi
@@ -460,9 +459,6 @@ jobs:
           [ "$(grep -c 'component: worker' /tmp/on.yaml)" = 3 ]
           grep -q '^  name: ragbox-worker$' /tmp/deployments.yaml
           grep -q '^  replicas: 3$' /tmp/deployments.yaml
-          # The default image does not know roles
-          if helm template ragbox deploy/helm/ragbox $common --set worker.enabled=true 2> /tmp/refused.txt; then echo "workers with the default image"; exit 1; fi
-          grep -q 'Set image.tag' /tmp/refused.txt
 
   # Install the Python SDK and run its tests (HTTP mocked with `responses`)
   python-sdk:

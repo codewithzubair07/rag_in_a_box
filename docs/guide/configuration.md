@@ -1093,7 +1093,7 @@ export METRICS_ENABLED=true                     # /metrics for administrators on
 ```yaml
 services:
   ragbox:
-    image: ghcr.io/llm4s/rag_in_a_box:0c8cfdb
+    image: ghcr.io/llm4s/rag_in_a_box:73be62b
     environment:
       - DATABASE_URL=postgresql://rag:rag@postgres:5432/ragdb
       - OPENAI_API_KEY=${OPENAI_API_KEY}

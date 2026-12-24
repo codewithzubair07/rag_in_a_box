@@ -38,7 +38,12 @@ kubectl apply -f ingress.yaml
 
 PostgreSQL is now version 18, and does not start on the volume of an older version. See
 [how to move the data or stay on 15](../../docs/production-deployment.md#postgres-18).
-If you come from the image `9e5427d`, also [check these settings](../../docs/production-deployment.md#from-9e5427d).
+
+Before you upgrade, read the notes for the image you come from: [`0c8cfdb`](../../docs/production-deployment.md#from-0c8cfdb)
+or [`9e5427d`](../../docs/production-deployment.md#from-9e5427d).
+
+To restart PostgreSQL, use `kubectl rollout restart deployment/ragbox-postgres -n ragbox`. Do not delete its pod: Kubernetes can then
+start the new one while the old one still uses the same volume.
 
 ## Files
 
@@ -90,7 +95,7 @@ spec:
 
 To index documents and run ingestion schedules on [servers of their own](../../docs/production-deployment.md#server-roles):
 
-1. Set `image` in `api.yaml` to a version with server roles, and apply it. **The pinned `0c8cfdb` ignores `SERVER_ROLE`**, so its worker would be a full server.
+1. Apply `api.yaml` with an image that knows server roles, such as the one it names. **An older image ignores `SERVER_ROLE`**, so its worker would be a full server.
 2. Copy only the Deployment of `api.yaml` to `worker.yaml`. Change its name to `ragbox-worker`, and `app.kubernetes.io/component: api` to `worker` in all three places,
    so that the Service and the PDB do not select its pods. Add to `env`:
 

@@ -56,8 +56,6 @@ data:
   OAUTH_PROVIDER: {{ $oauth.provider | quote }}
   OAUTH_CLIENT_ID: {{ required "config.auth.oauth.clientId is required when config.auth.mode=oauth" $oauth.clientId | quote }}
   OAUTH_REDIRECT_URI: {{ required "config.auth.oauth.redirectUri is required when config.auth.mode=oauth" $oauth.redirectUri | quote }}
-  # Fixed: images before this chart keep sessions in memory without it. Remove once appVersion is newer
-  OAUTH_SESSION_STORAGE: "postgres"
   OAUTH_SESSION_COOKIE_SECURE: {{ $oauth.cookieSecure | quote }}
   {{- range $key, $env := dict "scopes" "OAUTH_SCOPES" "adminGroups" "OAUTH_ADMIN_GROUPS" "groupsClaim" "OAUTH_CLAIM_GROUPS" "azureTenantId" "OAUTH_AZURE_TENANT_ID" "oktaDomain" "OAUTH_OKTA_DOMAIN" "oktaAuthServerId" "OAUTH_OKTA_AUTH_SERVER_ID" "keycloakBaseUrl" "OAUTH_KEYCLOAK_BASE_URL" "keycloakRealm" "OAUTH_KEYCLOAK_REALM" "issuer" "OAUTH_ISSUER" "authorizationEndpoint" "OAUTH_AUTHORIZATION_ENDPOINT" "tokenEndpoint" "OAUTH_TOKEN_ENDPOINT" "userinfoEndpoint" "OAUTH_USERINFO_ENDPOINT" "jwksUri" "OAUTH_JWKS_URI" }}
   {{- with index $oauth $key }}
