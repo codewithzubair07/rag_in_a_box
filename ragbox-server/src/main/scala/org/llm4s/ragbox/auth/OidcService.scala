@@ -119,14 +119,14 @@ class OidcServiceImpl private (
       browserBinding: String
   ): IO[Either[OidcError, OAuthCallbackResult]] =
     (for
-      _ <- logger.info(s"Handling OAuth callback with state: ${state.take(8)}...")
+      _ <- logger.info("Handling OAuth callback")
 
       // Retrieve and validate stored state
       authStateOpt <- sessionRegistry.getAndRemoveAuthState(state)
       authState <- authStateOpt match
         case Some(s) => IO.pure(s)
         case None =>
-          logger.warn(s"Invalid or expired state: ${state.take(8)}...") *>
+          logger.warn("OAuth callback with an invalid or expired state") *>
             IO.raiseError(OidcError.InvalidState("State not found or already used"))
 
       // The state must belong to the browser that started the login
@@ -137,7 +137,7 @@ class OidcServiceImpl private (
           )
         then IO.unit
         else
-          logger.warn(s"OAuth callback state ${state.take(8)}... not bound to this browser") *>
+          logger.warn("OAuth callback state not bound to this browser") *>
             IO.raiseError(OidcError.InvalidState("Login was not initiated by this browser"))
 
       // Check state expiration
@@ -173,9 +173,7 @@ class OidcServiceImpl private (
       )
       _ <- sessionRegistry.createSession(sessionData)
 
-      _ <- logger.info(
-        s"OAuth login successful for user: ${sessionData.userId}, session: ${sessionId.take(8)}..."
-      )
+      _ <- logger.info(s"OAuth login successful for user: ${sessionData.userId}")
     yield OAuthCallbackResult(sessionData, authState.redirectAfterLogin)).attempt.map {
       case Right(data)              => Right(data)
       case Left(e: OidcError) => Left(e)
@@ -196,7 +194,7 @@ class OidcServiceImpl private (
 
   override def logout(sessionId: String): IO[Unit] =
     for
-      _ <- logger.info(s"Logging out session: ${sessionId.take(8)}...")
+      _ <- logger.info("Logging out session")
       _ <- sessionRegistry.deleteSession(sessionId)
     yield ()
 

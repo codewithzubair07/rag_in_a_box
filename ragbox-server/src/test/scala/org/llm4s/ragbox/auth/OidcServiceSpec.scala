@@ -7,6 +7,8 @@ import org.llm4s.ragbox.config.DatabaseConfig
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
+import java.security.MessageDigest
+import java.util.HexFormat
 import scala.util.Using
 
 class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with PgVectorFixture:
@@ -128,7 +130,8 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
           val session = result.toOption.get.session
           session.userId shouldBe s"${mockServer.issuer}|user-1"
           session.groups shouldBe List("x,admins")
-          sessions shouldBe List(session.sessionId)
+          // Only a hash of the session id is stored
+          sessions shouldBe List(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(session.sessionId.getBytes("UTF-8"))))
           // PKCE verifier was sent to the token endpoint
           mockServer.tokenRequests.get.head.get("code_verifier") should not be empty
       }

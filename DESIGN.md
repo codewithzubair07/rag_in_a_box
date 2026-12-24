@@ -443,7 +443,7 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 | `users`, `access_tokens` | `UserRegistry`, `AccessTokenRegistry` |
 | `experiments` | `ExperimentRegistry` |
 | `chat_sessions`, `chat_messages` | `ChatSessionRegistry` |
-| `oauth_sessions`, `oauth_auth_state` | `PgSessionRegistry` |
+| `oauth_sessions`, `oauth_auth_state` | `PgSessionRegistry` (session ids only as hashes) |
 
 **The text of each document** is in `document_registry.full_text`, with a `revision` from a database
 sequence. Searches still use only the chunks; no endpoint returns the text.

@@ -340,9 +340,9 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     """ALTER TABLE document_index DROP CONSTRAINT document_index_document_id_key, DROP COLUMN index_id;
       |ALTER TABLE document_index ADD PRIMARY KEY (document_id);
       |DROP TABLE search_indexes; DROP FUNCTION search_indexes_require_active();
-      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9', '10', '11')""".stripMargin)
+      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9', '10', '11', '12')""".stripMargin)
 
-  private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("11")).void
+  private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("12")).void
 
   "A V7 database with documents" should "be taken to be built with the configured model, if its vectors are as long" in withContainers { pg =>
     val db = freshDatabase(pg)

@@ -666,14 +666,15 @@ and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 
 
 **Sign-in sessions (`AUTH_MODE=oauth`) are always in the database.** Before, they were in each server's memory unless `OAUTH_SESSION_STORAGE=postgres` was set.
 
-- **With `OAUTH_SESSION_STORAGE=postgres`**, which the Helm chart sets by default, nothing changes: everyone stays signed in.
+- **With `OAUTH_SESSION_STORAGE=postgres`**, which the Helm chart sets by default, everyone stays signed in, apart from the time when both versions run (see below).
 - **Otherwise everyone signs in once more** after the upgrade, as after every restart before. From then on, sessions survive restarts.
-- **Remove `OAUTH_SESSION_STORAGE`**, and `config.auth.oauth.sessionStorage` from your Helm values. They have no effect. The server still starts with any value, and
-  says so in the log unless it is `postgres`.
+- **`OAUTH_SESSION_STORAGE` has no effect on the new version.** Remove it only once all servers run the new version, as older ones need it. The server still starts
+  with any value, and says so in the log unless it is `postgres`. The Helm chart always sets `postgres`, so `config.auth.oauth.sessionStorage` can go from your values at once.
+- **Session ids are stored as hashes.** The migration replaces those of existing sessions; the browsers keep theirs.
 - **The database now has these sessions:** user id, e-mail address, name and groups of everyone who is signed in. Protect it and its backups accordingly.
 - **To end all sessions**, run `DELETE FROM oauth_sessions;`. A restart no longer does it.
-- **While servers of both versions run**, a server that keeps sessions in memory does not know those of the others, so users can be asked to sign in again
-  until it is gone. To avoid that, set `OAUTH_SESSION_STORAGE=postgres` on the old servers first.
+- **While servers of both versions run, people may have to sign in again**, even more than once: old and new servers do not know each other's sessions. This ends when
+  the last old server is gone. To avoid it, stop the old servers before you start the new ones. After going back to the old version, everyone signs in again.
 
 **Live events reach the browsers on every server.** An administrator's [WebSocket](api/websocket.md) used to get only the events of the server it was connected to.
 
@@ -684,7 +685,7 @@ and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 
 
 **Rate limits have not changed:** each server counts for itself. The documentation now says [what that means](guide/configuration.md#rate-limits-several-servers).
 
-There is no migration.
+**The migration** only changes the ids in `oauth_sessions`.
 
 ### Each ingestion source has its own schedule {#source-schedules}
 

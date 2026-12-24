@@ -115,6 +115,7 @@ Sessions are managed via HTTP cookies with these security settings:
 ### Session Storage
 
 - Sessions and in-flight login states are in the application database: protect it and its backups
+- Session ids are stored as hashes (SHA-256); only the browser has the id itself
 - They survive application restarts
 - Every server on the database accepts them
 - Tables (`oauth_sessions`, `oauth_auth_state`) are part of the Flyway-managed schema (`V1__baseline.sql`), applied at startup unless `DB_MIGRATE_ON_START=false`

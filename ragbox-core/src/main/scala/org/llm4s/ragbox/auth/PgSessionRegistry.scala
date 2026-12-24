@@ -6,7 +6,10 @@ import org.llm4s.ragbox.db.ConnectionPool
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.sql.{ResultSet, Timestamp}
+import java.util.HexFormat
 import javax.sql.DataSource
 
 /**
@@ -14,7 +17,7 @@ import javax.sql.DataSource
  * server knows them, and they survive a restart.
  *
  * Tables (created by the Flyway migrations, see [[org.llm4s.ragbox.db.Migrations]]):
- * - oauth_sessions: Stores authenticated user sessions
+ * - oauth_sessions: Stores authenticated user sessions, by the hash of their id
  * - oauth_auth_state: Stores temporary PKCE authorization states
  */
 class PgSessionRegistry private (
@@ -22,6 +25,7 @@ class PgSessionRegistry private (
     stateTtlSeconds: Int,
     logger: Logger[IO]
 ) extends SessionRegistry[IO]:
+  import PgSessionRegistry.hash
 
   override def storeAuthState(state: AuthorizationState): IO[Unit] =
     ConnectionPool.withConnection(pool) { conn =>
@@ -49,7 +53,7 @@ class PgSessionRegistry private (
         stmt.executeUpdate()
       finally
         stmt.close()
-    } *> logger.debug(s"Stored auth state: ${state.state.take(8)}...")
+    } *> logger.debug("Stored auth state")
 
   override def getAndRemoveAuthState(stateKey: String): IO[Option[AuthorizationState]] =
     // Single atomic statement: a state can only ever be consumed once, even under concurrency
@@ -93,7 +97,7 @@ class PgSessionRegistry private (
       """
       val stmt = conn.prepareStatement(sql)
       try
-        stmt.setString(1, session.sessionId)
+        stmt.setString(1, hash(session.sessionId))
         stmt.setString(2, session.userId)
         stmt.setString(3, session.email.orNull)
         stmt.setString(4, session.name.orNull)
@@ -109,17 +113,17 @@ class PgSessionRegistry private (
   override def getSession(sessionId: String): IO[Option[OAuthSessionData]] =
     ConnectionPool.withConnection(pool) { conn =>
       val sql = """
-        SELECT session_id, user_id, email, name, groups, provider, expires_at, created_at
+        SELECT user_id, email, name, groups, provider, expires_at, created_at
         FROM oauth_sessions
         WHERE session_id = ?
       """
       val stmt = conn.prepareStatement(sql)
       try
-        stmt.setString(1, sessionId)
+        stmt.setString(1, hash(sessionId))
         val rs = stmt.executeQuery()
         if rs.next() then
           Some(OAuthSessionData(
-            sessionId = rs.getString("session_id"),
+            sessionId = sessionId,
             userId = rs.getString("user_id"),
             email = Option(rs.getString("email")),
             name = Option(rs.getString("name")),
@@ -145,11 +149,11 @@ class PgSessionRegistry private (
     ConnectionPool.withConnection(pool) { conn =>
       val stmt = conn.prepareStatement("DELETE FROM oauth_sessions WHERE session_id = ?")
       try
-        stmt.setString(1, sessionId)
+        stmt.setString(1, hash(sessionId))
         stmt.executeUpdate()
       finally
         stmt.close()
-    } *> logger.info(s"Deleted session: ${sessionId.take(8)}...")
+    } *> logger.debug("Deleted session")
 
   /**
    * Clean up expired sessions and auth states.
@@ -179,6 +183,10 @@ class PgSessionRegistry private (
     }.flatTap(count => logger.info(s"Cleaned up $count expired OAuth records"))
 
 object PgSessionRegistry:
+  /** What is stored of a session id. V12 computes the same in SQL. */
+  private def hash(sessionId: String): String =
+    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sessionId.getBytes(StandardCharsets.UTF_8)))
+
   /**
    * Create a PostgreSQL session registry.
    *
