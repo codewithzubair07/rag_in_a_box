@@ -593,7 +593,7 @@ services:
 
 ### Connection Pooling
 
-The service uses one HikariCP pool per instance with these defaults:
+The main HikariCP pool of each instance has these defaults:
 - Maximum pool size: 10 connections (`DB_POOL_SIZE`)
 - Minimum idle: 2 connections
 - Connection timeout: 30 seconds
@@ -603,11 +603,19 @@ The pool is shared by every component (registries, chunk store, permission searc
 Blocking JDBC calls run on the blocking thread pool, so `DB_POOL_SIZE` bounds concurrent
 database work rather than request concurrency.
 
-An ingestion run also holds one dedicated connection, outside the pool, for its cluster-wide
-lock (one for a run of the configured sources, one per concurrent one-shot directory ingest).
-Document writes hold their locks on a second pool of up to `DB_POOL_SIZE` connections.
-One more dedicated connection listens for the events of other servers (`ragbox-events` in `pg_stat_activity`), except on a [worker](#server-roles).
-Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or more.
+Each server opens more connections beside that pool:
+
+- **Document locks:** a second pool of up to `DB_POOL_SIZE`, used while documents are written.
+- **Search pipelines:** llm4s opens a pool for each combination of fusion strategy, system prompt and reranking in use, of which the server keeps
+  up to 4. Each holds 2 connections. That of the current settings also does the deletes, and grows up to `DB_POOL_SIZE` (at most 20) when many documents are deleted at once.
+- **Events:** one that listens for the events of other servers (`ragbox-events` in `pg_stat_activity`), except on a [worker](#server-roles).
+- **Ingestion runs:** one for each run, up to `INGEST_MAX_CONCURRENT_RUNS` (default `2`), one for a request that is refused, and one for each
+  `POST /api/v1/ingest/directory` at the same time.
+
+So set PostgreSQL's `max_connections` to at least **`servers x (3 x DB_POOL_SIZE + INGEST_MAX_CONCURRENT_RUNS + 10)`**, plus what other programs
+need. With the defaults that is 42 for each server. Count workers too, and the additional servers that run during a rolling update. PostgreSQL's own default is 100.
+
+This is the most a server can open, with two directory requests at the same time. Most of the time it has far fewer: 7 after the start, about 20 under load with 4 pipelines. A rebuild of the index needs no more.
 
 ## Backup and Recovery
 

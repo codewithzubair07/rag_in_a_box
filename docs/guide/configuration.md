@@ -830,9 +830,7 @@ They also coordinate their ingestion runs, so schedules and
   locks with it.
 - Each running run holds its lock on a **dedicated connection**, opened when the run starts and
   closed when it ends, outside the `DB_POOL_SIZE` pool (so a long run never ties up a pooled
-  connection). Allow for them in PostgreSQL's `max_connections`: per replica, twice `DB_POOL_SIZE`
-  (the pool and the document locks) plus one that listens for the [events](../api/websocket.md) of other servers, plus one per concurrent run of the configured sources (`INGEST_MAX_CONCURRENT_RUNS`, and one more for requests that are refused) plus one per concurrent one-shot directory
-  ingest. Connection poolers in transaction mode (e.g. PgBouncer `pool_mode = transaction`) do
+  connection). Allow for them in PostgreSQL's `max_connections`: see [Connection Pooling](../production-deployment.md#connection-pooling). Connection poolers in transaction mode (e.g. PgBouncer `pool_mode = transaction`) do
   not keep session-level locks, nor pass on events; connect ragbox to PostgreSQL directly or in session mode.
 - `GET /api/v1/ingest/status` and the [run history](#ingestion-history) are the same on every replica.
 
