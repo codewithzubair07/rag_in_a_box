@@ -683,6 +683,126 @@
       }
     ]
   },
+  "IngestResponse" : {
+    "documentsAdded" : 1,
+    "documentsDeleted" : 3,
+    "documentsFailed" : 5,
+    "documentsUnchanged" : 4,
+    "documentsUpdated" : 2,
+    "durationMs" : 1200,
+    "error" : "cancelled",
+    "notStarted" : false,
+    "removalsHeldBack" : 6,
+    "removalsHeldBackReason" : "over the limit",
+    "sourceName" : "handbook",
+    "sourceType" : "directory"
+  },
+  "IngestionAccepted" : {
+    "message" : "The source runs once more as soon as it can",
+    "source" : "handbook"
+  },
+  "IngestionRun" : {
+    "documentsAdded" : 1,
+    "documentsDeleted" : 3,
+    "documentsFailed" : 5,
+    "documentsUnchanged" : 4,
+    "documentsUpdated" : 2,
+    "endedAt" : "2024-01-01T00:00:00Z",
+    "error" : "cancelled",
+    "id" : 42,
+    "removalsHeldBack" : 6,
+    "removalsHeldBackReason" : "over the limit",
+    "source" : "handbook",
+    "sourceType" : "directory",
+    "startedAt" : "2024-01-01T00:00:00Z",
+    "state" : "succeeded",
+    "trigger" : "schedule"
+  },
+  "IngestionRunListResponse" : {
+    "page" : 1,
+    "pageSize" : 50,
+    "runs" : [
+      {
+        "documentsAdded" : 1,
+        "documentsDeleted" : 3,
+        "documentsFailed" : 5,
+        "documentsUnchanged" : 4,
+        "documentsUpdated" : 2,
+        "endedAt" : "2024-01-01T00:00:00Z",
+        "error" : "cancelled",
+        "id" : 42,
+        "removalsHeldBack" : 6,
+        "removalsHeldBackReason" : "over the limit",
+        "source" : "handbook",
+        "sourceType" : "directory",
+        "startedAt" : "2024-01-01T00:00:00Z",
+        "state" : "succeeded",
+        "trigger" : "schedule"
+      }
+    ],
+    "total" : 1
+  },
+  "IngestionStatusResponse" : {
+    "lastResults" : [
+      {
+        "documentsAdded" : 1,
+        "documentsDeleted" : 3,
+        "documentsFailed" : 5,
+        "documentsUnchanged" : 4,
+        "documentsUpdated" : 2,
+        "durationMs" : 1200,
+        "error" : "cancelled",
+        "notStarted" : false,
+        "removalsHeldBack" : 6,
+        "removalsHeldBackReason" : "over the limit",
+        "sourceName" : "handbook",
+        "sourceType" : "directory"
+      }
+    ],
+    "lastRun" : "2024-01-01T00:00:00Z",
+    "nextScheduledRun" : "2024-01-01T00:00:00Z",
+    "running" : false,
+    "sources" : [
+      {
+        "config" : {
+          "path" : "/data"
+        },
+        "enabled" : true,
+        "lastRun" : {
+          "documentsAdded" : 1,
+          "documentsDeleted" : 3,
+          "documentsFailed" : 5,
+          "documentsUnchanged" : 4,
+          "documentsUpdated" : 2,
+          "endedAt" : "2024-01-01T00:00:00Z",
+          "error" : "cancelled",
+          "id" : 42,
+          "removalsHeldBack" : 6,
+          "removalsHeldBackReason" : "over the limit",
+          "source" : "handbook",
+          "sourceType" : "directory",
+          "startedAt" : "2024-01-01T00:00:00Z",
+          "state" : "succeeded",
+          "trigger" : "schedule"
+        },
+        "name" : "handbook",
+        "running" : false,
+        "schedule" : {
+          "configured" : {
+            "schedule" : "daily",
+            "timeZone" : "UTC"
+          },
+          "nextRun" : "2024-01-01T00:00:00Z",
+          "origin" : "api",
+          "paused" : false,
+          "schedule" : "0 5 * * *",
+          "timeZone" : "Europe/London",
+          "waiting" : false
+        },
+        "sourceType" : "directory"
+      }
+    ]
+  },
   "LoginResponse" : {
     "expiresIn" : 3600,
     "role" : "admin",
@@ -1022,6 +1142,10 @@
       "warning"
     ]
   },
+  "ScheduleRequest" : {
+    "schedule" : "daily",
+    "timeZone" : "UTC"
+  },
   "SettingUpdateResult" : {
     "changeability" : "hot",
     "effectiveImmediately" : true,
@@ -1051,6 +1175,56 @@
     "count" : 10,
     "rangeEnd" : 500,
     "rangeStart" : 0
+  },
+  "SourceInfo" : {
+    "config" : {
+      "path" : "/data"
+    },
+    "enabled" : true,
+    "lastRun" : {
+      "documentsAdded" : 1,
+      "documentsDeleted" : 3,
+      "documentsFailed" : 5,
+      "documentsUnchanged" : 4,
+      "documentsUpdated" : 2,
+      "endedAt" : "2024-01-01T00:00:00Z",
+      "error" : "cancelled",
+      "id" : 42,
+      "removalsHeldBack" : 6,
+      "removalsHeldBackReason" : "over the limit",
+      "source" : "handbook",
+      "sourceType" : "directory",
+      "startedAt" : "2024-01-01T00:00:00Z",
+      "state" : "succeeded",
+      "trigger" : "schedule"
+    },
+    "name" : "handbook",
+    "running" : false,
+    "schedule" : {
+      "configured" : {
+        "schedule" : "daily",
+        "timeZone" : "UTC"
+      },
+      "nextRun" : "2024-01-01T00:00:00Z",
+      "origin" : "api",
+      "paused" : false,
+      "schedule" : "0 5 * * *",
+      "timeZone" : "Europe/London",
+      "waiting" : false
+    },
+    "sourceType" : "directory"
+  },
+  "SourceScheduleInfo" : {
+    "configured" : {
+      "schedule" : "daily",
+      "timeZone" : "UTC"
+    },
+    "nextRun" : "2024-01-01T00:00:00Z",
+    "origin" : "api",
+    "paused" : false,
+    "schedule" : "0 5 * * *",
+    "timeZone" : "Europe/London",
+    "waiting" : false
   },
   "StatsResponse" : {
     "chunkCount" : 9,

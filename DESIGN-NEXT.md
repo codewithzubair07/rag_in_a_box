@@ -200,9 +200,9 @@ Each step is released and useful by itself.
    `ragbox-api`, `ragbox-core` and `ragbox-server` are modules, and a server can be started from another `main` with its own
    group lookup and model providers (`examples/custom-server`). What is left: Maven Central.
 5. Connector contract, Git, Confluence (llm4s/llm4s#4290, #172, #188, #189).
-6. Schedules for each source and run history (#174). **Done, but for the admin UI:** `ingestion_runs` has each run, and status and metrics are
-   read from it. `ingestion_schedules` has the schedule of each source, shared by all servers: one run for each due time, follow-up runs, pausing, cancelling. What is
-   left: the pages in the admin UI, and separate schedules for incremental runs.
+6. Schedules for each source and run history (#174). **Done, but for incremental runs:** `ingestion_runs` has each run, and status and metrics are
+   read from it. `ingestion_schedules` has the schedule of each source, shared by all servers: one run for each due time, follow-up runs, pausing, cancelling. The page Ingestion in the admin UI shows and
+   changes them. What is left: separate schedules for incremental runs, once the loaders support those (llm4s/llm4s#4290).
 7. Worker role, limits and the failed list (#175, #187).
 
 **Upgrading existing installations:** documents indexed by an older version have no stored text. Configured sources bring

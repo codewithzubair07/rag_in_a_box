@@ -114,6 +114,16 @@ conforms<Api.IndexStatus>()(contract.IndexStatus, nulls.IndexStatus, true)
 conforms<Api.IndexesResponse>()(contract.IndexesResponse, nulls.IndexesResponse, true)
 conforms<Api.RebuildEstimate>()(contract.RebuildEstimate, nulls.RebuildEstimate, true)
 
+// Ingestion
+conforms<Api.IngestResult>()(contract.IngestResponse, nulls.IngestResponse, true)
+conforms<Api.IngestionRun>()(contract.IngestionRun, nulls.IngestionRun, true)
+conforms<Api.IngestionRunListResponse>()(contract.IngestionRunListResponse, nulls.IngestionRunListResponse, true)
+conforms<Api.ScheduleRequest>()(contract.ScheduleRequest, nulls.ScheduleRequest, true)
+conforms<Api.SourceSchedule>()(contract.SourceScheduleInfo, nulls.SourceScheduleInfo, true)
+conforms<Api.IngestionSource>()(contract.SourceInfo, nulls.SourceInfo, true)
+conforms<Api.IngestionStatus>()(contract.IngestionStatusResponse, nulls.IngestionStatusResponse, true)
+conforms<Api.IngestionAccepted>()(contract.IngestionAccepted, nulls.IngestionAccepted, true)
+
 // Pipeline config and query metrics
 conforms<Api.RAGConfigInfo>()(contract.RAGConfigInfo, nulls.RAGConfigInfo, true)
 conforms<Api.QueryMetrics>()(contract.QueryMetrics, nulls.QueryMetrics, true)

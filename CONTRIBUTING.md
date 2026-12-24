@@ -136,7 +136,7 @@ rag_in_a_box/
    docker stop ragbox-e2e-pg         # when done (the container is removed on stop)
    ```
    Servers already running on those ports are reused, so you can keep a backend
-   running between runs. Ports and the backend command can be changed with
+   running between runs (with `INGEST_DIR` as in `playwright.config.ts`). Ports and the backend command can be changed with
    `E2E_PG_PORT`, `E2E_BACKEND_PORT`, `E2E_UI_PORT`, `E2E_STUB_PORT` and
    `E2E_BACKEND_CMD` (see `playwright.config.ts`). Tests create uniquely named data and
    do not need an empty database. CI runs the suite in the `E2E` job.

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
 
 /**
@@ -77,6 +78,9 @@ export default defineConfig({
         EMBEDDING_MODEL: 'text-embedding-3-small',
         EMBEDDING_BASE_URL: `${stubUrl}/v1`,
         EMBEDDING_DIMENSIONS: '',
+        // The source `env-directory`, without a schedule
+        INGEST_DIR: fileURLToPath(new URL('./e2e/support/documents', import.meta.url)),
+        INGEST_SCHEDULE: '',
         RAG_RERANKING_STRATEGY: 'none',
         RAG_QUERY_TRANSFORM: 'none',
         // Blank out a developer's own keys and settings (empty values count as unset)

@@ -725,7 +725,11 @@ sources = [
 
 An invalid schedule or time zone fails startup. `GET /api/v1/ingest/status` has the schedule and the next run of each source.
 Runs can always be started with `POST /api/v1/ingest/run`, and administrators can pause a source or change its schedule
-[through the API](/api/ingestion#schedule) without a restart.
+[through the API](/api/ingestion#schedule) or in the admin UI without a restart.
+
+**In the admin UI**, the page **Ingestion** (`/admin/ingestion`) shows for each source what it does, its last run, its schedule and where that comes
+from, and the next run in your own time zone. There you run a source, have it run once more after a run in progress, cancel a run, pause and resume, and
+set a schedule or go back to the configured one. Below is the [history](#ingestion-history) of all runs, or of one source.
 
 - **Each due time is run once**, by one of the servers. They keep the due times in the database and go by its clock, not their own.
 - **Intervals count from the last due time**, also across restarts and however long the runs take. For a new source they count from when a server first

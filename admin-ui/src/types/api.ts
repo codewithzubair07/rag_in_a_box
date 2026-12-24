@@ -392,13 +392,8 @@ export interface StrategyRecommendation {
 }
 
 // Ingestion types
-export interface IngestionSource {
-  name: string
-  sourceType: string
-  enabled: boolean
-  config: Record<string, string>
-}
 
+/** Scala `IngestResponse`: what a run did. */
 export interface IngestResult {
   sourceName: string
   sourceType: string
@@ -408,18 +403,94 @@ export interface IngestResult {
   documentsUnchanged: number
   documentsFailed: number
   durationMs: number
-  error?: string
+  error?: string | null
   /** Documents the source no longer lists, kept by its removal limit (0 normally) */
   removalsHeldBack: number
-  removalsHeldBackReason?: string
+  removalsHeldBackReason?: string | null
+  /** In a run of all sources: another run had the source. `error` says so, and the counts are 0. */
+  notStarted: boolean
+}
+
+export type IngestionRunState =
+  | 'running'
+  | 'succeeded'
+  | 'succeeded_with_failures'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+/** Scala `IngestionRun`: a run from the history. The counts are null unless it reached its end. */
+export interface IngestionRun {
+  id: number
+  /** A configured source, `api:directory:<path>` or `api:url` */
+  source: string
+  sourceType: string
+  trigger: 'schedule' | 'startup' | 'manual' | 'manual_all'
+  state: IngestionRunState
+  startedAt: string
+  /** null while it runs, and if it was interrupted */
+  endedAt: string | null
+  documentsAdded: number | null
+  documentsUpdated: number | null
+  documentsDeleted: number | null
+  documentsUnchanged: number | null
+  documentsFailed: number | null
+  removalsHeldBack: number | null
+  removalsHeldBackReason: string | null
+  error: string | null
+}
+
+export interface IngestionRunListResponse {
+  runs: IngestionRun[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+/** A schedule and its time zone. Without one, the server takes the source's configured one. */
+export interface ScheduleRequest {
+  schedule: string
+  timeZone?: string | null
+}
+
+/** Scala `SourceScheduleInfo`. */
+export interface SourceSchedule {
+  /** `off` if there is none */
+  schedule: string
+  timeZone: string
+  /** null if there is no schedule */
+  origin: 'source' | 'default' | 'api' | null
+  configured: ScheduleRequest
+  paused: boolean
+  nextRun: string | null
+  waiting: boolean
+}
+
+/** Scala `SourceInfo`. */
+export interface IngestionSource {
+  name: string
+  sourceType: string
+  enabled: boolean
+  config: Record<string, string>
+  running: boolean
+  /** The last run that is not in progress */
+  lastRun: IngestionRun | null
+  /** null if the source is disabled */
+  schedule: SourceSchedule | null
 }
 
 export interface IngestionStatus {
   running: boolean
-  lastRun?: string
+  lastRun?: string | null
   lastResults: IngestResult[]
-  nextScheduledRun?: string
+  nextScheduledRun?: string | null
   sources: IngestionSource[]
+}
+
+/** A request that the server does soon (202). */
+export interface IngestionAccepted {
+  source: string
+  message: string
 }
 
 // Health types
