@@ -92,6 +92,11 @@ that does not work stops the start before the database is touched:
    schedules, indexing the documents that wait, OAuth session cleanup, deleting old ingestion runs and, for metrics, reading the index's size, the readiness and the last ingestion runs.
    None of them holds up the others or readiness.
 
+**Roles** (`SERVER_ROLE`, `ServerRole`): the default `all` does everything. A server with the role `api` starts no startup ingestion, no schedules and no indexing in the background; as that also
+notices a switch to another index, it runs `followActiveIndex` instead. A `worker` has only the routes for health and metrics, behind the same middleware and authenticator, and does
+not listen for live events. Everything else is the same in all roles, the clean-ups too: they are cheap, and a retention time must not depend on a worker.
+[Which role does what](docs/production-deployment.md#server-roles). The servers never talk to each other. What they share is in the database.
+
 On shutdown the server stops first: it accepts no new connections and waits up to
 `SHUTDOWN_TIMEOUT_SECONDS` for open ones. Then the background tasks are cancelled, the periodic
 settings check stops, and the connection pool closes last, so nothing uses it after that. There is
@@ -248,9 +253,9 @@ An administrator starts a rebuild with the configured settings (`/api/v1/index`)
 
 | State | Who writes to it | Which chunking | Ends |
 |---|---|---|---|
-| `building` (at most one) | the background task of every server | the default chunking recorded at its start | `active` when nothing waits, by a server; earlier only by an administrator. Or cancelled |
+| `building` (at most one) | the background task of the servers | the default chunking recorded at its start | `active` when nothing waits, by a server; earlier only by an administrator. Or cancelled |
 | `active` (exactly one) | each request, and the background task what a source's run stored or what failed | the current one | `retired` when another becomes active |
-| `retired` | the background task of every server | as `building` | `active` again, or removed, by an administrator |
+| `retired` | the background task of the servers | as `building` | `active` again, or removed, by an administrator |
 
 - **Each index has its own vector table** (`<first table>_<id>`), HNSW index, rows in `index_documents` (what waits) and in `index_chunks`. Collections, principals and documents are
   shared. `VectorIndex.forSearches` checks the results of each against the registry.
@@ -350,7 +355,7 @@ retires the old pipeline in the pool.
 count from, the next due time, and whether a run waits to begin. It is changed only in one step under a row lock (`IngestionSchedules.change`), as a pure function of
 the row and the database's clock. No decision uses a server's own clock.
 
-Every server looks every 5 seconds, and when the next run is due. A scheduled run then goes through these steps:
+Every server but those with the role `api` looks every 5 seconds, and when the next run is due. A scheduled run then goes through these steps:
 
 | Step | In one transaction | If the server dies after it |
 |---|---|---|
@@ -399,7 +404,7 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 
 1. The server that runs the source gives the event to its own clients (`BroadcastHub`) directly.
 2. It sends the event with `pg_notify`, with its own random id, from the pool.
-3. Every server listens on one dedicated connection. It ignores its own events and what is not an event, and gives the others to
+3. Every server but a worker, which has no clients, listens on one dedicated connection. It ignores its own events and what is not an event, and gives the others to
    its own clients: only those who are administrators by *its* last check of their credentials.
 4. The totals after a run are not sent. Each server with an administrator connected reads them from the database.
 
@@ -472,7 +477,7 @@ A write that stops anywhere leaves one of these states, never a mix of access. T
 step on, for the document endpoints and for the [check of what searches find](#authorization). When an attempt fails, or a source's run leaves
 the document for later, vectors that are in another collection or admit someone the entry does not are deleted.
 
-**`DocumentIngestion.indexWaiting`** runs on every server and finishes what is due:
+**`DocumentIngestion.indexWaiting`** runs on every server but those with the role `api`, and finishes what is due:
 
 - Up to `INDEX_MAX_CONCURRENT_DOCUMENTS` documents at once in each index. It embeds them without a lock or a database connection, and takes the document's `DocumentLock` only to write, so a
   request never waits for the provider here.

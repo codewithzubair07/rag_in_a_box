@@ -34,7 +34,8 @@ object ConfigLoader {
     AppConfig(
       server = ServerConfig(
         host = config.getString("server.host"),
-        port = config.getInt("server.port")
+        port = config.getInt("server.port"),
+        role = if (config.hasPath("server.role")) ServerRole.fromString(config.getString("server.role")) else ServerRole.All
       ),
       database = DatabaseConfig(
         host = config.getString("database.host"),

@@ -188,8 +188,23 @@ final case class AppConfig(
 
 final case class ServerConfig(
   host: String,
-  port: Int
+  port: Int,
+  role: ServerRole = ServerRole.All
 )
+
+/** What a server does (`SERVER_ROLE`): it serves the API and admin UI, or works in the background for the servers that do, or both. */
+enum ServerRole(val servesApi: Boolean, val works: Boolean) {
+  case Api extends ServerRole(servesApi = true, works = false)
+  case Worker extends ServerRole(servesApi = false, works = true)
+  case All extends ServerRole(servesApi = true, works = true)
+}
+object ServerRole {
+  def fromString(s: String): ServerRole = s.trim.toLowerCase match {
+    case "" => All
+    case role => values.find(_.toString.toLowerCase == role).getOrElse(
+      throw new IllegalArgumentException(s"Unknown server role (SERVER_ROLE): $role. Use: api, worker, or all"))
+  }
+}
 
 final case class DatabaseConfig(
   host: String,

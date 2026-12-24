@@ -88,6 +88,17 @@ resources:
     cpu: 250m
     memory: 512Mi
 
+# Separate servers for background work: indexing waiting documents and the ingestion schedules. The others then
+# only serve the API and the admin UI. See docs/guide/helm-deployment.md.
+worker:
+  # -- Deploy workers. Needs an image.tag that knows server roles (SERVER_ROLE): the default one does not, and is
+  # refused. An older one of your own would run as a full server
+  enabled: false
+  # -- Number of workers. They share the work; autoscaling does not apply to them
+  replicaCount: 1
+  # -- Worker resources (empty: the server's `resources`)
+  resources: {}
+
 autoscaling:
   # -- Enable horizontal pod autoscaling
   enabled: false

@@ -11,7 +11,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.llmconnect.provider.{AnthropicProvider, OpenAICompatibleProvider}
 import org.llm4s.llmconnect.spi.ProviderDescriptor
 import org.llm4s.ragbox.RagboxApp
-import org.llm4s.ragbox.config.AppConfig
+import org.llm4s.ragbox.config.{AppConfig, ServerRole}
 import org.llm4s.ragbox.testkit.{LogCapture, PgVectorFixture}
 import org.llm4s.testkit.FakeTokenExchangeServer
 import org.scalatest.flatspec.AnyFlatSpec
@@ -113,6 +113,10 @@ class LlmWorkloadIdentitySpec extends AnyFlatSpec with Matchers with PgVectorFix
       f.presented shouldBe empty
     }
   }
+
+  it should "not matter to a worker, which answers no questions" in withFixture((server, file) => c =>
+    compatible(server, file)(c).copy(server = c.server.copy(role = ServerRole.Worker))
+  )(_.send(Method.GET, "/health/ready").map(_._1 shouldBe Status.Ok))
 
   it should "be shown as configured, with the method but nothing secret" in withFixture() { f =>
     for {

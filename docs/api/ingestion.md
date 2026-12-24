@@ -66,6 +66,7 @@ first 100 of a run.
   one once it is indexed.
 - Documents sent through the API do not wait for those of a run: they are indexed with their request, or, with
   [`indexLater`](/api/documents#index-later), in the background before those of the run.
+- Servers with the [role `api`](/production-deployment#server-roles) do not index them. With no others, they wait forever.
 - One server indexes [several documents at once](/guide/configuration#background-indexing), and several servers share the work.
 
 ---
@@ -82,7 +83,7 @@ POST /api/v1/ingest/directory
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `path` | | Directory on the **server** |
+| `path` | | Directory on the **server** that gets the request, so with several servers on each of those that serve the API |
 | `patterns` | `["*.md", "*.txt", "*.pdf"]` | Glob patterns |
 | `recursive` | `true` | Include subdirectories |
 | `metadata` | `{}` | Added to every document |

@@ -132,9 +132,10 @@ This came first, as it removed the second path through ingestion, search and sta
 | Role | Does |
 |---|---|
 | `api` | HTTP, admin UI, searches, answers |
-| `worker` | Indexing, scheduled source runs, clean-up |
+| `worker` | Indexing, scheduled source runs |
 
-By default a server does both. For more load, run the same image as two deployments. The servers never talk to each
+**Done** (`SERVER_ROLE`, #175). By default a server does both. For more load, run the same image as two deployments. Every server cleans up, whatever its role:
+that is cheap, and a retention time must not depend on a worker. The servers never talk to each
 other. They share the database: rows are claimed with `FOR UPDATE SKIP LOCKED`, a scheduled run is claimed by its due
 time, and settings are read again every few seconds.
 
@@ -203,7 +204,7 @@ Each step is released and useful by itself.
 6. Schedules for each source and run history (#174). **Done, but for incremental runs:** `ingestion_runs` has each run, and status and metrics are
    read from it. `ingestion_schedules` has the schedule of each source, shared by all servers: one run for each due time, follow-up runs, pausing, cancelling. The page Ingestion in the admin UI shows and
    changes them. What is left: separate schedules for incremental runs, once the loaders support those (llm4s/llm4s#4290).
-7. Worker role, limits and the failed list (#175, #187). The state that servers share is in the database already.
+7. Worker role, limits and the failed list (#175, #187). **Done.**
 
 **Upgrading existing installations:** documents indexed by an older version have no stored text. Configured sources bring
 theirs back with their next run. Documents pushed through the API have to be sent again. Users, tokens, collections,

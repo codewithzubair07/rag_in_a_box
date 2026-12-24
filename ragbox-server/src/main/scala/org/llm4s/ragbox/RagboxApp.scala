@@ -12,7 +12,7 @@ import org.http4s.server.middleware.CORS
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.api.GroupLookup
 import org.llm4s.ragbox.auth._
-import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
+import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager, ServerRole}
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionEvents, IngestionHistory, IngestionLock, IngestionScheduler, IngestionSchedules, IngestionService, PgIngestionSchedules}
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
@@ -56,6 +56,8 @@ final class RagboxApp private (
   logger: Logger[IO]
 ) {
 
+  private val role: ServerRole = config.server.role
+
   private val httpLogger: Logger[IO] = Slf4jLogger.getLoggerFromName[IO]("org.llm4s.ragbox.http")
 
   val authenticator: Authenticator =
@@ -73,7 +75,8 @@ final class RagboxApp private (
     val all: HttpRoutes[IO] = ErrorHandling(
       routes.public <+> authenticator(Authz.tokenAllowlist(
         // First, as /ws needs no groups and `authed` looks them up for whatever reaches it
-        WebSocketRoutes.routes(wsb, hub, config.production.cors, authenticator.authenticate) <+> routes.authed
+        if (role.servesApi) WebSocketRoutes.routes(wsb, hub, config.production.cors, authenticator.authenticate) <+> routes.authed
+        else routes.authed
       ))
     )
 
@@ -102,9 +105,9 @@ final class RagboxApp private (
   def metricsApp: Option[HttpApp[IO]] = metrics.map(MetricsRoutes.routes(_).orNotFound)
 
   /**
-   * Background work: the ingestion schedule, expired OAuth session/state cleanup, reading what the
-   * metrics need from the database, the deletion of old ingestion runs from the history and, when a
-   * retention age is configured, of old query log entries.
+   * Background work. A server that works (see [[ServerRole]]) runs the ingestion schedule and indexes what waits. Every
+   * server cleans up, as that is cheap and must not depend on a worker: expired OAuth sessions and states, old ingestion
+   * runs and, when a retention age is configured, old query log entries. Every server also reads what its metrics need.
    * Runs until `supervisor` is released. (The rate limiters bound and expire their own entries.)
    */
   def startBackgroundTasks(supervisor: Supervisor[IO]): IO[Unit] = {
@@ -133,7 +136,12 @@ final class RagboxApp private (
       RagboxApp.deleteDaily(ingestionHistory.deleteOlderThan(historyDays), historyDays, logger, "ingestion history entries")
     )
 
-    startScheduler *> sessionCleanup *> queryLogCleanup *> historyCleanup *> supervisor.supervise(ragService.indexWaiting()) *>
+    val work =
+      if (role.works) startScheduler *> supervisor.supervise(ragService.indexWaiting())
+      else logger.info("This server has the role api: documents that wait and scheduled ingestion need a server with the role worker or all") *>
+        supervisor.supervise(ragService.followActiveIndex())
+
+    work *> sessionCleanup *> queryLogCleanup *> historyCleanup *>
       metrics.traverse_(m => supervisor.supervise(m.refreshPeriodically(ragService)) *>
         supervisor.supervise((ingestionService.refreshMetrics *> IO.sleep(AppMetrics.RefreshInterval)).foreverM))
   }
@@ -216,7 +224,8 @@ object RagboxApp {
       ingestionSchedules = new PgIngestionSchedules(pool)
       ingestionEvents = IngestionEvents.forDatabase(pool, config.database)
       broadcast = broadcastIngestion(hub, ragService)
-      _ <- ingestionEvents.listen(broadcast)
+      // For this server's WebSocket clients: a worker has none
+      _ <- if (config.server.role.servesApi) ingestionEvents.listen(broadcast) else Resource.unit[IO]
       // Runs are coordinated with other replicas through advisory locks on dedicated connections
       ingestionService = IngestionService(
         ragService, config.ingestion, event => broadcast(event).guarantee(ingestionEvents.publish(event)), IngestionLock.forDatabase(config.database), appMetrics, Some(ingestionHistory),
@@ -231,16 +240,18 @@ object RagboxApp {
       oidc <- oidcComponents(config, pool, oidcHttpClient)
       limiters <- Resource.eval(RateLimitMiddleware.createLimiters(RateLimitMiddleware.Config.from(config.production.rateLimit)))
     } yield {
-      val public: HttpRoutes[IO] = Seq(
-        Some(HealthRoutes.routes(ragService)),
+      // A worker has only what operations need: health and metrics
+      def ofApi[A](routes: => Seq[A]): Seq[A] = if (config.server.role.servesApi) routes else Nil
+
+      val public: HttpRoutes[IO] = (Seq(HealthRoutes.routes(ragService)) ++ ofApi(Seq(
         Some(AuthRoutes.publicRoutes(authService, config.security)),
         oidc.map(o => OAuthRoutes(o.service, o.config.session, o.config.stateTtl).routes),
-        Some(StaticRoutes.routes),
-        appMetrics.filterNot(_ => config.metrics.requireAuth).map(MetricsRoutes.routes)
-      ).flatten.reduce(_ <+> _)
+        Some(StaticRoutes.routes)
+      ).flatten) ++ appMetrics.filterNot(_ => config.metrics.requireAuth).map(MetricsRoutes.routes)
+      ).reduce(_ <+> _)
 
       // Order matters where paths overlap (e.g. /collections/...): same order as before
-      val authed = (Seq(
+      val authed = (ofApi(Seq(
         DocumentRoutes.routes(ragService, config.ingestion.sources.map(_.name).toSet),
         QueryRoutes.routes(ragService, queryLogRegistry, Some(config), Some(experimentService)),
         ConfigRoutes.routes(ragService),
@@ -258,8 +269,8 @@ object RagboxApp {
         TokenRoutes.routes(tokenRegistry),
         PrincipalRoutes.routes(ragService.principals),
         CollectionPermissionRoutes.routes(ragService.collections, ragService.principals, ragService.getDocumentRegistry.countByCollection, ragService.clearLeftovers)
-      ) ++ appMetrics.filter(_ => config.metrics.requireAuth).map(MetricsRoutes.authedRoutes)
-      ).reduce(_ <+> _)
+      )) ++ appMetrics.filter(_ => config.metrics.requireAuth).map(MetricsRoutes.authedRoutes)
+      ).foldLeft(AuthedRoutes.empty[Principal, IO])(_ <+> _)
 
       new RagboxApp(
         config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc, appMetrics,
