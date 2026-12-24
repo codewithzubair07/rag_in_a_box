@@ -183,16 +183,19 @@ final class DocumentIngestion(
    *
    * @param outdated whether the stored metadata must be replaced: the document is then indexed again
    *                 even if its content is unchanged
+   * @param check    sees the document as it is before this
    */
   def upsertSourceDocument(
     sourceId: String,
     documentId: String,
     content: String,
     metadata: Map[String, String],
-    outdated: Map[String, String] => Boolean = _ => false
+    outdated: Map[String, String] => Boolean = _ => false,
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
     upsertWithPermissions(
-      metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata, sourceId = Some(sourceId), outdated = outdated, fromRun = true, indexLater = true
+      metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata, sourceId = Some(sourceId), check = check, outdated = outdated,
+      fromRun = true, indexLater = true
     )
 
   /** IDs of the documents an ingestion source owns. */

@@ -49,7 +49,7 @@ class SourceSchedulesSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private final class Documents(val reached: Deferred[IO, Unit], val gate: Deferred[IO, Unit]) extends MockRAGService() {
     @volatile var deleted = 0
     override def upsertSourceDocument(
-      sourceId: String, documentId: String, content: String, metadata: Map[String, String], outdated: Map[String, String] => Boolean
+      sourceId: String, documentId: String, content: String, metadata: Map[String, String], outdated: Map[String, String] => Boolean, check: DocumentCheck
     ): IO[DocumentUpsertResponse] = reached.complete(()) *> gate.get.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
     override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure((1 to 50).map(n => s"old-$n"))
     override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO { deleted += 1 }

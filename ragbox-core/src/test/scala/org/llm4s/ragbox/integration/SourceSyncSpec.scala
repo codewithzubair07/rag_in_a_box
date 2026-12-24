@@ -7,7 +7,7 @@ import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.ingestion._
 import org.llm4s.ragbox.model.DocumentUpsertResponse
-import org.llm4s.ragbox.service.RAGService
+import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, LogCapture, MockRAGService, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -279,6 +279,31 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
+  it should "warn once a run that it took documents over from another configured source" in withContainers { pg =>
+    val dir = sourceDir("shared-1.txt" -> alphaText, "shared-2.txt" -> alphaText2)
+    val sources = Seq("sharing-a", "sharing-b", "sharing-c").map(name =>
+      DirectorySourceConfig(name = name, path = dir.toString, patterns = Set("*.txt"), metadata = Map("collection" -> name)))
+    val config = IngestionConfig(enabled = true, sources = sources)
+    ragService(freshDatabase(pg)).use { service =>
+      def warnings(run: IO[Any]): IO[List[String]] =
+        LogCapture.of(classOf[IngestionService]).use(log => run *> log.messages.map(_.filter(_.startsWith("sharing-"))))
+      def sync(source: String, config: IngestionConfig = config) = IngestionService(service, config).runSource(source)
+      for {
+        _ <- createPublic(service, sources.map(_.name)*)
+        first <- warnings(sync("sharing-a") *> sync("sharing-a"))
+        second <- warnings(sync("sharing-b"))
+        // One that is disabled no longer takes any back
+        disabled = config.copy(sources = sources.map(s => s.copy(enabled = s.name != "sharing-b")))
+        third <- warnings(sync("sharing-c", disabled))
+      } yield {
+        (first, third) shouldBe (Nil, Nil)
+        second should have size 1
+        second.head should startWith("sharing-b: this run took over documents of other configured sources (2 of 'sharing-a').")
+        second.head should not include "shared-"
+      }
+    }.unsafeRunSync()
+  }
+
   "Writing unchanged content with another collection" should "move the document, and embed it once" in withContainers { pg =>
     val embeddings = FakeEmbeddings()
     val db = freshDatabase(pg)
@@ -480,7 +505,8 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       documentId: String,
       content: String,
       metadata: Map[String, String],
-      outdated: Map[String, String] => Boolean
+      outdated: Map[String, String] => Boolean,
+      check: DocumentCheck
     ): IO[DocumentUpsertResponse] =
       IO(ids.add(documentId)) *> onUpsert.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
   }

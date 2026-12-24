@@ -1067,6 +1067,10 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   that source's next run.
 - **New `metadata` in a source's configuration reaches only new and changed documents.** Another
   `collection` moves the unchanged ones too, which embeds them again.
+- **Sources should not share documents.** A document belongs to the source that listed it last, so each run takes it
+  over from the other source. If the sources name different collections, each run also moves the document and embeds it
+  again, which costs money and makes it jump between the collections. Give each source its own files or pages, or name the same
+  collection in both. The log warns when a run takes over documents of another configured source, with their number.
 - **A document that fails to update keeps its indexed version** when it cannot be read or
   embedded. The source's next run tries it again.
 - **Source names must stay stable.** A source's `name` identifies its documents. If you rename
