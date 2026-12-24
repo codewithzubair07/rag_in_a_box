@@ -1035,6 +1035,7 @@ class RagBoxClient:
         dry_run: bool = False,
         source: Optional[str] = None,
         scope: Optional[str] = None,
+        max_removals: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Mark sync complete and optionally prune orphaned documents (``POST /api/v1/sync``).
@@ -1044,14 +1045,19 @@ class RagBoxClient:
 
         Args:
             keep_ids: If provided, the source's documents not in this list are deleted
-            dry_run: With keep_ids, only report what would be deleted
+            dry_run: Only report what would be deleted. Needs keep_ids: without them a sync deletes nothing
             source: The source to prune; defaults to the client's ``source`` (else ``api``)
             scope: ``"all"`` prunes every document not in ``keep_ids``, whatever its source
                 (administrators only; not combined with a source)
+            max_removals: With keep_ids, delete nothing if more documents than this would be deleted;
+                the sync is then not marked complete. An earlier server version ignores it
 
         Returns:
-            ``{"message", "prunedCount", "prunedIds"? (dry run), "dryRun", "scope", "source"}``
+            ``{"message", "prunedCount", "prunedIds"? (dry run), "dryRun", "scope", "source"}``, and
+            ``"removalsHeldBack"`` and ``"removalsHeldBackReason"`` with max_removals
         """
+        if dry_run and keep_ids is None:
+            raise ValueError("dry_run needs keep_ids: without them a sync deletes nothing, it is only marked complete")
         data = None
         if keep_ids is not None:
             data = {"keepDocumentIds": list(keep_ids)}
@@ -1059,22 +1065,24 @@ class RagBoxClient:
                 data["dryRun"] = True
             if scope is not None:
                 data["scope"] = scope
+            if max_removals is not None:
+                data["maxRemovals"] = max_removals
             if source is None:
                 source = self.source
             if scope != "all" and source is not None:
                 data["source"] = source
 
-        response = self._request("POST", "/api/v1/sync", json=data)
+        result = self._request("POST", "/api/v1/sync", json=data).json()
 
         # Update local cache if pruning
-        if keep_ids is not None and not dry_run:
+        if keep_ids is not None and not dry_run and not result.get("removalsHeldBack"):
             keep_set = set(keep_ids)
             self._pushed_docs = {
                 k: v for k, v in self._pushed_docs.items()
                 if k in keep_set
             }
 
-        return response.json()
+        return result
 
     def sync_status(self) -> SyncStatus:
         """Get current sync status (``GET /api/v1/sync/status``)."""

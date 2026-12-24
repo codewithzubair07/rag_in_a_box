@@ -948,6 +948,8 @@ So a run of a directory, web or S3 source removes **nothing** when:
 - the source lists no documents at all, however few it had; or
 - it no longer lists more than 20% of the documents it had before the run, and at least 10.
 
+A document also counts as no longer listed if [its file is empty or its page answers `404`](#how-sources-are-synced).
+
 The run still adds and updates documents, and does not count as failed. Its result has the number of
 documents kept (`removalsHeldBack`) and the reason, the log has a warning, and the admin UI shows both.
 Every later run holds them back again, until the source lists the documents again or you approve the removal.
@@ -968,14 +970,17 @@ removes none. See [Run One Source](/api/ingestion#run-source).
 |---------|---------|-------------|
 | `removal-limit-percent` | `20` | Hold back when more than this share of the documents would go (0 to 100, a whole number). With `100` only an empty listing is held back |
 | `removal-limit-min` | `10` | Fewer removals than this are not held back, except for an empty listing (at least 1) |
-| `removal-limit` | `true` | `false` switches the limit off, for an empty listing too |
+| `removal-limit` | `true` | `false` switches the limit off, for an empty listing too. A `web` source then loses all its documents if the site answers `404` for a while |
 
 The server does not start with an invalid value. There are no environment variables: the `INGEST_DIR`
 source has the defaults. To change them, unset `INGEST_DIR` and configure a directory source named
 `env-directory` with the same path; it keeps its documents.
 
-The limit does not apply to `POST /api/v1/ingest/directory`, nor to the documents a client prunes with
-`POST /api/v1/sync`.
+`POST /api/v1/ingest/directory` always has the default limit. Approve its removals with `maxRemovals` in
+[the request](/api/ingestion#directory).
+
+The limit does not apply to the documents a client prunes with `POST /api/v1/sync`. The client can send
+[its own](/api/sync#max-removals).
 
 ### Ingestion policy (allowed directories and URLs)
 
@@ -1026,10 +1031,27 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   removed. URL and database sources add and update documents but never remove them, except that a URL
   source replaces documents when [`secret-query-params`](#secret-query-params) changes their ids.
 - **A web source removes nothing when its crawl reaches `max-pages`.** Pages beyond the limit may
-  still exist, so the run logs a warning and keeps every indexed page. Every page requested counts
+  still exist, so the run keeps every indexed page. If that includes unlisted ones, its result says so
+  (`removalsHeldBackReason`). An approval (`maxRemovals`) does not change this. Every page requested counts
   towards the limit, including those that are skipped (`robots.txt`, content type, a redirect to
   a page already crawled) or fail. To have removed pages cleaned up, set `max-pages` above the
-  size of the site. A crawl with a failed page also removes nothing.
+  size of the site.
+- **A web source also removes nothing when a page fails:** a timeout, an error such as `500`, `403` or `429`, or a
+  redirect that cannot be followed. The pages behind it are then unknown. A page that answers `404` or `410` is different.
+  It is gone: it is removed if it was indexed, and other pages can be removed too, up to the [limit](#removal-limit).
+  This also holds for a page that redirects to such an answer, for a seed URL, and for the pages that only a missing page
+  links to. If a page was indexed from another spelling of the URL (`/page/` or `/page?v=1` instead of `/page`), it counts
+  as gone only if that one answers `404` or `410` too. With `secret-query-params` the server cannot check that, and the run removes nothing.
+- **A page that the crawler skips is removed** if it was indexed before: `robots.txt` forbids it now, it has another
+  content type, no text, or redirects out of the site.
+- **A file without text is removed.** If a file of a directory or S3 source is empty now, or has only white space, its
+  old text leaves the index. This does not count as a failure. If no file has text any more, the source counts as empty,
+  and the [limit](#removal-limit) holds the removals back.
+- **A file that cannot be read keeps its indexed version.** It counts in `documentsFailed`, and the log says why. This
+  holds for a file without read permission, a damaged one, one of a format that the server cannot read, a PDF without
+  text, a file over 256 MB, and a text over [`MAX_DOCUMENT_TEXT_MB`](#document-text-size). If a directory cannot be listed, the run
+  fails and removes nothing.
+- **A file that `patterns` no longer match is removed,** for example after it was renamed or the patterns were changed.
 - **`max-depth` limits what a web source covers.** A page that can no longer be reached within
   `max-depth` links of a seed URL is treated as no longer listed, and removed (up to the
   [limit](#removal-limit)), even if it still exists.

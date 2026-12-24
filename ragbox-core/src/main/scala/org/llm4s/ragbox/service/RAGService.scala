@@ -251,20 +251,15 @@ class RAGService(
     documentRegistry.findOrphans(keepIds, collections, source)
 
   /**
-   * Delete the documents [[findOrphanedDocuments]] finds. One that fails to delete, or changes
-   * before its lock is held, is skipped.
+   * Delete the documents [[findOrphanedDocuments]] found. One that fails to delete, or changed
+   * since then, is skipped.
    *
    * @return how many were deleted
    */
-  def pruneDocuments(
-    keepIds: Set[String],
-    collections: CollectionScope = CollectionScope.All,
-    source: Option[String] = None
-  ): IO[Int] =
-    // Every entry is read before the first delete, which may wait
-    findOrphanedDocuments(keepIds, collections, source).flatMap(_.toList.traverse { picked =>
+  def pruneDocuments(orphans: Seq[DocumentEntry]): IO[Int] =
+    orphans.toList.traverse { picked =>
       deleteDocument(picked.documentId, DocumentCheck.unchanged(picked)).attempt.map(_.isRight)
-    }).map(_.count(identity))
+    }.map(_.count(identity))
 
   def ingestWithPermissions(
     collectionPath: String,

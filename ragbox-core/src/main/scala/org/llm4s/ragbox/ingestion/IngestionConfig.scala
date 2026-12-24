@@ -23,6 +23,12 @@ sealed trait SourceConfig {
  */
 final case class RemovalLimit(percent: Int = 20, min: Int = 10)
 
+object RemovalLimit {
+  /** Why a request that approved `maxRemovals` may not remove `unlisted` documents; None when it may. */
+  def overApproved(unlisted: Int, maxRemovals: Int): Option[String] =
+    Option.when(unlisted > maxRemovals)(s"Removed nothing: $unlisted document(s) are no longer listed, and this request may remove $maxRemovals")
+}
+
 /**
  * Directory source configuration.
  *

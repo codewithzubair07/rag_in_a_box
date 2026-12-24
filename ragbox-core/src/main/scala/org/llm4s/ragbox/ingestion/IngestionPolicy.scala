@@ -279,6 +279,15 @@ object UrlPolicy {
     case _ => false
   }
 
+  /**
+   * Whether the server answered `failure`'s URL, or where it redirects to, with 404 or 410. llm4s's `NetworkError` has no
+   * field for the status: its loaders write it as `HTTP <status>: <reason>`, and give no other error that starts like this.
+   */
+  def answeredGone(failure: LoadResult.Failure): Boolean = failure.error match {
+    case error: NetworkError => error.endpoint == "http" && Seq("HTTP 404: ", "HTTP 410: ").exists(error.message.startsWith)
+    case _ => false
+  }
+
   /** `host`, lower case, without IPv6 brackets or a trailing dot. */
   private def normalizeHost(host: String): String =
     host.trim.toLowerCase(Locale.ROOT).stripPrefix("[").stripSuffix("]").stripSuffix(".")

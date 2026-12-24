@@ -12,6 +12,7 @@ import org.http4s.dsl.io._
 import org.http4s.dsl.impl.{OptionalQueryParamDecoderMatcher, OptionalValidatingQueryParamDecoderMatcher}
 import org.http4s.multipart.Multipart
 import org.llm4s.rag.permissions.CollectionPath
+import org.llm4s.ragbox.ingestion.RemovalLimit
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentEntry
 import org.llm4s.ragbox.routes.Params.{opt, withValid, Page, PageSize, Paging, Since, Validating}
@@ -460,7 +461,8 @@ object DocumentRoutes {
     // POST /api/v1/sync - Mark sync complete and optionally prune
     // Pruning is scoped: by default only the documents of one sync source (`source`, default
     // `api`) that are not in keepDocumentIds; `scope: "all"` (admin-only) prunes every document.
-    // Supports dryRun to preview what would be deleted.
+    // Supports dryRun to preview what would be deleted. With more orphans than `maxRemovals`, nothing is
+    // pruned and the sync is not marked complete.
     case (req @ POST -> Root / "api" / "v1" / "sync") as principal =>
       Authz.requireIngester(principal, TokenScope.SyncWrite) { for {
         body <- decodeOptionalBody[SyncPruneRequest](req)
@@ -468,28 +470,24 @@ object DocumentRoutes {
           case Left(err) => invalidBody(err)
           case Right(Some(pruneReq)) => syncScope(principal, pruneReq, ingestionSources) match {
             case Left(errorResponse) => errorResponse
-            case Right(scope) =>
+            case Right(scope) => Params.withMaxRemovals(pruneReq.maxRemovals) {
             val isDryRun = pruneReq.dryRun.getOrElse(false)
             // In scope: the source's documents (or all), and for a collection-restricted token
             // only those in its collections
             val keep = pruneReq.keepDocumentIds.toSet
-            def response(message: String, count: Int, ids: Option[Seq[String]]) = SyncPruneResponse(
-              message = message, prunedCount = count, prunedIds = ids, dryRun = isDryRun,
-              scope = Some(scope.name), source = scope.sourceName
-            )
-            val result = if (isDryRun) {
-              // Dry run - just find orphans without deleting
-              ragService.findOrphanedDocuments(keep, principal.collectionScope, scope.sourceName).map { orphans =>
-                response(s"Dry run: would delete ${orphans.size} documents", orphans.size, Some(orphans.map(_.documentId)))
-              }
-            } else {
-              // Actual prune - delete orphans and mark sync complete
-              for {
-                deleted <- ragService.pruneDocuments(keep, principal.collectionScope, scope.sourceName)
-                _ <- ragService.markSyncComplete()
-              } yield response("Sync completed", deleted, None)
+            ragService.findOrphanedDocuments(keep, principal.collectionScope, scope.sourceName).flatMap { orphans =>
+              val heldBack = pruneReq.maxRemovals.flatMap(RemovalLimit.overApproved(orphans.size, _))
+              val toPrune = if (heldBack.isEmpty) orphans else Seq.empty
+              def response(message: String, count: Int, ids: Option[Seq[String]]) = SyncPruneResponse(
+                message = message, prunedCount = count, prunedIds = ids, dryRun = isDryRun,
+                scope = Some(scope.name), source = scope.sourceName,
+                removalsHeldBack = pruneReq.maxRemovals.map(_ => orphans.size - toPrune.size), removalsHeldBackReason = heldBack
+              )
+              if (isDryRun) IO.pure(response(s"Dry run: would delete ${toPrune.size} documents", toPrune.size, Some(toPrune.map(_.documentId))))
+              else if (heldBack.isDefined) IO.pure(response("Sync not completed: removals held back", 0, None))
+              else ragService.pruneDocuments(toPrune).flatMap(deleted => ragService.markSyncComplete().as(response("Sync completed", deleted, None)))
+            }.flatMap(r => Ok(r.asJson))
             }
-            result.flatMap(r => Ok(r.asJson))
           }
           case Right(None) =>
             // No body - just mark sync complete

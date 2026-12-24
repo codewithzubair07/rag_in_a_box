@@ -52,6 +52,10 @@ background, so a new one is found a little later. See [Documents that wait to be
 because of the source's [limit on removals](/guide/configuration#removal-limit) or `maxRemovals`;
 `removalsHeldBackReason` says why. Such a run is not a failure: `error` is `null` and the status `200`.
 
+If `removalsHeldBackReason` is set and `removalsHeldBack` is `0`, the run could not tell which documents are gone, so
+it removed none: the crawl reached `max-pages`, or something could not be read. `maxRemovals` does not help then. See
+[How sources are synced](/guide/configuration#how-sources-are-synced).
+
 The other counts say what was stored: `documentsAdded` and `documentsUpdated` are not all indexed yet, and `documentsFailed` could not be read or
 stored. What was deleted is gone from searches at once.
 
@@ -88,13 +92,20 @@ POST /api/v1/ingest/directory
 | `patterns` | `["*.md", "*.txt", "*.pdf"]` | Glob patterns |
 | `recursive` | `true` | Include subdirectories |
 | `metadata` | `{}` | Added to every document |
+| `maxRemovals` | | Approves removals for this request only, as for [one source](#run-source). A whole number of at least 0, otherwise `400` |
 
 The path must be inside an allowed root (`INGEST_ALLOWED_ROOTS`, comma-separated; by default the
 configured directory sources such as `INGEST_DIR`). With no allowed roots the endpoint is
 disabled. Paths are compared after resolving symlinks. A path outside the allowed roots answers
 `400`. The normalised absolute path identifies the source, so `/data/docs` and `/data/docs/`
-share a sync history: files that are gone from the directory are removed from the index, without a
-[limit](/guide/configuration#removal-limit). Concurrent requests for the same source return `409 Conflict` on any replica.
+share a sync history: files that are gone from the directory are removed from the index.
+
+The default [limit on removals](/guide/configuration#removal-limit) applies: if the directory has no matching files at all,
+or more than 20% of its documents (and at least 10) are gone, the request removes nothing. The result says how many it
+kept (`removalsHeldBack`) and why. Files that other `patterns` matched count as gone too. If they are really gone, send
+the request again with `maxRemovals`.
+
+Concurrent requests for the same source return `409 Conflict` on any replica.
 
 ---
 

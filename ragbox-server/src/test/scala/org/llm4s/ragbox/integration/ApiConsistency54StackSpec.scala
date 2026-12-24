@@ -327,6 +327,54 @@ class ApiConsistency54StackSpec extends AnyFlatSpec with Matchers with PgVectorF
     }
   }
 
+  it should "prune nothing, and not complete the sync, when more documents than maxRemovals would go" in withFixture() { f =>
+    val keepOne = Json.obj("keepDocumentIds" -> List("d1").asJson)
+    def sync(extra: (String, Json)*) = f.run(asAdmin(post("/api/v1/sync", keepOne.deepMerge(Json.obj(extra*)))))
+    def count = f.run(asAdmin(get("/api/v1/documents"))).map(_._2.hcursor.get[Int]("total").toOption.get)
+    def syncedAt = f.run(asAdmin(get("/api/v1/sync/status"))).map(r => str(r._2, "lastSyncTime"))
+    def fields(r: (Status, Json)) = {
+      val c = r._2.hcursor
+      (r._1, str(r._2, "message"), c.get[Int]("prunedCount").toOption, c.get[Seq[String]]("prunedIds").toOption.map(_.toSet),
+        c.get[Int]("removalsHeldBack").toOption, str(r._2, "removalsHeldBackReason"))
+    }
+    val reason = Some("Removed nothing: 3 document(s) are no longer listed, and this request may remove 2")
+    val addDocs = List("d1", "d2", "d3", "d4").traverse_(id =>
+      f.status(asAdmin(put(s"/api/v1/documents/$id", Json.obj("content" -> s"Document $id about dunes.".asJson)))).map(_ shouldBe Status.Created))
+    for {
+      _ <- addDocs
+      never <- syncedAt
+      over <- sync("maxRemovals" -> 2.asJson)
+      overDry <- sync("maxRemovals" -> 2.asJson, "dryRun" -> true.asJson)
+      enoughDry <- sync("maxRemovals" -> 3.asJson, "dryRun" -> true.asJson)
+      negative <- sync("maxRemovals" -> (-1).asJson)
+      fraction <- sync("maxRemovals" -> 1.5.asJson)
+      stillNever <- syncedAt
+      kept <- count
+      enough <- sync("maxRemovals" -> 3.asJson)
+      synced <- syncedAt
+      left <- count
+      nothing <- sync("maxRemovals" -> 0.asJson)
+      // Without the field there is no limit, and nothing new in the answer
+      _ <- List("d2", "d3", "d4").traverse_(id => f.status(asAdmin(put(s"/api/v1/documents/$id", Json.obj("content" -> "More dunes.".asJson)))))
+      unlimited <- sync()
+    } yield {
+      never shouldBe None
+      fields(over) shouldBe (Status.Ok, Some("Sync not completed: removals held back"), Some(0), None, Some(3), reason)
+      fields(overDry) shouldBe (Status.Ok, Some("Dry run: would delete 0 documents"), Some(0), Some(Set.empty), Some(3), reason)
+      fields(enoughDry) shouldBe (Status.Ok, Some("Dry run: would delete 3 documents"), Some(3), Some(Set("d2", "d3", "d4")), Some(0), None)
+      List(negative, fraction).foreach { case (status, body) =>
+        status shouldBe Status.BadRequest
+        body.noSpaces should include("maxRemovals")
+      }
+      (stillNever, kept) shouldBe (None, 4)
+      fields(enough) shouldBe (Status.Ok, Some("Sync completed"), Some(3), None, Some(0), None)
+      synced shouldBe defined
+      left shouldBe 1
+      fields(nothing) shouldBe (Status.Ok, Some("Sync completed"), Some(0), None, Some(0), None)
+      fields(unlimited) shouldBe (Status.Ok, Some("Sync completed"), Some(3), None, None, None)
+    }
+  }
+
   it should "move an unchanged document to the source that re-sends it" in withFixture() { f =>
     val body = Json.obj("content" -> "Shared content about rivers.".asJson)
     for {

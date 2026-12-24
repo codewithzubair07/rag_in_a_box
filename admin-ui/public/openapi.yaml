@@ -1993,7 +1993,8 @@ paths:
       description: |
         Auth: admin. The path must be under an allowed root (`INGEST_ALLOWED_ROOTS`; by default the configured directory sources, i.e. `INGEST_DIR`). Files are
         matched by `patterns` (default `*.md`, `*.txt`, `*.pdf`). The answer comes once the files are stored. They are found once the
-        server has indexed them in the background.
+        server has indexed them in the background. Documents whose files are gone are removed, unless there are none left or more than 20%
+        (and at least 10) are gone: then none is removed (`removalsHeldBack`), until `maxRemovals` approves it.
       requestBody:
         required: true
         content:
@@ -3908,6 +3909,13 @@ components:
           enum: [source, all]
           default: source
           description: "`all` prunes every document, whatever its source (admin only; not with `source`)"
+        maxRemovals:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            If more documents than this would be deleted, none is, and the sync is not marked complete
+            (`removalsHeldBack`). Without it there is no limit.
     SyncPruneResponse:
       type: object
       properties:
@@ -3929,6 +3937,13 @@ components:
         source:
           type: string
           description: "The source pruned, for `scope: source`"
+        removalsHeldBack:
+          type: integer
+          nullable: true
+          description: Documents kept because there are more than `maxRemovals`. Only if the request has it
+        removalsHeldBackReason:
+          type: string
+          nullable: true
     DocumentSyncState:
       type: object
       properties:
@@ -4785,6 +4800,13 @@ components:
           default: true
         metadata:
           $ref: '#/components/schemas/Metadata'
+        maxRemovals:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            Approves removals for this request only: it may remove up to this many documents whose files are
+            gone, in place of the default removal limit. If there are more, it removes none.
     UrlIngestRequest:
       type: object
       required: [urls]
@@ -4820,10 +4842,10 @@ components:
           type: string
         removalsHeldBack:
           type: integer
-          description: Documents the source no longer lists, kept by its removal limit or `maxRemovals` (0 normally)
+          description: Documents the source no longer lists, kept by its removal limit or `maxRemovals` (0 normally). A run with a higher `maxRemovals` can remove them
         removalsHeldBackReason:
           type: string
-          description: Why removals were held back
+          description: Why removals were held back. Also set, with `removalsHeldBack` 0, if the run could not tell which documents are gone. `maxRemovals` does not help then
         notStarted:
           type: boolean
           description: In a run of all sources, whether this one was being run already; `error` says so

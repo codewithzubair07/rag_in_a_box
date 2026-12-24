@@ -6,6 +6,7 @@ import cats.syntax.all._
 import fs2.Stream
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
+import org.llm4s.rag.loader.internal.UrlNormalizer
 import org.llm4s.rag.loader.s3.S3Loader
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.model.IngestionRun
@@ -33,8 +34,8 @@ final case class IngestionResult(
   startTime: Instant,
   endTime: Instant,
   error: Option[String] = None,
-  removalsHeldBack: Int = 0, // documents kept by the removal limit, and why
-  removalsHeldBackReason: Option[String] = None,
+  removalsHeldBack: Int = 0, // documents kept by the removal limit, which an approval can remove
+  removalsHeldBackReason: Option[String] = None, // why; also set, with 0 above, if the run cannot tell which are gone
   cancelled: Boolean = false, // through the API; `error` says so
   notStarted: Boolean = false // `error` says why
 ) {
@@ -586,7 +587,7 @@ class IngestionService(
    *
    * Like `RAG.sync`, removal never deletes what could still exist: a listing failure fails the
    * run and removes nothing; a document listed but unreadable keeps its indexed version; and a
-   * read failure that does not name its document, or a loader that may have stopped at its limit,
+   * read failure that does not name its document (unless the page is gone), or a loader that may have stopped at its limit,
    * skips removal for the run. So does a run that would remove more than `removalLimit` or `maxRemovals`
    * allows: a listing can succeed and still be empty or much too short.
    *
@@ -630,7 +631,11 @@ class IngestionService(
                 case Left(e) => recordFailure(sourceName, state.seen(doc.id), doc.id, String.valueOf(e.getMessage)).flatMap(loop)
               }
             case Some(failure: LoadResult.Failure) =>
-              val listed = failure.documentId.fold(state.copy(unnamedFailures = state.unnamedFailures + 1))(state.seen)
+              val listed = failure.documentId match {
+                case Some(id) => state.seen(id)
+                case None if UrlPolicy.answeredGone(failure) => state.copy(goneUrls = state.goneUrls + failure.source)
+                case None => state.copy(unnamedFailures = state.unnamedFailures + 1)
+              }
               recordFailure(sourceName, listed, failure.source, failure.error.message).flatMap(loop)
             case Some(LoadResult.Unchanged(_, documentId)) => loop(state.seen(documentId).record("unchanged"))
             case Some(_: LoadResult.Skipped) => loop(state)
@@ -646,25 +651,44 @@ class IngestionService(
           val replacement = secrets.strip(id)
           replacement != id && state.storedIds.contains(replacement)
         }.flatMap(removeOwned(sourceId, _))
-      unlisted <-
-        if (!removeUnlisted) IO.pure(Nil)
+      unlisted <- if (removeUnlisted) ownedIds(sourceId)(id => !state.seenIds.contains(id)) else IO.pure(Nil)
+      unnamedFailures <- notGone(state.goneUrls, unlisted, secrets).map(_ + state.unnamedFailures)
+      // Why unlisted documents may still exist. Approving their removal cannot help then
+      incomplete =
+        if (!removeUnlisted) None
         else if (maxResults.exists(count >= _))
-          IO(logger.warn(
-            s"$sourceName: not removing unlisted documents: the crawl reached its limit of ${maxResults.mkString} pages " +
-              "(max-pages), so any unlisted document could be a page beyond it"
-          )).as(Nil)
-        else if (state.unnamedFailures > 0)
-          IO(logger.warn(
-            s"$sourceName: not removing unlisted documents: ${state.unnamedFailures} read failure(s) " +
-              "do not name their document, so any unlisted document could be one of them"
-          )).as(Nil)
-        else ownedIds(sourceId)(id => !state.seenIds.contains(id))
-      heldBack = heldBackReason(unlisted.size, ownedBefore, state.seenIds.isEmpty, removalLimit, maxRemovals)
-      deleted <- heldBack.fold(removeOwned(sourceId, unlisted))(reason => IO(logger.warn(s"$sourceName: $reason")).as(0))
+          Some(s"the crawl reached its limit of ${maxResults.mkString} pages (max-pages), so any unlisted document could be a page beyond it")
+        else Option.when(unnamedFailures > 0)(
+          s"$unnamedFailures read failure(s) do not name their document, so any unlisted document could be one of them"
+        )
+      _ <- incomplete.traverse_(why => IO(logger.warn(s"$sourceName: not removing unlisted documents: $why")))
+      removable = if (incomplete.isEmpty) unlisted else Nil
+      heldBack = heldBackReason(removable.size, ownedBefore, state.seenIds.isEmpty, removalLimit, maxRemovals)
+      deleted <- heldBack.fold(removeOwned(sourceId, removable))(reason => IO(logger.warn(s"$sourceName: $reason")).as(0))
     } yield state.toResult(sourceName, sourceType, startTime, replaced + deleted).copy(
-      removalsHeldBack = heldBack.fold(0)(_ => unlisted.size),
-      removalsHeldBackReason = heldBack
+      removalsHeldBack = heldBack.fold(0)(_ => removable.size),
+      removalsHeldBackReason = heldBack.orElse(incomplete.filter(_ => unlisted.nonEmpty).map(why =>
+        s"Removed nothing: ${unlisted.size} document(s) are not listed, but $why"))
     )).guarantee(IO.blocking(loader.close()))
+
+  /**
+   * How many of `unlisted` a crawl may have taken for gone although they exist. The crawler gives `/page`, `/page/` and
+   * `/page?v=1` one id and fetches only the first it finds. So if a document was indexed from another of these URLs than
+   * the one that answered 404 or 410, that URL is asked too.
+   */
+  private def notGone(goneUrls: Set[String], unlisted: List[String], secrets: SecretQueryParams): IO[Int] = {
+    val ids = goneUrls.map(UrlNormalizer.normalize(_)).intersect(unlisted.toSet)
+    if (ids.isEmpty) IO.pure(0)
+    else ragService.getDocumentEntries(ids.toSeq).flatMap { entries =>
+      val others = entries.flatMap(_.metadata.get("url")).filterNot(goneUrls)
+      // The stored URL may lack the secret it needs
+      if (secrets.names.nonEmpty) IO.pure(others.size)
+      else IO.blocking(UrlLoader(urls = others, urlPolicy = urlPolicy).load().count {
+        case failure: LoadResult.Failure => !UrlPolicy.answeredGone(failure)
+        case _ => true
+      })
+    }
+  }
 
   /** Why a run may not remove `unlisted` of the `owned` documents its source had; None when it may. */
   private def heldBackReason(
@@ -677,8 +701,7 @@ class IngestionService(
     if (unlisted == 0) None
     else
       maxRemovals match {
-        case Some(max) =>
-          Option.when(unlisted > max)(s"Removed nothing: the source no longer lists $unlisted document(s), and this run may remove $max")
+        case Some(max) => RemovalLimit.overApproved(unlisted, max)
         case None =>
           limit.flatMap { l =>
             if (emptyListing) Some(s"Removed nothing: the source listed no documents, and has $unlisted in the index")
@@ -718,8 +741,8 @@ class IngestionService(
    * Ingest a single directory (one-shot, not using config).
    *
    * The source ID is `api:directory:` followed by the normalised absolute path. Equivalent
-   * paths share a sync history, so each run removes missing files owned by that source, without
-   * a removal limit: only a run of a configured source can be approved.
+   * paths share a sync history, so each run removes missing files owned by that source, up to the
+   * default removal limit or `maxRemovals` (see [[runSource]]).
    * Fails with [[IngestionAlreadyRunning]] while another instance or this one is ingesting
    * the same source. Configured sources can run concurrently.
    */
@@ -727,7 +750,8 @@ class IngestionService(
     path: String,
     patterns: Set[String] = Set("*.md", "*.txt", "*.pdf"),
     recursive: Boolean = true,
-    metadata: Map[String, String] = Map.empty
+    metadata: Map[String, String] = Map.empty,
+    maxRemovals: Option[Int] = None
   ): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
       confinedDirectoryLoader(path, patterns, recursive, metadata + ("source" -> "api"), maxDepth = 10).attempt.flatMap {
@@ -737,7 +761,10 @@ class IngestionService(
           exclusively(sourceId) {
             reporting(path, ApiDirectoryLabel) {
               recorded(sourceId, "directory", IngestionTrigger.Manual)(
-                syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+                syncSource(
+                  sourceId, path, "directory", loader, removeUnlisted = true, startTime,
+                  removalLimit = Some(RemovalLimit()), maxRemovals = maxRemovals
+                )
               )
             }
           }
@@ -790,7 +817,8 @@ class IngestionService(
     failed: Int = 0,
     seenIds: Set[String] = Set.empty,
     storedIds: Set[String] = Set.empty,
-    unnamedFailures: Int = 0
+    unnamedFailures: Int = 0,
+    goneUrls: Set[String] = Set.empty // answered 404 or 410
   ) {
     def seen(id: String): SyncState = copy(seenIds = seenIds + id)
 

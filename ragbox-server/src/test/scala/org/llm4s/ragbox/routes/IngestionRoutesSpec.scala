@@ -58,8 +58,14 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
       path: String,
       patterns: Set[String],
       recursive: Boolean,
-      metadata: Map[String, String]
-    ): IO[IngestionResult] = IO.pure(mockResult.copy(sourceName = path, sourceType = "directory"))
+      metadata: Map[String, String],
+      maxRemovals: Option[Int]
+    ): IO[IngestionResult] = IO.pure(mockResult.copy(
+      sourceName = path,
+      sourceType = "directory",
+      removalsHeldBack = maxRemovals.getOrElse(0),
+      removalsHeldBackReason = maxRemovals.map(n => s"approved $n")
+    ))
 
     override def ingestUrls(
       urls: Seq[String],
@@ -114,6 +120,20 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
 
     val response = runRequest(request)
     response.status shouldBe Status.Ok
+  }
+
+  it should "pass on maxRemovals, answer with the removals held back, and refuse one that is not a whole number of at least 0" in {
+    def post(maxRemovals: String) = runRequest(Request[IO](Method.POST, uri"/api/v1/ingest/directory")
+      .withEntity(parse(s"""{"path": "/data/test", "maxRemovals": $maxRemovals}""").toOption.get))
+    for ((sent, count, reason) <- Seq(("null", 0, None), ("0", 0, Some("approved 0")), ("12", 12, Some("approved 12")))) {
+      val result = post(sent).as[Json].unsafeRunSync().hcursor
+      (result.get[Int]("removalsHeldBack"), result.get[Option[String]]("removalsHeldBackReason")) shouldBe (Right(count), Right(reason))
+    }
+    Seq("-1", "1.5", "\"abc\"", "99999999999").foreach { bad =>
+      val response = post(bad)
+      withClue(s"'$bad': ")(response.status shouldBe Status.BadRequest)
+      response.as[String].unsafeRunSync() should include("maxRemovals")
+    }
   }
 
   // POST /api/v1/ingest/url tests

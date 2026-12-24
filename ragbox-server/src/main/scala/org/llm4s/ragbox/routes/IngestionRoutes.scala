@@ -46,12 +46,13 @@ object IngestionRoutes {
     // POST /api/v1/ingest/directory - One-shot directory ingestion
     case (req @ POST -> Root / "api" / "v1" / "ingest" / "directory") as _ =>
       req.as[DirectoryIngestRequest].flatMap { body =>
-        ingestionService.ingestDirectory(
+        Params.withMaxRemovals(body.maxRemovals)(ingestionService.ingestDirectory(
           path = body.path,
           patterns = body.patterns.map(_.toSet).getOrElse(Set("*.md", "*.txt", "*.pdf")),
           recursive = body.recursive.getOrElse(true),
-          metadata = body.metadata.getOrElse(Map.empty)
-        ).flatMap(resultResponse).recoverWith(rejected)
+          metadata = body.metadata.getOrElse(Map.empty),
+          maxRemovals = body.maxRemovals
+        ).flatMap(resultResponse).recoverWith(rejected))
       }
 
     // POST /api/v1/ingest/url - One-shot URL ingestion

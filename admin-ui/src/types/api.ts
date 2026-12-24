@@ -404,8 +404,9 @@ export interface IngestResult {
   documentsFailed: number
   durationMs: number
   error?: string | null
-  /** Documents the source no longer lists, kept by its removal limit (0 normally) */
+  /** Documents the source no longer lists, kept by its removal limit (0 normally). An approval can remove them */
   removalsHeldBack: number
+  /** Also set, with 0 above, if the run could not tell which documents are gone */
   removalsHeldBackReason?: string | null
   /** In a run of all sources: another run had the source. `error` says so, and the counts are 0. */
   notStarted: boolean

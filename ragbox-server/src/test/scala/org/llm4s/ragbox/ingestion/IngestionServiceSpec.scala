@@ -567,7 +567,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "give way to an approved number of removals, and no more" in {
-    def reason(max: Int, gone: Int) = s"Removed nothing: the source no longer lists $gone document(s), and this run may remove $max"
+    def reason(max: Int, gone: Int) = s"Removed nothing: $gone document(s) are no longer listed, and this request may remove $max"
     for (gone <- Seq(30, 50)) { // 50: an empty listing
       assertHeldBack(syncWithRemovals(owned = 50, gone = gone, maxRemovals = Some(gone - 1)), gone, reason(gone - 1, gone))
       assertRemoved(syncWithRemovals(owned = 50, gone = gone, maxRemovals = Some(gone)), gone)

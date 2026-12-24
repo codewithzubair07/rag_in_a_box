@@ -34,7 +34,7 @@ async function runAllSources() {
     const notStarted = results.filter(r => r.notStarted)
     const cancelled = results.filter(r => r.cancelled)
     const failures = results.filter(r => (r.error || r.documentsFailed > 0) && !r.notStarted && !r.cancelled).length
-    const heldBack = results.filter(r => r.removalsHeldBack > 0).length
+    const heldBack = results.filter(r => r.removalsHeldBackReason).length
     const names = (some: IngestResult[]) => some.map(r => r.sourceName).join(', ')
 
     const problems = [
@@ -71,6 +71,8 @@ async function runSingleSource(name: string, options?: { maxRemovals: number } |
       notification.warning(`${name}: ${result.documentsFailed} document(s) failed. ${stored(totalDocs)}`)
     } else if (result.removalsHeldBack > 0) {
       notification.warning(`${name}: ${result.removalsHeldBack} removal(s) held back. ${stored(totalDocs)}`)
+    } else if (result.removalsHeldBackReason) {
+      notification.warning(`${name}: ${result.removalsHeldBackReason}. ${stored(totalDocs)}`)
     } else {
       notification.success(`${name} complete! ${stored(totalDocs)}`)
     }
@@ -268,7 +270,7 @@ function changes(run: IngestionRun): string | null {
 
 function notes(run: IngestionRun): string {
   return [
-    run.removalsHeldBack && `Removals held back: ${run.removalsHeldBack}. ${run.removalsHeldBackReason ?? ''}`,
+    run.removalsHeldBack ? `Removals held back: ${run.removalsHeldBack}. ${run.removalsHeldBackReason ?? ''}` : run.removalsHeldBackReason,
     run.error,
     run.state === 'cancelled' && 'What it stored stays.'
   ].filter(Boolean).map((note) => String(note).trim().replace(/([^.!?])$/, '$1.')).join(' ')

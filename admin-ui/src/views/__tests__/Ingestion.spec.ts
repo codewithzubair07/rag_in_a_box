@@ -146,6 +146,23 @@ describe('Ingestion view', () => {
     expect(notify.success).not.toHaveBeenCalled()
   })
 
+  it('says why a run removed nothing when an approval would not help, and offers none', async () => {
+    const reason = 'Removed nothing: 3 document(s) are not listed, but the crawl reached its limit of 500 pages (max-pages)'
+    const incomplete = run('succeeded', { removalsHeldBackReason: reason })
+    serve([source({ lastRun: incomplete })], [incomplete])
+    await mountPage()
+    expect(wrapper.get('.v-list-item').text()).toContain(reason)
+    expect(wrapper.get('[data-testid="history"] tbody').text()).toContain(reason)
+    expect(wrapper.find('.v-alert').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Review removal')
+
+    post.mockResolvedValue({ data: { ...complete, removalsHeldBackReason: reason } })
+    await wrapper.get('.v-list-item button').trigger('click')
+    await flushPromises()
+    expect(notify.warning).toHaveBeenLastCalledWith(`docs/a: ${reason}. 2 documents stored, to be indexed in the background.`)
+    expect(notify.success).not.toHaveBeenCalled()
+  })
+
   it('shows how many documents wait to be indexed, and where to see those that failed', async () => {
     serve([source({ documentsWaiting: 12, documentsFailed: 2 }), source({ name: 'wiki' })])
     await mountPage()

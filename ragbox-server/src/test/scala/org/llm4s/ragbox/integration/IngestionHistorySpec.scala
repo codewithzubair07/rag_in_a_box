@@ -18,6 +18,8 @@ import org.llm4s.ragbox.testkit.TestAuth.*
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.nio.file.{Files, Path}
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration._
@@ -235,6 +237,40 @@ class IngestionHistorySpec extends AnyFlatSpec with Matchers with PgVectorFixtur
         (status.lastRun, status.lastResults) shouldBe (None, Nil)
       }
     })
+  }
+
+  "A run that cannot tell what is gone" should "keep the reason in the history, with nothing to approve, and only if a document is unlisted" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val pages = new java.util.concurrent.ConcurrentHashMap[String, Int](java.util.Map.of("/", 200, "/a", 200, "/b", 200))
+    val site = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    site.createContext("/", exchange => {
+      val body = s"""<p>page ${exchange.getRequestURI}</p><a href="/a">a</a><a href="/b">b</a>""".getBytes("UTF-8")
+      exchange.getResponseHeaders.add("Content-Type", "text/html")
+      exchange.sendResponseHeaders(pages.getOrDefault(exchange.getRequestURI.getPath, 500), body.length.toLong)
+      exchange.getResponseBody.write(body)
+      exchange.close()
+    })
+    site.start()
+    def cfg(maxPages: Int) = config(db, handbook()).copy(sources = Seq(WebCrawlerSourceConfig(
+      "web", Seq(s"http://127.0.0.1:${site.getAddress.getPort}/"), maxPages = maxPages, delayMs = 0, respectRobotsTxt = false)))
+    def crawl(maxPages: Int, maxRemovals: Option[Int] = None): IO[IngestionRun] =
+      server(db, cfg(maxPages)).use(s => s.runSource("web", maxRemovals) *> runs(s).map(_.head))
+    def shown(r: IngestionRun) = (r.documentsDeleted, r.removalsHeldBack, r.removalsHeldBackReason)
+    run((for {
+      complete <- crawl(3)
+      short <- crawl(2)
+      approved <- crawl(2, Some(5))
+      _ <- IO(pages.remove("/b"))
+      broken <- crawl(10)
+    } yield {
+      shown(complete) shouldBe (Some(0), Some(0), None)
+      val atLimit = "Removed nothing: 1 document(s) are not listed, but the crawl reached its limit of 2 pages (max-pages), " +
+        "so any unlisted document could be a page beyond it"
+      shown(short) shouldBe (Some(0), Some(0), Some(atLimit))
+      shown(approved) shouldBe shown(short)
+      shown(broken) shouldBe (Some(0), Some(0), Some("Removed nothing: 1 document(s) are not listed, but 1 read failure(s) " +
+        "do not name their document, so any unlisted document could be one of them"))
+    }).guarantee(IO(site.stop(0))))
   }
 
   "Secrets in an error" should "not be stored" in withContainers { pg =>

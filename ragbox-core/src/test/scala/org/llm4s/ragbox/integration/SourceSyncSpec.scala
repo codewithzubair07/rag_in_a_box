@@ -201,6 +201,63 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
+  it should "limit the removals of a one-shot directory request too, until it approves them" in withContainers { pg =>
+    val dir = sourceDir((1 to 50).map(n => s"a$n.txt" -> s"Alpha document $n about glaciers.")*)
+    ragService(freshDatabase(pg)).use { service =>
+      IO {
+        val ingestion = IngestionService(service, IngestionConfig(policy = IngestionPolicyConfig(allowedRoots = Some(Seq(dir.toString)))))
+        def run(maxRemovals: Option[Int] = None) = {
+          val result = ingestion.ingestDirectory(dir.toString, Set("*.txt"), maxRemovals = maxRemovals).unsafeRunSync()
+          (counts(result), result.removalsHeldBack, result.removalsHeldBackReason)
+        }
+        def left = service.getDocumentRegistry.listIds().unsafeRunSync().size
+        run() shouldBe ((50, 0, 0, 0, None), 0, None)
+
+        // Exactly 20% of 50, then more than that of the 40 left
+        (1 to 10).foreach(n => Files.delete(dir.resolve(s"a$n.txt")))
+        run() shouldBe ((0, 0, 40, 10, None), 0, None)
+        (11 to 20).foreach(n => Files.delete(dir.resolve(s"a$n.txt")))
+        Files.writeString(dir.resolve("a21.txt"), alphaText)
+        Files.writeString(dir.resolve("new.txt"), alphaText2)
+        run() shouldBe ((1, 1, 29, 0, None), 10,
+          Some("Removed nothing: the source no longer lists 10 of its 40 documents, more than its limit of 20%"))
+        left shouldBe 41
+
+        run(Some(9)) shouldBe ((0, 0, 31, 0, None), 10,
+          Some("Removed nothing: 10 document(s) are no longer listed, and this request may remove 9"))
+        run(Some(10)) shouldBe ((0, 0, 31, 10, None), 0, None)
+        left shouldBe 31
+
+        Using.resource(Files.list(dir))(_.iterator.asScala.toList).foreach(Files.delete)
+        run() shouldBe ((0, 0, 0, 0, None), 31, Some("Removed nothing: the source listed no documents, and has 31 in the index"))
+        left shouldBe 31
+        run(Some(31)) shouldBe ((0, 0, 0, 31, None), 0, None)
+        left shouldBe 0
+      }
+    }.unsafeRunSync()
+  }
+
+  it should "remove a file that is empty now, and keep the indexed version of one it cannot read" in withContainers { pg =>
+    val names = Seq("empty.txt", "blank.txt", "picture.txt", "large.txt", "broken.pdf.txt", "same.txt")
+    val dir = sourceDir(names.map(n => n -> s"Document $n about glaciers.")*)
+    ragService(freshDatabase(pg)).use { service =>
+      IO {
+        val ingestion = IngestionService(service, ingestionConfig("alpha" -> dir))
+        ingestion.runAll().unsafeRunSync().map(counts) shouldBe Seq((6, 0, 0, 0, None))
+
+        Files.writeString(dir.resolve("empty.txt"), "")
+        Files.writeString(dir.resolve("blank.txt"), " \n\t")
+        Files.write(dir.resolve("picture.txt"), Array(0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13).map(_.toByte))
+        Files.writeString(dir.resolve("broken.pdf.txt"), "%PDF-1.4 and no more")
+        // Over the 256 MiB that llm4s reads, without using the disk space
+        Using.resource(new java.io.RandomAccessFile(dir.resolve("large.txt").toFile, "rw"))(_.setLength((256L << 20) + 1))
+        val result = ingestion.runAll().unsafeRunSync().head
+        (counts(result), result.documentsFailed, result.removalsHeldBackReason) shouldBe ((0, 0, 1, 2, None), 3, None)
+        ownedBy(service, "alpha").map(id => Path.of(id).getFileName.toString) shouldBe Set("picture.txt", "large.txt", "broken.pdf.txt", "same.txt")
+      }
+    }.unsafeRunSync()
+  }
+
   it should "keep a changed document's indexed version until the new one is indexed" in withContainers { pg =>
     val alpha = sourceDir("a1.txt" -> alphaText)
     ragService(freshDatabase(pg)).use { service =>
@@ -270,6 +327,147 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         }
       }).unsafeRunSync()
     finally server.stop(0)
+  }
+
+  /** A web site on localhost, crawled from `/`. A path has a status, and links; one that is not in `pages` answers 500. */
+  private class Site(service: RAGService, change: WebCrawlerSourceConfig => WebCrawlerSourceConfig = identity) {
+    val pages = new java.util.concurrent.ConcurrentHashMap[String, (Int, Seq[String])]()
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    val root = s"http://127.0.0.1:${server.getAddress.getPort}"
+    server.createContext("/", exchange => {
+      val (status, links) = pages.getOrDefault(exchange.getRequestURI.toString, (500, Nil))
+      if (status / 100 == 3) exchange.getResponseHeaders.add("Location", links.head)
+      if (status > 0) { // 0: the connection is closed without an answer
+        val body = s"<p>Page ${exchange.getRequestURI.getPath} about rivers.</p>${links.map(l => s"""<a href="$l">x</a>""").mkString}".getBytes("UTF-8")
+        exchange.getResponseHeaders.add("Content-Type", "text/html")
+        exchange.sendResponseHeaders(status, body.length.toLong)
+        exchange.getResponseBody.write(body)
+      }
+      exchange.close()
+    })
+    server.start()
+    private val ingestion = IngestionService(service, IngestionConfig(
+      enabled = true,
+      sources = Seq(change(WebCrawlerSourceConfig("web", Seq(s"$root/"), delayMs = 0, timeoutMs = 2000, respectRobotsTxt = false))),
+      policy = IngestionPolicyConfig(url = UrlPolicyConfig(allowPrivateNetworks = true))
+    ))
+    def set(status: Int, paths: String*): Unit = paths.foreach(pages.put(_, (status, Nil)))
+    def run(maxRemovals: Option[Int] = None): IngestionResult = ingestion.runSource("web", maxRemovals).unsafeRunSync().get
+    def indexed: Set[String] = ownedBy(service, "web").map(_.stripPrefix(root))
+  }
+
+  private def withSite(change: WebCrawlerSourceConfig => WebCrawlerSourceConfig = identity)(test: Site => Unit): Unit = withContainers { pg =>
+    ragService(freshDatabase(pg)).use(service => IO {
+      val site = new Site(service, change)
+      try test(site) finally site.server.stop(0)
+    }).unsafeRunSync()
+  }
+
+  private def removals(r: IngestionResult) = (r.documentsDeleted, r.documentsFailed, r.removalsHeldBack, r.removalsHeldBackReason)
+
+  "A crawl" should "remove pages that answer 404 or 410, and not be stopped by dead links from removing others" in withSite() { site =>
+    site.pages.put("/", (200, Seq("/a", "/b", "/c", "/d", "/never", "/moved")))
+    site.set(200, "/a", "/b", "/c", "/d")
+    site.set(404, "/never")
+    site.pages.put("/moved", (302, Seq("/never-either")))
+    site.set(410, "/never-either")
+    removals(site.run()) shouldBe (0, 2, 0, None)
+    site.indexed shouldBe Set("/", "/a", "/b", "/c", "/d")
+
+    site.set(404, "/a")
+    site.set(410, "/b")
+    // Not linked any more
+    site.pages.put("/", (200, Seq("/a", "/b", "/d", "/never")))
+    removals(site.run()) shouldBe (3, 3, 0, None)
+    site.indexed shouldBe Set("/", "/d")
+  }
+
+  it should "remove nothing when any page fails in another way" in withSite() { site =>
+    site.pages.put("/", (200, Seq("/a", "/b", "/c")))
+    site.set(200, "/a", "/b", "/c")
+    site.run()
+    site.set(404, "/a")
+    site.pages.put("/", (200, Seq("/a", "/b")))
+    val failures = Seq[(String, () => Unit)](
+      "500" -> (() => site.set(500, "/b")),
+      "503" -> (() => site.set(503, "/b")),
+      "429" -> (() => site.set(429, "/b")),
+      "403" -> (() => site.set(403, "/b")),
+      "401" -> (() => site.set(401, "/b")),
+      "no answer" -> (() => site.set(0, "/b")),
+      "redirect loop" -> (() => site.pages.put("/b", (302, Seq("/b"))))
+    )
+    for ((name, fail) <- failures) withClue(s"$name: ") {
+      fail()
+      removals(site.run()) shouldBe (0, 2, 0, Some("Removed nothing: 3 document(s) are not listed, but 1 read failure(s) " +
+        "do not name their document, so any unlisted document could be one of them"))
+      site.indexed shouldBe Set("/", "/a", "/b", "/c")
+    }
+    site.set(200, "/b")
+    removals(site.run()) shouldBe (2, 1, 0, None)
+    site.indexed shouldBe Set("/", "/b")
+  }
+
+  it should "remove nothing when the whole site answers 404, until that is approved" in withSite() { site =>
+    site.pages.put("/", (200, Seq("/a", "/b")))
+    site.set(200, "/a", "/b")
+    site.run()
+    site.set(404, "/", "/a", "/b")
+    val reason = Some("Removed nothing: the source listed no documents, and has 3 in the index")
+    removals(site.run()) shouldBe (0, 1, 3, reason)
+    site.indexed should have size 3
+    removals(site.run(Some(3))) shouldBe (3, 1, 0, None)
+  }
+
+  it should "keep to the limit when many pages, or one of its start pages, answer 404" in withSite(web => web.copy(seedUrls = web.seedUrls ++ web.seedUrls.map(_ + "other"))) { site =>
+    val many = (1 to 10).map(n => s"/p$n")
+    site.pages.put("/", (200, "/a" +: many))
+    site.pages.put("/other", (200, Seq("/below")))
+    site.set(200, "/a" +: "/below" +: many*)
+    site.run()
+    site.indexed should have size 14
+
+    // What only the missing start page links to is unlisted too
+    site.set(404, "/other")
+    removals(site.run()) shouldBe (2, 1, 0, None)
+
+    site.set(404, many*)
+    removals(site.run()) shouldBe (0, 11, 10, Some("Removed nothing: the source no longer lists 10 of its 12 documents, more than its limit of 20%"))
+    site.indexed should have size 12
+  }
+
+  it should "not take a page for gone because another spelling of its URL answers 404" in withSite() { site =>
+    site.pages.put("/", (200, Seq("/a/", "/b?v=1", "/c")))
+    site.set(200, "/a/", "/b?v=1", "/c")
+    site.run()
+    site.indexed shouldBe Set("/", "/a", "/b", "/c")
+
+    // The crawler fetches only the first of each two
+    site.pages.put("/", (200, Seq("/a", "/a/", "/b?v=2", "/b?v=1")))
+    site.set(404, "/a", "/b?v=2")
+    val result = site.run()
+    removals(result) shouldBe (0, 2, 0, Some("Removed nothing: 3 document(s) are not listed, but 2 read failure(s) " +
+      "do not name their document, so any unlisted document could be one of them"))
+
+    site.set(404, "/a/", "/b?v=1")
+    removals(site.run()) shouldBe (3, 2, 0, None)
+    site.indexed shouldBe Set("/")
+  }
+
+  it should "remove a page whose URL has a secret, and keep one that may only need it" in withSite(_.copy(secretQueryParams = Seq("token"))) { site =>
+    site.pages.put("/", (200, Seq("/a?token=x", "/b?v=1&token=x")))
+    site.set(200, "/a?token=x", "/b?v=1&token=x")
+    site.run()
+    site.indexed shouldBe Set("/", "/a", "/b")
+
+    // Another spelling of /b. The one that was indexed cannot be asked: its secret is not stored
+    site.pages.put("/", (200, Seq("/a?token=x", "/b?v=2&token=x")))
+    site.set(404, "/a?token=x", "/b?v=2&token=x", "/b?v=1")
+    removals(site.run())._1 shouldBe 0
+
+    site.pages.put("/", (200, Seq("/a?token=x", "/b?v=1&token=x")))
+    site.set(404, "/b?v=1&token=x")
+    removals(site.run()) shouldBe (2, 2, 0, None)
   }
 
   /** A RAGService that records the ids upserted and answers each upsert with `onUpsert`. */
