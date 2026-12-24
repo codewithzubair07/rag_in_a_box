@@ -931,6 +931,14 @@ changes for you.
   move their documents to `default`.
 - **Send documents with `readableBy` again** if you sent them while the server ran without permissions.
   It did not store who may read them, so everybody who may query their collection can.
+- **Delete the chats of access tokens with a collection list.** Until December 2026, a server without permissions let such a
+  token chat about the documents of every collection, and the token can read those chats again now. Run this in the database once the last
+  old server is gone. It deletes all chats of such tokens, with their messages:
+
+  ```sql
+  DELETE FROM chat_sessions s USING access_tokens t
+  WHERE s.owner_id = 'token:' || t.id AND t.collections IS NOT NULL;
+  ```
 - **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
   the old version can still be in the index. [Searches no longer find it](#checked-results). Sending the document
   again works too.
