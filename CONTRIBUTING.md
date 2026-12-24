@@ -53,12 +53,9 @@ Thank you for your interest in contributing to RAG in a Box! This document provi
 
 ```
 rag_in_a_box/
-├── src/                    # Scala backend source
-│   └── main/scala/ragbox/
-│       ├── Main.scala      # Application entry point
-│       ├── config/         # Configuration handling
-│       ├── routes/         # HTTP route definitions
-│       └── service/        # Business logic
+├── ragbox-core/            # Scala library, without HTTP: documents, indexing, search,
+│                           # ingestion, users, permissions, database migrations
+├── ragbox-server/          # Scala server: HTTP routes, configuration loading, Main
 ├── admin-ui/               # Vue.js admin interface
 │   ├── src/
 │   │   ├── api/           # API client functions
@@ -90,6 +87,9 @@ rag_in_a_box/
    ```
    The database tests start PostgreSQL 18 in Docker. CI also runs `org.llm4s.ragbox.integration.*`
    on the oldest supported version; to do the same, set `TEST_PG_VERSION=15`.
+
+   Commands without a module run in both. `sbt core/test` or `sbt server/test` runs the tests of one. A
+   spec belongs to `ragbox-core` unless it needs something of the server, such as a route.
 
 3. **Build fat JAR**
    ```bash
@@ -169,7 +169,7 @@ depend on, such as a new setting in the chart, and before a release:
 
 ragbox's schema is managed by [Flyway](https://documentation.red-gate.com/flyway). Components
 never run DDL themselves; every table, column, index and constraint comes from the SQL scripts
-in `src/main/resources/db/migration`, which `Main` applies at startup (and `--migrate-only`
+in `ragbox-core/src/main/resources/db/migration`, which `Main` applies at startup (and `--migrate-only`
 applies on its own). Tables owned by llm4s (the vector/keyword table, `llm4s_collections`,
 `llm4s_principals`) are not in the migrations.
 

@@ -303,7 +303,7 @@ For production multi-instance deployments, use PostgreSQL session storage:
 export OAUTH_SESSION_STORAGE=postgres
 ```
 
-This uses the same database connection pool as the main application. The session tables are part of the schema managed by the Flyway migrations (`src/main/resources/db/migration`), which run at startup unless `DB_MIGRATE_ON_START=false`; see [OAuth Security](oauth-security.md#session-storage).
+This uses the same database connection pool as the main application. The session tables are part of the schema managed by the Flyway migrations (`ragbox-core/src/main/resources/db/migration`), which run at startup unless `DB_MIGRATE_ON_START=false`; see [OAuth Security](oauth-security.md#session-storage).
 
 ---
 

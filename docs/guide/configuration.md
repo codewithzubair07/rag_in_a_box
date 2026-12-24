@@ -60,7 +60,7 @@ PostgreSQL with pgvector is required for vector storage.
 ragbox manages its own tables (document and chunk registries, runtime settings, collection
 configs, query logs, users, access tokens, experiments, chat history, OAuth sessions) with
 [Flyway](https://documentation.red-gate.com/flyway). The migrations are SQL scripts shipped in
-the jar (`src/main/resources/db/migration`); Flyway records the ones applied in the
+the jar (`ragbox-core/src/main/resources/db/migration`); Flyway records the ones applied in the
 `flyway_schema_history` table.
 
 - By default (`database.migrate-on-start = true`) the server applies pending migrations at

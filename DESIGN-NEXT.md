@@ -195,7 +195,9 @@ Each step is released and useful by itself.
 3. Index versions and rebuild (#183). **Done:** the index has a record of its settings (`search_indexes`), and its
    embedding model is used whatever is configured. A second index is built next to it from the stored texts, and the servers switch without downtime
    (`/api/v1/index`, and the page Search Index in the admin UI).
-4. Split into modules (#185), when the code that would have moved twice is gone.
+4. Split into modules (#185), when the code that would have moved twice is gone. **Begun:** `ragbox-core` and
+   `ragbox-server` are modules of the build. What is left: `ragbox-api`, with the parts that can be passed in, and
+   publishing.
 5. Connector contract, Git, Confluence (llm4s/llm4s#4290, #172, #188, #189).
 6. Schedules for each source and run history (#174).
 7. Worker role, limits and the failed list (#175, #187).

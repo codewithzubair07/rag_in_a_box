@@ -13,45 +13,50 @@ sources, endpoints, pipeline features and persistence. For the overall architect
 
 ## Code Layout
 
-All server code is in `src/main/scala/org/llm4s/ragbox/`:
+The backend is two sbt modules. Both have the package `org.llm4s.ragbox`; the server depends on the core.
 
 ```
-org/llm4s/ragbox/
-├── Main.scala              # Entry point: config, connection pool, migrations, RAGService, server
-├── RagboxApp.scala         # Builds registries/services and the HTTP stack (routes + middleware)
+ragbox-core/src/main/scala/org/llm4s/ragbox/     # Library, without HTTP
 ├── auth/                   # Principal, AuthService (passwords, JWT), UserRegistry,
-│                           # AccessTokenRegistry (rat_ tokens), OIDC (OidcService, validator,
-│                           # ClaimMapper, SessionRegistry), PermissionContext
-├── config/                 # AppConfig (application.conf), DatabaseUrl, RuntimeConfigManager,
+│                           # AccessTokenRegistry (rat_ tokens), OidcConfig,
+│                           # SessionRegistry, PermissionContext
+├── config/                 # AppConfig, DatabaseUrl, RuntimeConfigManager,
 │                           # RuntimeSettings (settings changeable at runtime)
 ├── db/                     # ConnectionPool (the shared HikariCP pool), Migrations (Flyway)
 ├── ingestion/              # IngestionConfig (sources), IngestionService (per-source sync),
 │                           # IngestionScheduler, IngestionPolicy (path and URL policy)
 ├── metrics/                # AppMetrics (the server's Prometheus registry)
-├── middleware/             # Authenticator, RateLimitMiddleware, RequestSizeMiddleware,
-│                           # RequestLogger, HttpMetrics, ClientIp
 ├── model/                  # Request/response types and JSON codecs
 ├── registry/               # Document, collection-config, query-log, chat-session and
 │                           # experiment registries (PostgreSQL)
-├── routes/                 # One object per endpoint group, plus Authz (authorization checks),
-│                           # ErrorHandling (errors -> ErrorResponse) and Params (query
-│                           # parameter, paging and id validation)
 ├── service/                # RAGService (the facade routes use) over RagPipelines (llm4s
 │                           # pipelines, LLM, embedder, runtime settings), DocumentIngestion,
 │                           # QueryService, StatsService, SystemInfoService; ServiceError
 │                           # (typed errors); Llm4sPipeline, PipelinePool, ChunkingService,
 │                           # SuggestionService, ExperimentService, Statistics, QueryMetricsTracing
-├── store/                  # ChunkStore (chunk text for the visibility API)
+└── store/                  # ChunkStore (chunk text for the visibility API)
+ragbox-core/src/main/resources/
+└── db/migration/           # Flyway migrations (V1__baseline.sql, V2__index_tuning.sql, ...)
+
+ragbox-server/src/main/scala/org/llm4s/ragbox/   # HTTP and the program
+├── Main.scala              # Entry point: config, connection pool, migrations, RAGService, server
+├── RagboxApp.scala         # Builds registries/services and the HTTP stack (routes + middleware)
+├── ConfigLoader.scala      # Reads AppConfig from application.conf and the environment
+├── auth/                   # OIDC sign-in (OidcService, validator, ClaimMapper)
+├── middleware/             # Authenticator, RateLimitMiddleware, RequestSizeMiddleware,
+│                           # RequestLogger, HttpMetrics, ClientIp
+├── routes/                 # One object per endpoint group, plus Authz (authorization checks),
+│                           # ErrorHandling (errors -> ErrorResponse) and Params (query
+│                           # parameter, paging and id validation)
 └── validation/             # InputValidation
-src/main/resources/
+ragbox-server/src/main/resources/
 ├── application.conf        # Defaults and environment-variable mappings
-├── db/migration/           # Flyway migrations (V1__baseline.sql, V2__index_tuning.sql, ...)
 └── logback.xml             # Logging (LOG_LEVEL, LOG_FORMAT)
 ```
 
 `Main` creates the connection pool, applies migrations, builds `RAGService` and then
 `RagboxApp.resource(config, pool, ragService)`, and serves `RagboxApp.httpApp`. Tests build the
-same `RagboxApp` over a test database (see `src/test/scala/.../integration/AuthStackSpec.scala`),
+same `RagboxApp` over a test database (see `ragbox-server/src/test/scala/.../integration/AuthStackSpec.scala`),
 so whatever you wire into `RagboxApp` is exercised by the integration tests too.
 
 ## Extension Points
@@ -66,7 +71,7 @@ discovers provider modules on the classpath with `ServiceLoader`
 
 To add a provider:
 
-1. Add its llm4s module to `libraryDependencies` in `build.sbt` (the assembly merge strategy
+1. Add its llm4s module to `providers` in `build.sbt` (the assembly merge strategy
    already concatenates the `ServiceLoader` registrations).
 2. If it needs an API key, add the key to `api-keys` in `application.conf`, to `ApiKeysConfig`
    in `AppConfig.scala` and to `ApiKeysConfig.getKey`, which is how `Llm4sPipeline` looks up a
@@ -214,10 +219,10 @@ are small traits with a PostgreSQL implementation (`DocumentRegistry` / `PgDocum
 `CollectionConfigRegistry` / `PgCollectionConfigRegistry`, `QueryLogRegistryBase` /
 `QueryLogRegistry`, `ChunkStore` / `PgChunkStore`, plus `ChatSessionRegistry`,
 `ExperimentRegistry`, `UserRegistry`, `AccessTokenRegistry`, `PgSessionRegistry`). Tests use
-in-memory implementations of the traits (`src/test/scala/.../testkit`).
+in-memory implementations of the traits (`ragbox-core/src/test/scala/.../testkit`).
 
 Components never create tables themselves. To change the schema, add a Flyway migration
-`src/main/resources/db/migration/V<n>__<description>.sql` with the next version number; never
+`ragbox-core/src/main/resources/db/migration/V<n>__<description>.sql` with the next version number; never
 edit one that has been applied anywhere. See CONTRIBUTING.md, "Database migrations".
 
 Tables owned by llm4s (the vector/keyword table, `llm4s_collections`, `llm4s_principals`) are
@@ -243,7 +248,7 @@ To add a setting:
    }
    ```
 
-2. Add a field to the relevant case class in `AppConfig.scala` and read it in `parseConfig`
+2. Add a field to the relevant case class in `AppConfig.scala` and read it in `ConfigLoader.parseConfig`
    (use the `getOptionalString` / `getOptionalInt` helpers for optional values).
 3. Validate it in `AppConfig.validate` if a bad value should stop startup.
 4. Document it in `.env.example` and the [configuration guide](guide/configuration.md).
@@ -280,7 +285,7 @@ When upgrading a fork:
 2. **Check for breaking changes** in the release notes.
 
 3. **Database schema**: upstream migrations are applied automatically at startup (Flyway,
-   `src/main/resources/db/migration`). Put your own schema changes in migrations too and never
+   `ragbox-core/src/main/resources/db/migration`). Put your own schema changes in migrations too and never
    edit a migration that has been applied anywhere. Flyway refuses to start when a migration
    with a lower version than the database's appears later, so if your fork adds migrations,
    upstream's new ones must keep higher versions than yours when you merge. See CONTRIBUTING.md,

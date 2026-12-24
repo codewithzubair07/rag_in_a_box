@@ -195,7 +195,7 @@ carries exception text (the cause is in the server log).
 ## Configuration
 
 Configuration comes from environment variables (read through
-[`application.conf`](src/main/resources/application.conf)). [`.env.example`](.env.example)
+[`application.conf`](ragbox-server/src/main/resources/application.conf)). [`.env.example`](.env.example)
 lists every variable with its default; the
 [configuration guide](docs/guide/configuration.md) explains them. The most common:
 
