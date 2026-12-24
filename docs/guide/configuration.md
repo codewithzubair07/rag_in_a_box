@@ -726,7 +726,7 @@ while `INGEST_DIR` is set, and two unnamed sources of the same `type`, which are
 
 Startup ingestion runs in the background: the server answers requests, and `/health/ready` can
 report ready, before it has finished. A source that comes due meanwhile runs once more afterwards, and a
-paused one is left out. A
+paused one is left out. A run that was [missed](#missed-runs) is not made up for as well: the startup run does that. A
 failed startup run is logged without stopping the server. `GET /api/v1/ingest/status` shows its
 progress and result.
 

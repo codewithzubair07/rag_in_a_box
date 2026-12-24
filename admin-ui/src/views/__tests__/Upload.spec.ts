@@ -7,6 +7,8 @@ const push = vi.fn()
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 const post = vi.fn()
 vi.mock('@/api/client', () => ({ default: { post: (...args: unknown[]) => post(...args) } }))
+const notify = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn() }))
+vi.mock('@/composables/useNotification', () => ({ useNotification: () => notify }))
 
 import Upload from '../Upload.vue'
 
@@ -95,5 +97,42 @@ describe('Upload view, from a URL', () => {
     await submitUrl('https://example.com/a', 'team')
 
     expect(post.mock.calls[0][1]).toEqual({ urls: ['https://example.com/a'], metadata: { collection: 'team' } })
+  })
+})
+
+describe('Upload view, of a document that is not indexed yet', () => {
+  const message = 'Stored, but not searchable yet: it is indexed in the background'
+  const answer = (indexed: boolean) => ({ data: { documentId: 'doc', chunks: 0, message: indexed ? 'Indexed' : message, indexed } })
+
+  beforeEach(() => {
+    vi.resetAllMocks()
+  })
+
+  it('says why as the server does, for a text', async () => {
+    const wrapper = mount(Upload, { global: { plugins: [createPinia()] } })
+    await wrapper.get('textarea').setValue('Some text')
+    const submit = () => wrapper.findAll('button').find((b) => b.text() === 'Create Document')!.trigger('click')
+
+    post.mockResolvedValue(answer(false))
+    await submit()
+    await flushPromises()
+    expect(notify.warning).toHaveBeenCalledExactlyOnceWith(message)
+    expect(notify.success).not.toHaveBeenCalled()
+  })
+
+  it('says why as the server does, if one of several files waits', async () => {
+    const wrapper = mount(Upload, { global: { plugins: [createPinia()] } })
+    await wrapper.findAll('[role="tab"]').find((t) => t.text() === 'File Upload')!.trigger('click')
+    await flushPromises()
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['a'], 'a.txt'), new File(['b'], 'b.txt')] })
+    await input.trigger('change')
+
+    post.mockResolvedValueOnce(answer(false)).mockResolvedValueOnce(answer(true))
+    await wrapper.findAll('button').find((b) => b.text() === 'Upload 2 Files')!.trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(notify.warning).toHaveBeenCalledExactlyOnceWith(message)
+    expect(notify.success).not.toHaveBeenCalled()
   })
 })

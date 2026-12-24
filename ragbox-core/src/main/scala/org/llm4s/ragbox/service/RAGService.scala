@@ -544,6 +544,7 @@ object RAGService {
       _ <- IO.whenA(migrated > 0)(
         IO(logger.info(s"Moved $migrated vectors indexed without permissions to the collection their document names, or '$DefaultCollection'"))
       )
+      _ <- service.documents.settleEarlierWrites()
       _ <- service.documents.registerUnregistered
       restored <- service.documents.restoreReaders
       _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest by an earlier version, $restored documents in the document registry")))

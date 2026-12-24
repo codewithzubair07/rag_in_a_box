@@ -165,11 +165,12 @@ kubectl logs -l app.kubernetes.io/component=api -n ragbox
    Placeholder values from the templates (`CHANGE_ME...`, `REPLACE-ME`) are rejected as well, as
    are an `ADMIN_PASSWORD` of `admin` or one shorter than `PASSWORD_MIN_LENGTH` (12).
 
-2. **Database not ready:**
+2. **Database not ready:** the server waits up to a minute for it, and logs
    ```
-   Connection refused
+   The database at postgres:5432 does not answer. Waiting up to 1 minute for it
    ```
-   Solution: Ensure PostgreSQL is healthy before starting API:
+   Then it stops with the reason, such as `Connection refused`. A wrong password or an unknown database stops it at once.
+   Solution: Check `PG_HOST` and `PG_PORT`, and that PostgreSQL is healthy before the API starts:
    ```yaml
    depends_on:
      postgres:

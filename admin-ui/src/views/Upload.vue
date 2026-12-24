@@ -91,10 +91,10 @@ function setError(e: unknown, defaultMsg: string) {
   }
 }
 
-/** The server accepts a document that it cannot index now, and goes on trying. */
-function notifyStored(indexed: boolean, message: string) {
-  if (indexed) notification.success(message)
-  else notification.warning('Stored, but not searchable yet: indexing failed, and the server will try again')
+/** `waits`: what the server says of a document that it stored but has not indexed, and why. */
+function notifyStored(waits: string | undefined, message: string) {
+  if (waits) notification.warning(waits)
+  else notification.success(message)
 }
 
 // Submit handlers for each tab
@@ -123,7 +123,7 @@ async function submitText() {
     })
 
     success.value = true
-    notifyStored(created.indexed, 'Document created successfully!')
+    notifyStored(created.indexed ? undefined : created.message, 'Document created successfully!')
     setTimeout(() => {
       router.push('/documents')
     }, 1500)
@@ -151,14 +151,14 @@ async function submitFiles() {
       return acc
     }, {} as Record<string, string>)
 
-    let indexed = true
+    let waits: string | undefined
     for (const file of files.value) {
       try {
         const uploaded = await documentsApi.uploadDocumentFile(file, {
           collection: collection.value || undefined,
           metadata: Object.keys(metadataObj).length > 0 ? metadataObj : undefined
         })
-        indexed = indexed && uploaded.indexed
+        if (!uploaded.indexed) waits = uploaded.message
       } catch (e) {
         // Name the file that failed; earlier files in the batch are already ingested
         const failure: AppError = isAppError(e)
@@ -170,7 +170,7 @@ async function submitFiles() {
     }
 
     success.value = true
-    notifyStored(indexed, `${files.value.length} file(s) uploaded successfully!`)
+    notifyStored(waits, `${files.value.length} file(s) uploaded successfully!`)
     setTimeout(() => {
       router.push('/documents')
     }, 1500)

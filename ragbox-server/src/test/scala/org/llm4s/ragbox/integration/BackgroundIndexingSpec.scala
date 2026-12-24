@@ -480,6 +480,17 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     } yield order.asScala.toList.take(5) shouldBe List("Wind 1", "Dam 9", "Wind 2", "Dam 1", "Dam 2")
   }
 
+  "A request that cannot index what a run stored" should "take it out of the queue of the runs" in withFixture(concurrent = 1) { f =>
+    for {
+      _ <- f.dams(3)
+      _ <- IO { f.embeddings.failing = true }
+      _ <- f.documents(TestAuth.Admin, Method.PUT, "/dam-3", "content" -> "Dam 3 gives electricity.".asJson)
+        .map(state(_) shouldBe (Status.Accepted, Some("unchanged"), Some(false), Some(0)))
+      _ <- f.execute("UPDATE document_index SET next_attempt_at = now() WHERE attempts > 0")
+      due <- f.service.getDocumentRegistry.due(1, 10, changesFirst = true)
+    } yield due shouldBe List("dam-3", "dam-1", "dam-2")
+  }
+
   // ------------------------------------------------------------ rate limits
 
   "A rate limit" should "delay the work, and count as no failure of a document" in withFixture() { f =>

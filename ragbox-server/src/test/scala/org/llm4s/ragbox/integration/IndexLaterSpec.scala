@@ -404,6 +404,52 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     } yield ()
   }
 
+  /** What a server at 0c8cfdb leaves of `doc` with `text` and `readers`: it knows neither the text columns nor `document_index`. */
+  private def writtenAt0c8cfdb(f: Fixture, text: String, readers: String = "{}"): IO[Unit] = {
+    def register(hash: String) =
+      s"""INSERT INTO document_registry (document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id)
+         |VALUES ('doc', '$hash', 1, '{}', NULL, now(), now(), '$readers', NULL)
+         |ON CONFLICT (document_id) DO UPDATE SET content_hash = EXCLUDED.content_hash, chunk_count = EXCLUDED.chunk_count, metadata = EXCLUDED.metadata,
+         |  collection = EXCLUDED.collection, updated_at = EXCLUDED.updated_at, readable_by = EXCLUDED.readable_by, source_id = EXCLUDED.source_id;""".stripMargin
+    execute(f.db,
+      s"""${register(DocumentIngestion.IncompleteHash)}
+         |DELETE FROM vectors WHERE metadata->>'docId' = 'doc';
+         |INSERT INTO vectors (id, embedding, embedding_dim, content, metadata, collection_id, readable_by)
+         |SELECT 'coll-' || id || '-doc-chunk-0', '${FakeEmbeddings.vectorFor(text).mkString("[", ",", "]")}', ${FakeEmbeddings.Dimensions}, '$text',
+         |  '{"docId": "doc", "chunkIndex": "0"}', id, '$readers' FROM llm4s_collections WHERE path = 'default';
+         |DELETE FROM chunk_registry WHERE document_id = 'doc';
+         |INSERT INTO chunk_registry (document_id, chunk_index, content, content_length) VALUES ('doc', 0, '$text', ${text.length});
+         |${register(DocumentIngestion.contentHash(text))}""".stripMargin)
+  }
+
+  "A document that an earlier version wrote while it waited" should "be found by those who may read it, after the next upgrade and beside new servers" in withFixture { f =>
+    val found = (Set(newText), Set(newText), true, true)
+    def shown(service: RAGService) = {
+      val on = f.copy(service = service)
+      List(TestAuth.Admin, alice, bob).traverse(on.sees(_)).map(_ shouldBe List(found, found, nothing)) *>
+        (entry(service), service.getDocumentRegistry.backlog()).mapN((e, backlog) => (e.flatMap(_.waitingSince), backlog.waiting, backlog.withoutText) shouldBe (None, 0, 1))
+    }
+    for {
+      reader <- user(f.service, "alice")
+      _ <- user(f.service, "bob")
+      _ <- IO { f.embeddings.failing = true }
+      _ <- f.put(oldText).map(_._1 shouldBe Status.Accepted)
+      _ <- writtenAt0c8cfdb(f, newText, s"{${reader.value}}")
+      // Nothing is due yet
+      _ <- ragService(f.db, f.embeddings, Some(FakeLLM())).use(shown)
+      _ <- f.put(oldText).map(_._1 shouldBe Status.Accepted)
+      _ <- writtenAt0c8cfdb(f, newText, s"{${reader.value}}")
+      _ <- timePasses(f.db) *> finishWaiting(f.service)
+      _ <- shown(f.service)
+      left <- indexed(f.db)
+      _ <- IO(left shouldBe (List(s"default {${reader.value}} $newText"), List(newText)))
+      _ <- IO { f.embeddings.failing = false }
+      // It gets its text with its next write, like any other of an earlier version
+      again <- f.put(newText, "readableBy" -> Seq("user:alice").asJson)
+      stored <- f.service.getDocumentRegistry.stored("doc")
+    } yield (again._2.hcursor.get[String]("action"), stored.map(_.text)) shouldBe (Right("unchanged"), Some(newText))
+  }
+
   "A write of a deleted document by an earlier version that stopped" should "not bring the document back" in withFixture { f =>
     for {
       _ <- f.put(oldText)

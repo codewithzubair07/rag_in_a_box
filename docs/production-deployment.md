@@ -612,13 +612,15 @@ Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or m
 ### Database Backup
 
 ```bash
-# Backup
+# Both have everything, also the vectors
+# As plain SQL (large file)
 pg_dump -U rag -h localhost -d ragdb > ragbox_backup.sql
 
-# With vectors (large file)
+# Compressed
 pg_dump -U rag -h localhost -d ragdb -Fc > ragbox_backup.dump
 
-# Restore
+# Restore one of them, into an empty database
+psql -U rag -h localhost -d ragdb -f ragbox_backup.sql
 pg_restore -U rag -h localhost -d ragdb ragbox_backup.dump
 ```
 
@@ -952,8 +954,7 @@ embedding provider is down, the server keeps the document and goes on trying. Yo
   - an old server cannot repair its own interrupted update of a document that a new one wrote: the
     document keeps its narrower access until it is sent again
   - after going back, nothing indexes the documents that wait. Before you do, wait until `ragbox_documents_waiting` is 0,
-    or send those documents again with another content hash. In that case send them once more after the next upgrade: until then, the
-    new version does not find them
+    or send those documents again with another content hash. The next upgrade keeps what the old version wrote
 
 ### The text of each document is stored {#document-text}
 

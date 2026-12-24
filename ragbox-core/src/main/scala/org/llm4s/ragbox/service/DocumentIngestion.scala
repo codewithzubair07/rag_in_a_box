@@ -492,6 +492,8 @@ final class DocumentIngestion(
     // Registered again by a server of an earlier version whose write then stopped
     def isLeftover(entry: DocumentEntry) = entry.contentHash == DocumentIngestion.IncompleteHash && entry.revision.isEmpty
     val work = documentRegistry.get(documentId).flatMap {
+      case Some(entry) if on.id == PgIndexRegistry.First && !entry.textStored && entry.contentHash != DocumentIngestion.IncompleteHash =>
+        settleEarlierWrites(Some(documentId)).flatMap(settled => IO.raiseWhen(settled == 0)(changed(documentId)))
       case Some(entry) if !isLeftover(entry) => stored(documentId).flatMap(document =>
         embedded(on, document).flatMap(chunks => documentLock.withLock(documentId)(write(on, document, chunks))).void)
       case _ => documentLock.withLock(documentId)(documentRegistry.get(documentId).flatMap {
@@ -557,7 +559,7 @@ final class DocumentIngestion(
         claimed <- if (waits && !fromRun) pipelines.active.flatMap(on => documentRegistry.claimed(on.id, documentId)) else IO.pure(false)
         later = waits && (indexLater || claimed)
         // Stored again, it is due at once, and before what the runs stored
-        first = later && !claimed && !fromRun
+        first = waits && !claimed && !fromRun
         // One that an earlier version wrote may have no text yet
         _ <- if (existing.textStored && !first) IO.unlessA(owned == existing)(documentRegistry.put(owned))
           else documentRegistry.store(owned, content, indexed = !waits, fromRun = fromRun)
@@ -707,6 +709,31 @@ final class DocumentIngestion(
     if (names.isEmpty) 0L
     else update(s"${unplaced}UPDATE $vectors v SET collection_id = c.id FROM unplaced u JOIN llm4s_collections c ON c.path = u.name WHERE v.id = u.id").toLong
   }
+
+  /**
+   * At startup, and when it is due: stop waiting for documents that a server from before texts were stored has written since.
+   * It writes a hash without its text last, once the vectors in the first index are those of its version. There is
+   * nothing left to index, and without a row in `index_documents` they are documents of an earlier version like any other.
+   *
+   * @param documentId only this one
+   * @return how many
+   */
+  def settleEarlierWrites(documentId: Option[String] = None): IO[Int] =
+    repairFirst(0) { (conn, _) =>
+      // Locked, so that a new version that is being stored is not taken for the old one
+      Using.resource(conn.prepareStatement(
+        s"""WITH written AS (
+           |  SELECT r.document_id FROM document_registry r JOIN index_documents i USING (document_id)
+           |  WHERE i.index_id = ${PgIndexRegistry.First} AND i.waiting_since IS NOT NULL
+           |    AND r.text_hash IS DISTINCT FROM r.content_hash AND r.content_hash <> '${DocumentIngestion.IncompleteHash}'
+           |    ${documentId.fold("")(_ => "AND r.document_id = ?")}
+           |  FOR NO KEY UPDATE OF r
+           |) DELETE FROM index_documents i USING written w WHERE i.index_id = ${PgIndexRegistry.First} AND i.document_id = w.document_id""".stripMargin
+      )) { stmt =>
+        documentId.foreach(stmt.setString(1, _))
+        stmt.executeUpdate()
+      }
+    }
 
   /**
    * At startup, after [[ensureDefaultCollection]]: register the documents that ingestion sources of early versions

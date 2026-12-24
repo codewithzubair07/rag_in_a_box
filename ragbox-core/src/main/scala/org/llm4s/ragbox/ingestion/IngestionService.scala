@@ -214,17 +214,30 @@ class IngestionService(
     paused.map(p => config.activeSources.filterNot(s => p(s.name))).flatMap { sources =>
       if (sources.isEmpty) IO.pure(Seq.empty)
       else lock.tryLock(sources.map(_.name)).use { held =>
-        IO.raiseWhen(held.isEmpty)(IngestionAlreadyRunning.elsewhere(sources.head.name)) *>
-          // Started in their order
-          Stream.emits(sources).covary[IO].parEvalMap(config.maxConcurrentRuns) { source =>
-            held.get(source.name) match {
-              case Some(release) => slots.permit.surround(runSourceConfig(source, trigger)).guarantee(release)
-              case None => IO.realTimeInstant.map(now =>
-                failedResult(source.name, sourceTypeOf(source), now)(IngestionAlreadyRunning.elsewhere(source.name)).copy(notStarted = true))
-            }
-          }.compile.toList
+        IO.raiseWhen(held.isEmpty)(IngestionAlreadyRunning.elsewhere(sources.head.name)) *> IO.uncancelable { poll =>
+          // All at once, so that one that waits for its turn can be cancelled too
+          sources.filter(s => held.contains(s.name)).toList.traverseFilter(s => begin(s, trigger).map(_.map(s.name -> _))).map(_.toMap).flatMap { begun =>
+            // Started in their order
+            poll(Stream.emits(sources).covary[IO].parEvalMap(config.maxConcurrentRuns) { source =>
+              held.get(source.name) match {
+                case Some(release) => slots.permit.surround(runSourceConfig(source, trigger, begun = begun.get(source.name))).guarantee(release)
+                case None => IO.realTimeInstant.map(now =>
+                  failedResult(source.name, sourceTypeOf(source), now)(IngestionAlreadyRunning.elsewhere(source.name)).copy(notStarted = true))
+              }
+            }.compile.toList)
+              // Those whose turn had not come
+              .onCancel(history.traverse_(h => begun.values.toList.traverse_(h.ended(_, IngestionHistory.RunEnd.cancelled).attempt)))
+          }
+        }
       }
     }
+  }
+
+  /** Record that the run of a source in [[runAll]] begins. At startup, it is also the run that is due now. */
+  private def begin(source: SourceConfig, trigger: IngestionTrigger): IO[Option[Long]] = history.flatTraverse { h =>
+    schedules.filter(_ => trigger == IngestionTrigger.Startup).traverse_(_.change(source.name)(_.claimed(_, config.runMissed)).void
+      .handleErrorWith(e => IO(logger.warn(s"Could not tell the schedule of '${source.name}' about its run at startup: ${e.getMessage}")))) *>
+      recordStart(h, source.name, sourceTypeOf(source), trigger)
   }
 
   /**
@@ -341,15 +354,13 @@ class IngestionService(
     run: IO[IngestionResult]
   ): IO[IngestionResult] =
     history.fold(run) { h =>
-      def warn(what: String)(e: Throwable): IO[Unit] =
-        IO(logger.warn(s"Could not write to the ingestion history that the run of '$sourceId' $what: ${e.getMessage}"))
       // The end must follow the start, also when the run is cancelled in between
       IO.uncancelable { poll =>
         for {
           began <- IO.monotonic
           id <-
             if (begun.isDefined || !locked) IO.pure(begun)
-            else h.started(sourceId, sourceType, trigger).map(Some(_)).handleErrorWith(warn("started")(_).as(None))
+            else recordStart(h, sourceId, sourceType, trigger)
           result <- poll(id.fold(run)(cancellable(h, _, sourceId, sourceType)(run))).guaranteeCase { outcome =>
             for {
               end <- outcome match {
@@ -360,17 +371,26 @@ class IngestionService(
               now <- IO.monotonic
               write = id.fold(h.add(sourceId, sourceType, trigger, now - began, end))(h.ended(_, end))
               // Once more, as the first can fail on a connection that broke during the run
-              _ <- write.handleErrorWith(_ => IO.sleep(1.second) *> write).handleErrorWith(warn(s"ended (${end.state})"))
+              _ <- write.handleErrorWith(_ => IO.sleep(1.second) *> write).handleErrorWith(notRecorded(sourceId, s"ended (${end.state})"))
             } yield ()
           }
         } yield result
       }
     }
 
+  private def recordStart(h: IngestionHistory, sourceId: String, sourceType: String, trigger: IngestionTrigger): IO[Option[Long]] =
+    h.started(sourceId, sourceType, trigger).map(Option(_)).handleErrorWith(notRecorded(sourceId, "started")(_).as(None))
+
+  private def notRecorded(sourceId: String, what: String)(e: Throwable): IO[Unit] =
+    IO(logger.warn(s"Could not write to the ingestion history that the run of '$sourceId' $what: ${e.getMessage}"))
+
   /** `run`, stopped once the history has a request for it; its result then says so. */
   private def cancellable(h: IngestionHistory, id: Long, sourceId: String, sourceType: String)(run: IO[IngestionResult]): IO[IngestionResult] = {
-    val requested = (IO.sleep(IngestionService.CancelCheckEvery) *> h.cancelRequested(id).handleError(_ => false)).iterateUntil(identity)
-    IO.realTimeInstant.flatMap(startTime => IO.race(requested, run).map(_.left.map(_ =>
+    val asked = h.cancelRequested(id).handleError(_ => false)
+    val requested = (IO.sleep(IngestionService.CancelCheckEvery) *> asked).iterateUntil(identity)
+    // It can have been asked for while the run waited for its turn
+    val unlessCancelled = asked.ifM(IO.pure(Left(true)), IO.race(requested, run))
+    IO.realTimeInstant.flatMap(startTime => unlessCancelled.map(_.left.map(_ =>
       failedResult(sourceId, sourceType, startTime)(new RuntimeException("The run was cancelled by an administrator")).copy(cancelled = true)
     ).merge))
   }
@@ -841,7 +861,8 @@ class IngestionService(
     endTime = run.endedAt.getOrElse(run.startedAt),
     error = run.error,
     removalsHeldBack = run.removalsHeldBack.getOrElse(0),
-    removalsHeldBackReason = run.removalsHeldBackReason
+    removalsHeldBackReason = run.removalsHeldBackReason,
+    cancelled = run.state == IngestionRun.Cancelled
   )
 
   /** A page of the history, of one source (configured or not) or all, newest first, and how many runs there are. */

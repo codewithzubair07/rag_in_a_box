@@ -74,7 +74,8 @@ that does not work stops the start before the database is touched:
 1. Load and validate `AppConfig` (`application.conf` + environment). Invalid combinations
    (basic mode without `JWT_SECRET`, placeholder secrets, Cohere reranking without a key, ...)
    stop startup with a list of errors.
-2. Create the **connection pool** (`db/ConnectionPool`, HikariCP, `DB_POOL_SIZE`).
+2. Create the **connection pool** (`db/ConnectionPool`, HikariCP, `DB_POOL_SIZE`). A database that does not answer yet
+   is waited for, up to a minute; one that refuses the connection stops the start.
 3. Run **Flyway migrations** (`db/Migrations`) unless `DB_MIGRATE_ON_START=false`;
    `--migrate-only` runs them and exits, for deploy jobs.
 4. Create the llm4s **`PgSearchIndex`** over the same pool, with its tables (collections, principals).
@@ -369,7 +370,9 @@ Every server but those with the role `api` looks every 5 seconds, and when the n
 - **The configured schedule** is written by each server when it starts, and only a schedule that differs moves the due time. All servers go by the row, so
   servers with different configurations do not take turns moving it.
 - **A run beyond the limit of a server, or whose lock is held,** stays waiting, for any server.
-- **Cancelling** sets `cancel_requested` in the run's row. The server that runs it looks there every 2 seconds.
+- **Cancelling** sets `cancel_requested` in the run's row. The server that runs it looks there before it reads the source, and then every 2 seconds.
+- **A run of all sources** writes the rows of all of them at once, so that one that waits for its turn can be cancelled.
+- **The run at startup** claims what is due or was missed, so that the schedule does not run it again.
 
 ### Run history
 
@@ -503,7 +506,8 @@ server also dies between these two statements.
 
 **Rows of earlier versions** are repaired at startup from their vectors, as before: entries without readers, those of
 interrupted writes (hash `incomplete`, collection `(moving)`), and vectors without an entry or a collection. A document with
-a row for index 1 is never touched by this, as its vectors can be older than its entry.
+a row for index 1 is never touched by this, as its vectors can be older than its entry. But if an earlier version wrote the document while it waited,
+its entry has another hash than its text, and its vectors are those of the entry. Then the row is removed, at startup or when the document is due.
 
 ## Evaluation
 

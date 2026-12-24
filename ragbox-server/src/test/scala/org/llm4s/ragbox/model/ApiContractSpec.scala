@@ -158,7 +158,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
   private val ingestResponse = IngestResponse(
     sourceName = "handbook", sourceType = "directory", documentsAdded = 1, documentsUpdated = 2, documentsDeleted = 3,
     documentsUnchanged = 4, documentsFailed = 5, durationMs = 1200, error = Some("cancelled"), removalsHeldBack = 6,
-    removalsHeldBackReason = Some("over the limit"), notStarted = false
+    removalsHeldBackReason = Some("over the limit"), notStarted = false, cancelled = true
   )
   private val ingestionRun = IngestionRun(
     id = 42, source = "handbook", sourceType = "directory", trigger = "schedule", state = IngestionRun.Succeeded, startedAt = t0,

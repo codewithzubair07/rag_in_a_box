@@ -27,7 +27,8 @@ const failed = {
   durationMs: 5,
   error: null,
   removalsHeldBack: 0,
-  notStarted: false
+  notStarted: false,
+  cancelled: false
 }
 const complete = { ...failed, documentsAdded: 2, documentsFailed: 0 }
 
@@ -165,8 +166,7 @@ describe('Ingestion view', () => {
 
     it('does not call a cancelled run a failure', async () => {
       await mountPage()
-      serve([source({ lastRun: run('cancelled', unknownCounts) })])
-      post.mockResolvedValue({ data: [{ ...failed, documentsFailed: 0, error: 'The run was cancelled' }] })
+      post.mockResolvedValue({ data: [{ ...failed, documentsFailed: 0, error: 'The run was cancelled', cancelled: true }] })
       await click('Run All Sources')
       expect(notify.warning).toHaveBeenCalledExactlyOnceWith('Cancelled: docs/a. 0 documents stored.')
     })
@@ -207,14 +207,12 @@ describe('Ingestion view', () => {
 
     it('tells a failed run, which the server answers with status 500, from a cancelled one', async () => {
       await mountPage()
-      const answer = (error: string) => ({ ...refusal(500, error), details: { ...failed, documentsFailed: 0, error } })
-      serve([source({ lastRun: run('failed', { ...unknownCounts, error: 'no such directory' }) })])
+      const answer = (error: string, cancelled = false) => ({ ...refusal(500, error), details: { ...failed, documentsFailed: 0, error, cancelled } })
       post.mockRejectedValueOnce(answer('no such directory'))
       await click('Run')
       expect(notify.error).toHaveBeenCalledExactlyOnceWith('docs/a failed: no such directory')
 
-      serve([source({ lastRun: run('cancelled', unknownCounts) })])
-      post.mockRejectedValueOnce(answer('The run was cancelled by an administrator'))
+      post.mockRejectedValueOnce(answer('The run was cancelled by an administrator', true))
       await click('Run')
       expect(notify.error).toHaveBeenCalledTimes(1)
       expect(notify.info).toHaveBeenCalledExactlyOnceWith('docs/a: the run was cancelled. What it stored stays.')

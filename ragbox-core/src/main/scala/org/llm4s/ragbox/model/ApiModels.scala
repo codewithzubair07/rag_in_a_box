@@ -523,7 +523,8 @@ final case class IngestResponse(
   error: Option[String] = None,
   removalsHeldBack: Int,
   removalsHeldBackReason: Option[String] = None,
-  notStarted: Boolean = false // In a run of all sources: `error` says why
+  notStarted: Boolean = false, // In a run of all sources: `error` says why
+  cancelled: Boolean = false // `error` says so
 ) derives Codec.AsObject
 
 /**
