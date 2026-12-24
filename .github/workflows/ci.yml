@@ -391,6 +391,7 @@ jobs:
             --set-json 'extraEnvFrom=[{"secretRef":{"name":"ragbox-extra-env"}}]'
             --set-json 'extraVolumes=[{"name":"docs","persistentVolumeClaim":{"claimName":"ragbox-docs"}}]'
             --set-json 'extraVolumeMounts=[{"name":"docs","mountPath":"/data/docs","readOnly":true}]'
+            --set-json 'extraContainers=[{"name":"sidecar","image":"busybox"}]'
             --set migrations.job.enabled=true
           )
           helm lint deploy/helm/ragbox $common "${extra[@]}"
@@ -411,6 +412,10 @@ jobs:
           helm template ragbox deploy/helm/ragbox $common "${extra[@]}" --show-only templates/migration-job.yaml > /tmp/job.yaml
           grep -q 'name: JAVA_TOOL_OPTIONS' /tmp/job.yaml
           grep -q 'name: ragbox-extra-env' /tmp/job.yaml
+          # The API and the workers get the extra containers. The migration job does not: it would never end
+          helm template ragbox deploy/helm/ragbox $common "${extra[@]}" --set worker.enabled=true > /tmp/all.yaml
+          [ "$(grep -c 'name: sidecar' /tmp/all.yaml)" = 2 ]
+          if grep 'name: sidecar' /tmp/job.yaml; then echo "the migration job has extra containers"; exit 1; fi
 
       - name: Lint and render chart with OAuth sign-in
         run: |
