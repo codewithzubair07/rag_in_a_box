@@ -57,7 +57,7 @@ rag_in_a_box/
 ├── ragbox-core/            # Scala library, without HTTP: documents, indexing, search,
 │                           # ingestion, users, permissions, database migrations
 ├── ragbox-server/          # Scala server: HTTP routes, configuration loading, RagboxServer, Main
-├── examples/               # Projects of their own that use the published modules
+├── examples/               # A server of one's own and an extension of the image, each a project of its own
 ├── admin-ui/               # Vue.js admin interface
 │   ├── src/
 │   │   ├── api/           # API client functions
@@ -67,7 +67,7 @@ rag_in_a_box/
 │   │   ├── types/         # TypeScript type definitions
 │   │   └── views/         # Page components
 │   └── package.json
-├── scripts/                # Database init script, quickstart and custom server checks
+├── scripts/                # Database init script, checks of the quickstart and the examples
 ├── sdk/python/            # Python SDK
 ├── docker-compose.yml     # Docker orchestration
 ├── Dockerfile             # Multi-stage Docker build
@@ -164,7 +164,13 @@ scripts/quickstart-check.sh
 This builds [`examples/custom-server`](examples/custom-server) with them, checks that it gets the same library versions as the
 server, and that its group lookup works. It is a step of the CI job `E2E`:
 ```bash
-scripts/custom-server-check.sh
+scripts/extending-check.sh custom-server
+```
+
+And this builds [`examples/extension`](examples/extension) against `ragbox-api`, puts its jar into the image as its Dockerfile does, and
+checks that its group lookup works there. It is a step of the CI job `Quickstart`, which has the image already:
+```bash
+scripts/extending-check.sh extension
 ```
 
 A change to `ragbox-api` has to be named in the release notes.

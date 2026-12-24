@@ -543,6 +543,14 @@ configuration](../oauth-configuration.md) for provider walkthroughs.
 
 ---
 
+### Groups from another system {#group-lookup}
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `GROUP_LOOKUP` | - | Name of the group lookup to use (`group-lookup.name`). An [extension](../EXTENDING.md#extend-the-standard-image) brings it: the server has none itself, and does not start if there is none of that name |
+
+The extension reads its own settings from `group-lookup.settings.<name>`, and says which environment variables they come from.
+
 ## Production Hardening
 
 ### Rate Limiting

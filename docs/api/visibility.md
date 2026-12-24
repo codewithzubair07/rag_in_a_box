@@ -62,6 +62,19 @@ This is the active index. The [Index Rebuild API](/api/rebuild) lists the others
 `embeddingBaseUrlUsable` is `false` if it is not called then: its address had a login, a query or a fragment and is not
 recorded, or [its use was stopped](/guide/configuration#stop-old-provider). Only this endpoint, for administrators, and the log show the address.
 
+`extensions` lists what the jars beside the server bring ([Extending](/EXTENDING#extend-the-standard-image)), without their settings:
+
+```json
+{
+  "extensions": [
+    { "kind": "groupLookup", "name": "acme-directory", "version": "1.0.0", "jar": "acme-directory_3-1.0.0.jar", "inUse": true }
+  ]
+}
+```
+
+`kind` is `groupLookup` or `modelProvider`. `name` is `null` if the jar could not be loaded; the log says why. `version` is
+`null` if the jar's manifest has none. `inUse` says whether the configuration selects it.
+
 ## List Chunks {#chunks}
 
 ```

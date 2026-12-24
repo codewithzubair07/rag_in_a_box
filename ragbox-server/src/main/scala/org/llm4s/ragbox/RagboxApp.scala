@@ -16,6 +16,7 @@ import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionLock, IngestionScheduler, IngestionService}
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
+import org.llm4s.ragbox.model.ExtensionInfo
 import org.llm4s.ragbox.registry.{ChatSessionRegistry, ExperimentRegistry, PgCollectionConfigRegistry, QueryLogRegistry}
 import org.llm4s.ragbox.routes._
 import org.llm4s.ragbox.routes.WebSocketRoutes.BroadcastHub
@@ -176,6 +177,7 @@ object RagboxApp {
    * @param collectionConfigRegistry the collection chunking configs `ragService` reads (created when not given)
    * @param metrics the metrics `ragService` reports to (created when not given, if metrics are enabled)
    * @param groupLookup groups from outside the sign-in, added to every user's
+   * @param extensions what was found beside the server, to show to administrators
    */
   def resource(
     config: AppConfig,
@@ -185,7 +187,8 @@ object RagboxApp {
     runtimeConfigManager: Option[RuntimeConfigManager] = None,
     collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None,
     metrics: Option[AppMetrics] = None,
-    groupLookup: Option[GroupLookup] = None
+    groupLookup: Option[GroupLookup] = None,
+    extensions: Seq[ExtensionInfo] = Nil
   ): Resource[IO, RagboxApp] =
     for {
       logger <- Resource.eval(Slf4jLogger.create[IO])
@@ -231,7 +234,7 @@ object RagboxApp {
         QueryRoutes.routes(ragService, queryLogRegistry, Some(config), Some(experimentService)),
         ConfigRoutes.routes(ragService),
         IngestionRoutes.routes(ingestionService),
-        VisibilityRoutes.routes(ragService),
+        VisibilityRoutes.routes(ragService, extensions),
         IndexRoutes.routes(ragService),
         ChunkingRoutes.routes(chunkingService),
         RuntimeConfigRoutes.routes(runtimeConfigManager),

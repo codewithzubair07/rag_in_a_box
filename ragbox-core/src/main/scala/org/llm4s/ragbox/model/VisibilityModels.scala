@@ -205,6 +205,23 @@ final case class RebuildEstimate(
 ) derives Codec.AsObject
 
 /**
+ * Something an extension's jar registers.
+ *
+ * @param kind    `groupLookup` or `modelProvider`
+ * @param name    what the settings select it by; none if it could not be loaded
+ * @param version the `Implementation-Version` in the jar's manifest
+ * @param jar     the jar's file name
+ * @param inUse   whether the configuration selects it
+ */
+final case class ExtensionInfo(
+  kind: String,
+  name: Option[String],
+  version: Option[String],
+  jar: String,
+  inUse: Boolean
+) derives Codec.AsObject
+
+/**
  * Complete detailed configuration response.
  */
 final case class DetailedConfigResponse(
@@ -213,7 +230,8 @@ final case class DetailedConfigResponse(
   rag: DetailedRAGConfigInfo,
   database: VisibilityDatabaseConfig,
   runtimeConfigurable: RuntimeConfigurableInfo,
-  index: Option[IndexInfo] = None
+  index: Option[IndexInfo] = None,
+  extensions: Seq[ExtensionInfo] = Nil
 ) derives Codec.AsObject
 
 // ============================================================

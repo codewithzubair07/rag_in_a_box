@@ -2351,7 +2351,7 @@ paths:
             application/json:
               schema:
                 type: object
-                description: "`DetailedConfigResponse`: embedding, llm, rag, database and runtimeConfigurable sections, and index: the settings the search index was built with, whether they match the configured ones, and warnings"
+                description: "`DetailedConfigResponse`: embedding, llm, rag, database and runtimeConfigurable sections, and index: the settings the search index was built with, whether they match the configured ones, and warnings. extensions: what the jars beside the server bring, each with kind (groupLookup or modelProvider), name (null if it could not be loaded), version, jar and inUse"
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

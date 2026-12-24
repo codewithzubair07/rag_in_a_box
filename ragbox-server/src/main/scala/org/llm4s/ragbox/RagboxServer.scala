@@ -39,7 +39,8 @@ import scala.concurrent.duration._
  * Name the arguments: a new part can be added at any place.
  *
  * @param config      the configuration; by default from application.conf and the environment
- * @param groupLookup groups from a system outside the sign-in; by default there are none
+ * @param groupLookup groups from a system outside the sign-in; by default those of the extension that
+ *                    `GROUP_LOOKUP` selects, if it is set. Both at once are refused
  * @param providers   the llm4s providers `LLM_MODEL` and `EMBEDDING_PROVIDER` can name; by default those
  *                    on the classpath
  */
@@ -75,6 +76,7 @@ final case class RagboxServer(
   /** Apply the database migrations and exit. */
   private def migrateOnly: IO[ExitCode] =
     for {
+      _ <- IO.blocking(Extensions.refuseServerFiles())
       config <- config
       _ <- config.database.urlError.traverse_(e => IO.raiseError(new IllegalStateException(s"Invalid DATABASE_URL: $e")))
       _ <- logger.info(s"Migrating ${config.database.effectiveHost}:${config.database.effectivePort}/${config.database.effectiveDatabase}")
@@ -94,6 +96,7 @@ final case class RagboxServer(
     for {
       _ <- logger.info(banner)
       _ <- logger.info("Starting RAG in a Box...")
+      _ <- IO.blocking(Extensions.refuseServerFiles())
       config <- config
       // Validate configuration at startup
       llmAuthErrors = ModelRegistryService.default().fold(e => List(e.message), registry =>
@@ -125,6 +128,13 @@ final case class RagboxServer(
   private[ragbox] def server(config: AppConfig): Resource[IO, Server] = {
     for {
       _ <- Resource.onFinalize(logger.info("Shutdown complete."))
+
+      // First, so that an extension that does not fit stops the start before the database is touched
+      extensions <- Resource.eval(IO.blocking(Extensions.find()))
+      found = extensions.describe(config, providers)
+      _ <- Resource.eval(IO.whenA(found.nonEmpty)(logger.info(s"Extensions: ${found.map(Extensions.line).mkString("; ")}")))
+      _ <- Resource.eval(extensions.problems.traverse_(p => logger.warn(s"Extension not loaded: $p")))
+      groupLookup <- extensions.groupLookup(config.groupLookup, groupLookup)
 
       metrics = Option.when(config.metrics.enabled)(new AppMetrics)
 
@@ -159,7 +169,8 @@ final case class RagboxServer(
         runtimeConfigManager = Some(runtimeConfigManager),
         collectionConfigRegistry = Some(collectionConfigRegistry),
         metrics = metrics,
-        groupLookup = groupLookup
+        groupLookup = groupLookup,
+        extensions = found
       )
 
       // Background tasks use the pool and the app's components, so they end before those are released
