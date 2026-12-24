@@ -181,6 +181,32 @@ where the database and its credentials come from:
 migrate before the first install. Leaving `migrateOnStart: true` together with the job is also
 fine: the job does the work and the servers find nothing to apply.
 
+### Extensions
+
+The simplest way to add [an extension](../EXTENDING.md#extend-the-standard-image) is an image of your own, set as `image.repository` and
+`image.tag`. Otherwise mount a volume with the jars. Settings and secrets go into `extraEnv`:
+
+```yaml
+extraVolumes:
+  - name: extensions
+    persistentVolumeClaim:
+      claimName: ragbox-extensions
+extraVolumeMounts:
+  - name: extensions
+    mountPath: /app/extensions
+    readOnly: true
+extraEnv:
+  - name: GROUP_LOOKUP
+    value: acme-directory
+  - name: ACME_DIRECTORY_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: acme-directory
+        key: password
+```
+
+The migration job does not need the extension.
+
 ### Ingestion
 
 The `ingestion` block sets the ingestion environment variables (see

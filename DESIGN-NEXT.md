@@ -151,7 +151,7 @@ searches are a possible next step, but a replica lags, and withdrawn access must
 
 | Module | Contains | Depends on |
 |---|---|---|
-| `ragbox-api` | Extension points: the group lookup, later others | cats-effect; the llm4s loader contract once connectors come |
+| `ragbox-api` | Extension points: the group lookup, later others | cats-effect, Typesafe Config; the llm4s loader contract once connectors come |
 | `ragbox-core` | Documents, indexing, search, ingestion, users, permissions | `ragbox-api`, llm4s |
 | `ragbox-server` | HTTP, admin UI, configuration, the default program | `ragbox-core` |
 
@@ -167,7 +167,8 @@ Use the first level that is enough:
 
 1. **Configure** the standard image.
 2. **Push documents** through the API, from any language.
-3. **Extend** the standard image with a jar ([#171](https://github.com/llm4s/rag_in_a_box/issues/171)).
+3. **Extend** the standard image with a jar ([#171](https://github.com/llm4s/rag_in_a_box/issues/171)). **Done** for group lookups
+   and llm4s model providers (`examples/extension`). Connectors will be found and selected in the same way.
 4. **Build your own server** from the modules ([#185](https://github.com/llm4s/rag_in_a_box/issues/185),
    [#186](https://github.com/llm4s/rag_in_a_box/issues/186)).
 
@@ -176,7 +177,7 @@ Extension points, each added only when two real uses need it:
 | Extension point | First uses |
 |---|---|
 | Connector | Git, Confluence |
-| Group lookup (**done**, for level 4) | Groups kept outside the sign-in system |
+| Group lookup (**done**) | Groups kept outside the sign-in system |
 | Authorizer | Decisions made elsewhere ([#170](https://github.com/llm4s/rag_in_a_box/issues/170)) |
 | Changing documents before indexing | None yet, so not planned |
 

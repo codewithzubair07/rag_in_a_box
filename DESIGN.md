@@ -57,7 +57,19 @@ is planned, the [ROADMAP](ROADMAP.md) and [DESIGN-NEXT.md](DESIGN-NEXT.md); for 
 [group lookup](#authorization) and the llm4s `ProviderRegistry`. `Main`, which the standard image runs, is
 `RagboxServer().run(args)`; [someone else's `main`](docs/EXTENDING.md#build-your-own-server) passes its own parts.
 
-It builds everything as a `Resource`, so shutdown releases it in reverse order:
+The image starts `Main` with a classpath of the fat JAR and then `/app/extensions/*`. `Extensions` reads what those jars register for
+`ServiceLoader`: group lookups (`GroupLookupFactory` of `ragbox-api`; `GROUP_LOOKUP` selects one by name) and llm4s model
+providers, which llm4s finds itself. See [Extend the standard image](docs/EXTENDING.md#extend-the-standard-image).
+
+- Each registration file is loaded by itself, so that a failure can be blamed on its jar. Another extension point needs
+  its interface and a call of the same function.
+- Everything is on one classpath, with no class loader for each extension. The server comes first, so its classes win.
+- Files that are merged or found across all jars (`application.conf`, `logback-test.xml`, `db/migration`, the server's sections in a `reference.conf`)
+  could change the server by accident, so it refuses to start with a jar that has them. This also applies to `--migrate-only`,
+  which otherwise ignores extensions.
+
+It builds everything as a `Resource`, so shutdown releases it in reverse order. The selected group lookup is created before step 2, so that one
+that does not work stops the start before the database is touched:
 
 1. Load and validate `AppConfig` (`application.conf` + environment). Invalid combinations
    (basic mode without `JWT_SECRET`, placeholder secrets, Cohere reranking without a key, ...)
@@ -161,7 +173,7 @@ returns chunks from collections whose `queryableBy` admits them and documents wh
 does. Administrators query unrestricted. The document endpoints apply the same rule to registry
 entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
 
-**Groups from outside the sign-in**: `ragbox-api`'s `GroupLookup`, if a program passes one. `RagboxApp` wraps all
+**Groups from outside the sign-in**: `ragbox-api`'s `GroupLookup`, if an extension or a program brings one. `RagboxApp` wraps all
 `AuthedRoutes` in `PermissionContext.withGroups`, which adds the groups found to the `Principal` before any route sees it. So no
 route can miss them, there is one call per request, and streams and chats are refused before they begin.
 
@@ -449,7 +461,7 @@ server.
 ## Project layout
 
 ```
-ragbox-api/                     extension points for programs that use the modules: GroupLookup
+ragbox-api/                     extension points: GroupLookup, and GroupLookupFactory for extensions of the image
 ragbox-core/                    library, without HTTP
   src/main/scala/org/llm4s/ragbox/
     auth/                       principals, passwords and JWT, access tokens, OIDC settings, sessions
@@ -470,6 +482,7 @@ ragbox-server/                  the program; the fat JAR and the image are built
     Main.scala                  the standard program: RagboxServer with nothing replaced
     RagboxServer.scala          startup and wiring, with the parts that can be replaced
     RagboxApp.scala             the HTTP stack
+    Extensions.scala            what jars beside the server bring
     ConfigLoader.scala          reads AppConfig from application.conf and the environment
     auth/                       OIDC sign-in: OidcService, token validator, claim mapper
     middleware/                 authenticator, rate limit, request size, request logger
@@ -478,6 +491,7 @@ ragbox-server/                  the program; the fat JAR and the image are built
   src/main/resources/           application.conf, logback.xml
 admin-ui/                       Vue admin UI (and public/openapi.yaml)
 sdk/python/                     Python SDK
+examples/extension/             an extension of the standard image
 examples/custom-server/         a server of one's own, built from the published modules
 deploy/                         Helm chart, Kubernetes manifests
 docs/                           documentation site

@@ -7,10 +7,128 @@ nav_order: 14
 
 # Extending RAG in a Box
 
-To replace a part that can be passed in, [build your own server](#build-your-own-server): there is no
-need to fork. The rest of this guide shows where to change RAG in a Box when you do fork it: adding
+There is no need to fork for the parts below. Use the first way that is enough:
+
+| You want to | Way |
+|---|---|
+| Bring in documents from another system | [Push them through the API](guide/external-ingesters.md), from any language |
+| Take groups from another system, or use a model provider that is not built in | [Extend the standard image](#extend-the-standard-image) with a jar |
+| Build the program yourself, with its own dependencies or `main` | [Build your own server](#build-your-own-server) |
+
+The rest of this guide shows where to change RAG in a Box when you do fork it: adding
 providers, ingestion sources, endpoints, pipeline features and persistence. For the overall architecture see
 [DESIGN.md](https://github.com/llm4s/rag_in_a_box/blob/main/DESIGN.md).
+
+## Extend the Standard Image
+
+The image runs with every jar in `/app/extensions` on its classpath:
+
+```dockerfile
+FROM ghcr.io/llm4s/rag_in_a_box:<version>
+COPY my-extension.jar /app/extensions/
+```
+
+Older images do not have this folder and ignore the jar. You can also mount a folder there, read-only, with
+Docker (`-v "$PWD/extensions:/app/extensions:ro"`) or
+[Kubernetes](guide/helm-deployment.md#extensions). Outside Docker,
+run `java -cp 'ragbox-assembly.jar:extensions/*' org.llm4s.ragbox.Main`, as `java -jar` ignores other jars.
+
+**Only add code that you trust.** An extension runs inside the server, and can read the database and every secret.
+Jars are read at startup, from this folder only: nothing is loaded over the network or through the API.
+
+An extension can bring:
+
+| What | Interface | Switched on with |
+|---|---|---|
+| A [group lookup](#group-lookup) | `org.llm4s.ragbox.api.GroupLookupFactory`, in `ragbox-api` | `GROUP_LOOKUP=<name>` |
+| Model providers | `org.llm4s.llmconnect.spi.Llm4sProviderModule`, in llm4s | `LLM_MODEL=<provider>/<model>`, `EMBEDDING_PROVIDER=<provider>` |
+
+For a provider that llm4s has and the image does not, such as Gemini, its jar is all you need: copy
+`llm4s-gemini_3-1.1.0.jar` from Maven Central, set `LLM_MODEL=gemini/...` and `GEMINI_API_KEY`. Take the llm4s version of the
+server (`llm4sVersion` in `build.sbt`).
+
+### Write one
+
+[`examples/extension`](https://github.com/llm4s/rag_in_a_box/tree/main/examples/extension) is a whole project, which CI builds
+and runs in the image. It has three parts:
+
+1. A class with a name and a function that makes the lookup from its settings:
+
+   ```scala
+   class AcmeDirectory extends GroupLookupFactory {
+     val name = "acme-directory"
+
+     // The client is closed when the server stops
+     def create(settings: Config): Resource[IO, GroupLookup] =
+       Resource.fromAutoCloseable(IO.blocking(new AcmeClient(settings.getString("url"), settings.getString("password"))))
+         .map(client => userId => IO.interruptible(client.groupsOf(userId)))
+   }
+   ```
+
+2. Its full class name in `META-INF/services/org.llm4s.ragbox.api.GroupLookupFactory`.
+3. A `reference.conf` with defaults for its settings, and the environment variables they are read from. This is also how secrets
+   get in, for example from a Kubernetes secret:
+
+   ```hocon
+   group-lookup.settings.acme-directory {
+     url = "https://directory.example.com"
+     url = ${?ACME_DIRECTORY_URL}
+     password = ${?ACME_DIRECTORY_PASSWORD}
+   }
+   ```
+
+With `GROUP_LOOKUP=acme-directory`, the server calls `create` once at startup. The same section can be set in a
+[configuration file of your own](#building-custom-docker-images).
+
+### Build it
+
+- Use **Scala 3.9** or an older Scala 3, and compile for **Java 21** or older.
+- `ragbox-api` is not on Maven Central yet. Until then, publish it to your machine from a checkout of the version you run:
+
+  ```bash
+  RAGBOX_VERSION=0.0.0-local sbt api/publishLocal
+  cd examples/extension
+  RAGBOX_VERSION=0.0.0-local sbt package
+  docker build -t my-ragbox .                # with a version in the Dockerfile, not latest
+  ```
+
+- Depend on it as `Provided`. All jars share one classpath, on which the server comes first. So **do not bring another version of a
+  library that the server has**: the server's is used, and your code fails if it needs the other one. The server brings among
+  others the Scala library, cats-effect, fs2, http4s, circe, Typesafe Config, llm4s, SLF4J, the PostgreSQL driver and the
+  AWS SDK (`sbt "export server/Runtime/managedClasspath"` lists all). Copy a library that it does not have into the folder as well.
+- `Implementation-Version` in the jar's manifest is shown as the extension's version. sbt writes it.
+
+### What a jar can and cannot change
+
+| In the jar | What happens |
+|---|---|
+| A class that the server has too | The server's is used |
+| `application.conf`, `.json` or `.properties`, `logback.xml`, `logback-test.xml`, `db/migration` | The server does not start, as they would change its settings, logging or database schema |
+| `reference.conf` that sets something in one of the server's sections, such as `security` | The server does not start |
+| `reference.conf` with other sections, such as `llm4s` | Used where the server's `reference.conf` has no value |
+| A model provider with the name of a built-in one | The extension's is used, and llm4s logs a warning |
+
+These checks prevent accidents. They are no protection against code that means harm. Among several extensions the order is not defined.
+
+### When something is wrong
+
+The log has one line with the extensions found and the one in use. Administrators see the same in `extensions` of
+[`GET /api/v1/visibility/config`](api/visibility.md#config). The server does not start, and says why, if:
+
+- `GROUP_LOOKUP` names a lookup that no jar has. The message lists the names that there are.
+- Two jars have a lookup of the same name, also if it is not selected. Often this is an old version that was left behind.
+- `create` fails, for example because a setting is missing. The message contains the error's, without the values of the settings.
+  It cannot recognise a part of a value, so do not put secrets into your errors.
+- What is selected cannot be loaded, as it was built for another version of Java, Scala or RAG in a Box.
+
+A jar that cannot be loaded and is not selected only causes a warning, as the server works without it.
+
+The server does not compare versions; it reports the errors Java raises when code does not fit (`LinkageError`). Java may raise one only when a
+method is called, and **one raised inside an `IO` ends the server**: cats-effect treats it as fatal. The line with the
+extensions is then the last one before the stack trace. So try an extension with each new version of the server, with a
+request of a user who is not an administrator.
+
+`--migrate-only` creates no extension and ignores `GROUP_LOOKUP`.
 
 ## Build Your Own Server
 
@@ -36,14 +154,16 @@ as a whole project. CI builds and runs it.
 
 | Part | Default | What it is |
 |---|---|---|
-| `groupLookup` | none | Groups from a system outside the sign-in. See below |
+| `groupLookup` | the one `GROUP_LOOKUP` selects, if set | Groups from a system outside the sign-in. See below. Passing one in and setting `GROUP_LOOKUP` is an error |
 | `providers` | those on the classpath | The llm4s `ProviderRegistry` that `LLM_MODEL` and `EMBEDDING_PROVIDER` are resolved with. A provider's own module only has to be a dependency |
 | `config` | `application.conf` and the environment | The configuration, as an `IO[AppConfig]` |
 
 Name the arguments, as in the example, so that a new part does not break your code. Pass a part that must be
 closed from a `Resource`: `directory.use(d => RagboxServer(groupLookup = Some(d)).run(args))`.
 
-**Group lookup.** The names it returns are added to the user's groups from the sign-in, and count like them in
+### Group lookup
+
+This is the same in an extension and in your own server. The names it returns are added to the user's groups from the sign-in, and count like them in
 `queryableBy` and `readableBy`. The [documentation of `GroupLookup`](https://github.com/llm4s/rag_in_a_box/blob/main/ragbox-api/src/main/scala/org/llm4s/ragbox/api/GroupLookup.scala)
 has the details. The most important ones:
 
@@ -53,7 +173,9 @@ has the details. The most important ones:
 - If it fails, or takes longer than 5 seconds, the request gets a `503` (`service_unavailable`), and the log says why.
   So raise an error when your directory does not answer. An empty set means that the user has no groups there.
 
-**Getting the modules.** They are not on Maven Central yet. Until then, publish them to your machine from a
+### Getting the modules
+
+They are not on Maven Central yet. Until then, publish them to your machine from a
 checkout of the version you want:
 
 ```bash
@@ -76,7 +198,7 @@ The backend is three sbt modules. All have the package `org.llm4s.ragbox`; the s
 core on the API.
 
 ```
-ragbox-api/src/main/scala/org/llm4s/ragbox/api/  # Extension points (GroupLookup), nothing else
+ragbox-api/src/main/scala/org/llm4s/ragbox/api/  # Extension points (GroupLookup and its factory), nothing else
 
 ragbox-core/src/main/scala/org/llm4s/ragbox/     # Library, without HTTP
 ├── auth/                   # Principal, AuthService (passwords, JWT), UserRegistry,
@@ -104,6 +226,7 @@ ragbox-server/src/main/scala/org/llm4s/ragbox/   # HTTP and the program
 ├── Main.scala              # The standard program: RagboxServer with nothing replaced
 ├── RagboxServer.scala      # Entry point: config, connection pool, migrations, RAGService, server
 ├── RagboxApp.scala         # Builds registries/services and the HTTP stack (routes + middleware)
+├── Extensions.scala        # What jars beside the server bring: group lookups, model providers
 ├── ConfigLoader.scala      # Reads AppConfig from application.conf and the environment
 ├── auth/                   # OIDC sign-in (OidcService, validator, ClaimMapper)
 ├── middleware/             # Authenticator, RateLimitMiddleware, RequestSizeMiddleware,
@@ -132,7 +255,7 @@ discovers provider modules on the classpath with `ServiceLoader`
 (`META-INF/services/org.llm4s.llmconnect.spi.Llm4sProviderModule`). ragbox ships the
 `llm4s-openai`, `llm4s-openai-compatible`, `llm4s-anthropic`, `llm4s-voyage` and `llm4s-ollama` modules.
 
-To add a provider:
+A provider can also come from [a jar in the standard image](#extend-the-standard-image). To build one in:
 
 1. Add its llm4s module to `providers` in `build.sbt` (the assembly merge strategy
    already concatenates the `ServiceLoader` registrations).
