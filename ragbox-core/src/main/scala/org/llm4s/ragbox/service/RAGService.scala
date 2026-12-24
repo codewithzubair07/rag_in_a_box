@@ -225,8 +225,10 @@ class RAGService(
   def clearAll: IO[Unit] = documents.clearAll
 
   /** Index what waits, forever (see [[DocumentIngestion.indexWaiting]]). */
-  def indexWaiting(poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds): IO[Nothing] =
-    documents.indexWaiting(poll, pause, on => rebuild.fold(IO.pure(false))(_.finish(on)))
+  def indexWaiting(
+    poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds, extendEvery: FiniteDuration = DocumentRegistry.ClaimedFor / 5
+  ): IO[Nothing] =
+    documents.indexWaiting(poll, pause, extendEvery, on => rebuild.fold(IO.pure(false))(_.finish(on)))
 
   /**
    * Notice, forever, that another index became the active one, and log if it does not match the configuration. [[indexWaiting]] does
