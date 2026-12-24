@@ -390,6 +390,14 @@ def test_sync_dry_run(client):
 
 
 @responses.activate
+def test_sync_dry_run_without_keep_ids_sends_nothing(client):
+    responses.post(f"{BASE}/api/v1/sync", json={"message": "Sync completed", "prunedCount": 0, "dryRun": False})
+    with pytest.raises(ValueError, match="keep_ids"):
+        client.sync(dry_run=True)
+    assert len(responses.calls) == 0
+
+
+@responses.activate
 def test_sync_max_removals(client):
     responses.put(f"{BASE}/api/v1/documents/x", json={"documentId": "x", "chunks": 1, "action": "created", "message": "ok"})
     client.upsert(Document(id="x", content="text"))

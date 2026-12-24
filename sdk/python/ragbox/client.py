@@ -1045,7 +1045,7 @@ class RagBoxClient:
 
         Args:
             keep_ids: If provided, the source's documents not in this list are deleted
-            dry_run: With keep_ids, only report what would be deleted
+            dry_run: Only report what would be deleted. Needs keep_ids: without them a sync deletes nothing
             source: The source to prune; defaults to the client's ``source`` (else ``api``)
             scope: ``"all"`` prunes every document not in ``keep_ids``, whatever its source
                 (administrators only; not combined with a source)
@@ -1056,6 +1056,8 @@ class RagBoxClient:
             ``{"message", "prunedCount", "prunedIds"? (dry run), "dryRun", "scope", "source"}``, and
             ``"removalsHeldBack"`` and ``"removalsHeldBackReason"`` with max_removals
         """
+        if dry_run and keep_ids is None:
+            raise ValueError("dry_run needs keep_ids: without them a sync deletes nothing, it is only marked complete")
         data = None
         if keep_ids is not None:
             data = {"keepDocumentIds": list(keep_ids)}

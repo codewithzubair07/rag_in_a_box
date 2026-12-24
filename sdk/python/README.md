@@ -201,6 +201,8 @@ result = client.sync(keep_ids=doc_ids)
 print(f"Pruned {result['prunedCount']} orphaned documents")
 ```
 
+`dry_run=True` without `keep_ids` raises a `ValueError`: there is nothing to preview.
+
 To guard against a list that is too short by mistake, say how many documents the sync may delete. If there are more, it
 deletes none and is not marked complete:
 
