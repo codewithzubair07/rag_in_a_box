@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { nextTick } from 'vue'
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -30,13 +31,8 @@ Object.defineProperty(window, 'localStorage', { value: localStorageMock })
 Object.defineProperty(window, 'matchMedia', { value: matchMediaMock })
 
 // Mock Vuetify's useTheme
-vi.mock('vuetify', () => ({
-  useTheme: () => ({
-    global: {
-      name: { value: 'light' }
-    }
-  })
-}))
+const change = vi.hoisted(() => vi.fn())
+vi.mock('vuetify', () => ({ useTheme: () => ({ change }) }))
 
 describe('useTheme', () => {
   beforeEach(() => {
@@ -51,6 +47,7 @@ describe('useTheme', () => {
     const { isDark } = useTheme()
 
     expect(isDark.value).toBe(true)
+    expect(change).toHaveBeenLastCalledWith('dark')
   })
 
   it('should use light theme by default when no stored preference', async () => {
@@ -84,8 +81,11 @@ describe('useTheme', () => {
     expect(isDark.value).toBe(false)
 
     toggleTheme()
+    await nextTick()
 
     expect(isDark.value).toBe(true)
+    expect(change).toHaveBeenLastCalledWith('dark')
+    expect(localStorageMock.setItem).toHaveBeenCalledWith('ragbox-theme', 'dark')
   })
 
   it('should set theme directly', async () => {

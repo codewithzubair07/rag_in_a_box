@@ -21,12 +21,12 @@ export function useTheme() {
   const isDark = ref(getInitialTheme() === 'dark')
 
   // Initialize theme
-  vuetifyTheme.global.name.value = isDark.value ? 'dark' : 'light'
+  vuetifyTheme.change(isDark.value ? 'dark' : 'light')
 
   // Watch for changes and persist
   watch(isDark, (newValue) => {
     const themeName = newValue ? 'dark' : 'light'
-    vuetifyTheme.global.name.value = themeName
+    vuetifyTheme.change(themeName)
     localStorage.setItem(THEME_KEY, themeName)
   })
 
