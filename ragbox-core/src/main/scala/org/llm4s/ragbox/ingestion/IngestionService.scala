@@ -33,8 +33,8 @@ final case class IngestionResult(
   startTime: Instant,
   endTime: Instant,
   error: Option[String] = None,
-  removalsHeldBack: Int = 0, // documents kept by the removal limit, and why
-  removalsHeldBackReason: Option[String] = None,
+  removalsHeldBack: Int = 0, // documents kept by the removal limit, which an approval can remove
+  removalsHeldBackReason: Option[String] = None, // why; also set, with 0 above, if the run cannot tell which are gone
   cancelled: Boolean = false, // through the API; `error` says so
   notStarted: Boolean = false // `error` says why
 ) {
@@ -646,24 +646,23 @@ class IngestionService(
           val replacement = secrets.strip(id)
           replacement != id && state.storedIds.contains(replacement)
         }.flatMap(removeOwned(sourceId, _))
-      unlisted <-
-        if (!removeUnlisted) IO.pure(Nil)
+      unlisted <- if (removeUnlisted) ownedIds(sourceId)(id => !state.seenIds.contains(id)) else IO.pure(Nil)
+      // Why unlisted documents may still exist. Approving their removal cannot help then
+      incomplete =
+        if (!removeUnlisted) None
         else if (maxResults.exists(count >= _))
-          IO(logger.warn(
-            s"$sourceName: not removing unlisted documents: the crawl reached its limit of ${maxResults.mkString} pages " +
-              "(max-pages), so any unlisted document could be a page beyond it"
-          )).as(Nil)
-        else if (state.unnamedFailures > 0)
-          IO(logger.warn(
-            s"$sourceName: not removing unlisted documents: ${state.unnamedFailures} read failure(s) " +
-              "do not name their document, so any unlisted document could be one of them"
-          )).as(Nil)
-        else ownedIds(sourceId)(id => !state.seenIds.contains(id))
-      heldBack = heldBackReason(unlisted.size, ownedBefore, state.seenIds.isEmpty, removalLimit, maxRemovals)
-      deleted <- heldBack.fold(removeOwned(sourceId, unlisted))(reason => IO(logger.warn(s"$sourceName: $reason")).as(0))
+          Some(s"the crawl reached its limit of ${maxResults.mkString} pages (max-pages), so any unlisted document could be a page beyond it")
+        else Option.when(state.unnamedFailures > 0)(
+          s"${state.unnamedFailures} read failure(s) do not name their document, so any unlisted document could be one of them"
+        )
+      _ <- incomplete.traverse_(why => IO(logger.warn(s"$sourceName: not removing unlisted documents: $why")))
+      removable = if (incomplete.isEmpty) unlisted else Nil
+      heldBack = heldBackReason(removable.size, ownedBefore, state.seenIds.isEmpty, removalLimit, maxRemovals)
+      deleted <- heldBack.fold(removeOwned(sourceId, removable))(reason => IO(logger.warn(s"$sourceName: $reason")).as(0))
     } yield state.toResult(sourceName, sourceType, startTime, replaced + deleted).copy(
-      removalsHeldBack = heldBack.fold(0)(_ => unlisted.size),
-      removalsHeldBackReason = heldBack
+      removalsHeldBack = heldBack.fold(0)(_ => removable.size),
+      removalsHeldBackReason = heldBack.orElse(incomplete.filter(_ => unlisted.nonEmpty).map(why =>
+        s"Removed nothing: ${unlisted.size} document(s) are not listed, but $why"))
     )).guarantee(IO.blocking(loader.close()))
 
   /** Why a run may not remove `unlisted` of the `owned` documents its source had; None when it may. */

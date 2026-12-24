@@ -4842,10 +4842,10 @@ components:
           type: string
         removalsHeldBack:
           type: integer
-          description: Documents the source no longer lists, kept by its removal limit or `maxRemovals` (0 normally)
+          description: Documents the source no longer lists, kept by its removal limit or `maxRemovals` (0 normally). A run with a higher `maxRemovals` can remove them
         removalsHeldBackReason:
           type: string
-          description: Why removals were held back
+          description: Why removals were held back. Also set, with `removalsHeldBack` 0, if the run could not tell which documents are gone. `maxRemovals` does not help then
         notStarted:
           type: boolean
           description: In a run of all sources, whether this one was being run already; `error` says so

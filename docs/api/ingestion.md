@@ -52,6 +52,10 @@ background, so a new one is found a little later. See [Documents that wait to be
 because of the source's [limit on removals](/guide/configuration#removal-limit) or `maxRemovals`;
 `removalsHeldBackReason` says why. Such a run is not a failure: `error` is `null` and the status `200`.
 
+If `removalsHeldBackReason` is set and `removalsHeldBack` is `0`, the run could not tell which documents are gone, so
+it removed none: the crawl reached `max-pages`, or something could not be read. `maxRemovals` does not help then. See
+[How sources are synced](/guide/configuration#how-sources-are-synced).
+
 The other counts say what was stored: `documentsAdded` and `documentsUpdated` are not all indexed yet, and `documentsFailed` could not be read or
 stored. What was deleted is gone from searches at once.
 

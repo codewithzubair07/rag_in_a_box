@@ -1029,7 +1029,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   removed. URL and database sources add and update documents but never remove them, except that a URL
   source replaces documents when [`secret-query-params`](#secret-query-params) changes their ids.
 - **A web source removes nothing when its crawl reaches `max-pages`.** Pages beyond the limit may
-  still exist, so the run logs a warning and keeps every indexed page. Every page requested counts
+  still exist, so the run keeps every indexed page. If that includes unlisted ones, its result says so
+  (`removalsHeldBackReason`). An approval (`maxRemovals`) does not change this. Every page requested counts
   towards the limit, including those that are skipped (`robots.txt`, content type, a redirect to
   a page already crawled) or fail. To have removed pages cleaned up, set `max-pages` above the
   size of the site. A crawl with a failed page also removes nothing.

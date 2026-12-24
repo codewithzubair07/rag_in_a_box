@@ -389,6 +389,9 @@ source is wrong (a volume that is not mounted, a wrong S3 prefix), fix it and ru
 documents are really gone, approve the removal (for `POST /api/v1/ingest/directory` with `maxRemovals` in the request): see
 [Limit on removals](guide/configuration.md#removal-limit).
 
+If `removalsHeldBack` is `0` but there is a reason, the run could not tell what is gone, and an approval does not help.
+Raise `max-pages` of the source, or look in the log for what could not be read.
+
 ### Duplicate documents
 
 **Symptoms:**
