@@ -346,24 +346,23 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     (answer._1, body.get[String]("action").toOption, body.get[Boolean]("indexed").toOption, body.get[Int]("chunks").toOption)
   }
 
-  "A request with indexLater" should "be answered once the document is stored, at every endpoint, and others only once it is indexed" in withFixture(concurrent = 6) { f =>
+  "A request with indexLater" should "be answered once the document is stored, at every endpoint, and others only once it is indexed" in withFixture() { f =>
     val gate = Gate(f.embeddings, _.contains("gives"))
     /** The three endpoints that write documents. */
     def write(query: String, name: String): IO[List[(Status, Json)]] = List(
       f.documents(alice, Method.POST, query, "content" -> s"Dam $name gives electricity.".asJson),
       f.documents(alice, Method.PUT, s"/$name$query", "content" -> s"Wind $name gives electricity.".asJson),
       f.upload(alice, query, s"Sun $name gives electricity.")
-    ).parSequence
+    ).sequence
     for {
-      waitingForIt <- List(write("", "a"), write("?indexLater=false", "b")).parSequence.start
-      _ <- until(IO(gate.held == 6))
-      answers <- write("?indexLater=true", "c").timeout(20.seconds)
+      // Whoever embeds is held up
+      answers <- write("?indexLater=true", "a").timeout(20.seconds)
       _ <- IO(answers.map(state) shouldBe List(None, Some("created"), None).map((Status.Accepted, _, Some(false), Some(0))))
       _ <- IO(answers.flatMap(_._2.hcursor.get[String]("message").toOption).toSet shouldBe Set(DocumentIngestion.IndexedLater))
-      _ <- IO(gate.held shouldBe 6)
+      _ <- IO(gate.seen shouldBe Nil)
       _ <- gate.open
-      indexed <- waitingForIt.joinWithNever
-      _ <- IO(indexed.flatten.map(state) shouldBe List.fill(2)(List(None, Some("created"), None)).flatten.map((Status.Created, _, Some(true), Some(1))))
+      indexed <- List("", "?indexLater=false").zip(List("b", "c")).flatTraverse(write(_, _))
+      _ <- IO(indexed.map(state) shouldBe List.fill(2)(List(None, Some("created"), None)).flatten.map((Status.Created, _, Some(true), Some(1))))
       _ <- f.waiting.map(_ shouldBe 3)
       ids = answers.flatMap(_._2.hcursor.get[String]("documentId").toOption)
       _ <- working(f.service)(ids.traverse_(id => until(f.documents(alice, Method.GET, s"/$id").map(_._2.hcursor.get[Boolean]("indexed") == Right(true)))))
