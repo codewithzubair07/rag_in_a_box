@@ -22,7 +22,7 @@ describe('TableSkeleton', () => {
     const wrapper = mount(TableSkeleton, {
       props: { columns: 4 }
     })
-    const headerRow = wrapper.find('.bg-grey-lighten-4')
+    const headerRow = wrapper.find('.bg-surface-light')
     expect(headerRow.exists()).toBe(true)
   })
 

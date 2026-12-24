@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { VSelect } from 'vuetify/components'
+import { VAutocomplete } from 'vuetify/components'
 import type { AppError } from '@/composables/useApiError'
 
 vi.mock('@/api/permissions', () => ({
@@ -39,7 +39,7 @@ async function openDialog(queryableBy: number[]) {
   const wrapper = mount(Permissions, { global: { stubs: { VDialog: VDialogStub } } })
   await flushPromises()
   await wrapper.findAll('tbody button').find((b) => b.find('.mdi-pencil').exists())!.trigger('click')
-  const select = wrapper.getComponent(VSelect)
+  const select = wrapper.getComponent(VAutocomplete)
   const saveButton = wrapper.findAll('.dialog button').find((b) => b.text() === 'Save')!
   return {
     wrapper,

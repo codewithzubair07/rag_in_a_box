@@ -47,7 +47,7 @@ function handleViewDocument() {
     <v-card-text class="pa-3">
       <div class="d-flex align-center justify-space-between mb-2">
         <div class="d-flex align-center">
-          <v-chip size="x-small" color="primary" class="mr-2">{{ index + 1 }}</v-chip>
+          <v-chip size="x-small" class="mr-2">{{ index + 1 }}</v-chip>
           <span class="text-title-small font-weight-medium">{{ documentName }}</span>
         </div>
         <div class="d-flex align-center">
@@ -60,7 +60,7 @@ function handleViewDocument() {
         </div>
       </div>
 
-      <div class="text-body-medium text-grey-darken-1 source-content">
+      <div class="text-body-medium text-medium-emphasis source-content">
         {{ truncatedContent }}
       </div>
 
@@ -68,7 +68,6 @@ function handleViewDocument() {
         <v-btn
           size="x-small"
           variant="text"
-          color="primary"
           @click="handleViewDocument"
         >
           <v-icon start size="small">mdi-file-document</v-icon>

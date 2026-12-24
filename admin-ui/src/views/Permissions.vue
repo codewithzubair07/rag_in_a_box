@@ -56,6 +56,12 @@ const editOptions = computed(() => {
   return [...ids].map(id => ({ title: principalName(id), value: id }))
 })
 
+const noPrincipals = computed(() =>
+  allPrincipals.value.length
+    ? 'No principal matches your search.'
+    : 'No principals available. Create groups or user principals first.'
+)
+
 const editChanged = computed(() => {
   const current = editCollection.value?.queryableBy ?? []
   return editPermissions.value.length !== current.length || editPermissions.value.some(id => !current.includes(id))
@@ -294,7 +300,7 @@ onMounted(() => {
             class="mb-3"
           ></v-switch>
 
-          <v-select
+          <v-autocomplete
             v-model="createForm.queryableBy"
             :items="principalOptions"
             label="Queryable By (optional)"
@@ -302,13 +308,14 @@ onMounted(() => {
             multiple
             chips
             closable-chips
+            clear-on-select
           >
             <template v-slot:no-data>
               <div class="pa-4 text-center text-grey">
-                No principals available. Create groups or user principals first.
+                {{ noPrincipals }}
               </div>
             </template>
-          </v-select>
+          </v-autocomplete>
 
           <p class="text-body-small text-grey mt-2">
             Leave "Queryable By" empty for public access, or select principals to restrict access.
@@ -337,7 +344,7 @@ onMounted(() => {
           <code>{{ editCollection?.path }}</code>
         </v-card-subtitle>
         <v-card-text>
-          <v-select
+          <v-autocomplete
             v-model="editPermissions"
             :items="editOptions"
             label="Queryable By"
@@ -345,13 +352,14 @@ onMounted(() => {
             multiple
             chips
             closable-chips
+            clear-on-select
           >
             <template v-slot:no-data>
               <div class="pa-4 text-center text-grey">
-                No principals available. Create groups or user principals first.
+                {{ noPrincipals }}
               </div>
             </template>
-          </v-select>
+          </v-autocomplete>
 
           <v-alert type="info" density="compact" class="mt-3">
             <template v-slot:text>

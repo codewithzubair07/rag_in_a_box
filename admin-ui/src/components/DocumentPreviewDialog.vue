@@ -97,7 +97,7 @@ function close() {
 
       <!-- Content -->
       <template v-else-if="document">
-        <v-tabs v-model="activeTab" bg-color="grey-lighten-4">
+        <v-tabs v-model="activeTab" bg-color="surface-light">
           <v-tab value="info">Info</v-tab>
           <v-tab value="chunks">Chunks ({{ chunks.length }})</v-tab>
         </v-tabs>

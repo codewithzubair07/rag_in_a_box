@@ -5,7 +5,7 @@ import { notifyUnauthorized } from '@/api/unauthorized'
 
 // Message shapes sent by the backend's WebSocketRoutes (`/ws`)
 export interface WebSocketMessage {
-  type: 'stats_update' | 'document_added' | 'document_deleted' | 'ingestion_progress' | 'error'
+  type: 'stats_update' | 'ingestion_progress' | 'error'
   payload: unknown
   timestamp: string
 }
@@ -177,11 +177,6 @@ export const useWebSocketStore = defineStore('websocket', () => {
         ingestionProgress.value.set(progress.source, progress)
         break
       }
-
-      case 'document_added':
-      case 'document_deleted':
-        // These could trigger store refreshes
-        break
 
       case 'error':
         error.value = String(message.payload)

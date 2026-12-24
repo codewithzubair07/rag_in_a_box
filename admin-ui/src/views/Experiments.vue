@@ -189,7 +189,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <div class="d-flex align-center mb-6">
+    <div class="d-flex flex-wrap align-center ga-2 mb-6">
       <h1 class="text-headline-large">A/B Experiments</h1>
       <v-spacer></v-spacer>
       <v-btn color="primary" prepend-icon="mdi-plus" @click="openCreateDialog">
@@ -205,7 +205,7 @@ onMounted(() => {
 
     <!-- Running Experiment Banner -->
     <v-alert v-if="runningExperiment" type="success" variant="tonal" class="mb-4">
-      <div class="d-flex align-center">
+      <div class="d-flex flex-wrap align-center">
         <v-icon start>mdi-play-circle</v-icon>
         <div>
           <strong>Running:</strong> {{ runningExperiment.name }}
@@ -450,11 +450,13 @@ onMounted(() => {
             class="mb-4"
           />
 
+          <!-- Above the slider: beside it, it leaves the track no room on a phone -->
+          <div class="text-body-medium">Traffic Split (% to Variant)</div>
           <v-slider
             v-model="form.trafficSplit"
-            label="Traffic Split (% to Variant)"
-            :min="0.1"
-            :max="0.9"
+            aria-label="Traffic Split (% to Variant)"
+            :min="0"
+            :max="1"
             :step="0.1"
             thumb-label
             class="mb-4"

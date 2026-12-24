@@ -191,11 +191,13 @@ describe('Experiments view: editing a draft', () => {
     expect(wrapper.find('[data-testid="experiment-dialog"]').exists()).toBe(false)
   })
 
-  it('shows a traffic split of 0 as 0%', async () => {
-    const wrapper = await mountView([experiment({ trafficSplit: 0 })])
+  it.each([[0, '0%'], [1, '100%']])('shows a traffic split of %d as %s, on the slider too', async (trafficSplit, percent) => {
+    const wrapper = await mountView([experiment({ trafficSplit })])
 
     await wrapper.get('[data-testid="edit-experiment"]').trigger('click')
 
-    expect(wrapper.get('[data-testid="experiment-dialog"] .v-slider .v-input__append').text()).toBe('0%')
+    const slider = wrapper.get('[data-testid="experiment-dialog"] .v-slider')
+    expect(slider.get('.v-input__append').text()).toBe(percent)
+    expect(slider.get('[role="slider"][aria-label="Traffic Split (% to Variant)"]').attributes('aria-valuenow')).toBe(String(trafficSplit))
   })
 })
