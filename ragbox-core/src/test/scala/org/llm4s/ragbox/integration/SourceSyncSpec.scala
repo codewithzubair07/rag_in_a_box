@@ -237,6 +237,27 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
+  it should "remove a file that is empty now, and keep the indexed version of one it cannot read" in withContainers { pg =>
+    val names = Seq("empty.txt", "blank.txt", "picture.txt", "large.txt", "broken.pdf.txt", "same.txt")
+    val dir = sourceDir(names.map(n => n -> s"Document $n about glaciers.")*)
+    ragService(freshDatabase(pg)).use { service =>
+      IO {
+        val ingestion = IngestionService(service, ingestionConfig("alpha" -> dir))
+        ingestion.runAll().unsafeRunSync().map(counts) shouldBe Seq((6, 0, 0, 0, None))
+
+        Files.writeString(dir.resolve("empty.txt"), "")
+        Files.writeString(dir.resolve("blank.txt"), " \n\t")
+        Files.write(dir.resolve("picture.txt"), Array(0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13).map(_.toByte))
+        Files.writeString(dir.resolve("broken.pdf.txt"), "%PDF-1.4 and no more")
+        // Over the 256 MiB that llm4s reads, without using the disk space
+        Using.resource(new java.io.RandomAccessFile(dir.resolve("large.txt").toFile, "rw"))(_.setLength((256L << 20) + 1))
+        val result = ingestion.runAll().unsafeRunSync().head
+        (counts(result), result.documentsFailed, result.removalsHeldBackReason) shouldBe ((0, 0, 1, 2, None), 3, None)
+        ownedBy(service, "alpha").map(id => Path.of(id).getFileName.toString) shouldBe Set("picture.txt", "large.txt", "broken.pdf.txt", "same.txt")
+      }
+    }.unsafeRunSync()
+  }
+
   it should "keep a changed document's indexed version until the new one is indexed" in withContainers { pg =>
     val alpha = sourceDir("a1.txt" -> alphaText)
     ragService(freshDatabase(pg)).use { service =>

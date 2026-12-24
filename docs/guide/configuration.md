@@ -948,7 +948,7 @@ So a run of a directory, web or S3 source removes **nothing** when:
 - the source lists no documents at all, however few it had; or
 - it no longer lists more than 20% of the documents it had before the run, and at least 10.
 
-A document also counts as no longer listed if [its page answers `404`](#how-sources-are-synced).
+A document also counts as no longer listed if [its file is empty or its page answers `404`](#how-sources-are-synced).
 
 The run still adds and updates documents, and does not count as failed. Its result has the number of
 documents kept (`removalsHeldBack`) and the reason, the log has a warning, and the admin UI shows both.
@@ -1044,6 +1044,14 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   as gone only if that one answers `404` or `410` too. With `secret-query-params` the server cannot check that, and the run removes nothing.
 - **A page that the crawler skips is removed** if it was indexed before: `robots.txt` forbids it now, it has another
   content type, no text, or redirects out of the site.
+- **A file without text is removed.** If a file of a directory or S3 source is empty now, or has only white space, its
+  old text leaves the index. This does not count as a failure. If no file has text any more, the source counts as empty,
+  and the [limit](#removal-limit) holds the removals back.
+- **A file that cannot be read keeps its indexed version.** It counts in `documentsFailed`, and the log says why. This
+  holds for a file without read permission, a damaged one, one of a format that the server cannot read, a PDF without
+  text, a file over 256 MB, and a text over [`MAX_DOCUMENT_TEXT_MB`](#document-text-size). If a directory cannot be listed, the run
+  fails and removes nothing.
+- **A file that `patterns` no longer match is removed,** for example after it was renamed or the patterns were changed.
 - **`max-depth` limits what a web source covers.** A page that can no longer be reached within
   `max-depth` links of a seed URL is treated as no longer listed, and removed (up to the
   [limit](#removal-limit)), even if it still exists.
