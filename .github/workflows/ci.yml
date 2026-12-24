@@ -279,7 +279,7 @@ jobs:
 
       # In this job because the backend is compiled here already
       - name: Build and check a custom server
-        run: scripts/custom-server-check.sh
+        run: scripts/extending-check.sh custom-server
 
       - name: Upload Playwright report
         if: failure()
@@ -312,6 +312,20 @@ jobs:
 
       - name: Follow the quickstart
         run: scripts/quickstart-check.sh
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'sbt'
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      # In this job because the image is built here already
+      - name: Extend the image with a jar
+        run: scripts/extending-check.sh extension
 
   # Lint and render the Helm chart
   helm:
