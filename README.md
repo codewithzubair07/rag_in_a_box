@@ -181,7 +181,8 @@ named scope).
 | Principals | `GET`, `POST /principals/users`, `/principals/groups`; `GET /principals/lookup/{id}`; `DELETE /principals/{type}/{id}` | Admin |
 | Configuration | `GET /config`, `/config/providers`, `/config/runtime`, `/config/runtime/meta`; `PUT /config/runtime`; `POST /config/runtime/validate`; `GET /config/runtime/history` | Reads: Auth; changes and history: Admin |
 | Chunking | `POST /chunking/preview`, `/chunking/compare`; `GET /chunking/strategies`, `/chunking/presets` | Auth |
-| Ingestion | `POST /ingest/directory`, `/ingest/url`, `/ingest/run`, `/ingest/run/{source}`; `GET /ingest/status`, `/ingest/runs`, `/ingest/sources` | Admin |
+| Ingestion | `POST /ingest/directory`, `/ingest/url`, `/ingest/run`, `/ingest/run/{source}`, `/ingest/run/{source}/cancel`; `GET /ingest/status`, `/ingest/runs`, `/ingest/sources`; `PUT`, `DELETE /ingest/sources/{source}/schedule`; `POST /ingest/sources/{source}/pause`, `/resume` | Admin |
+| Search index | `GET /index`, `/index/estimate`; `POST /index/rebuild`, `/index/{id}/retry`; `PUT /index/{id}/pause`, `/resume`, `/activate`; `DELETE /index/{id}` | Admin |
 | Visibility | `GET /visibility/config`, `/visibility/stats`, `/visibility/collections`, `/visibility/chunks`, `/visibility/chunks/{docId}`, `/visibility/chunks/{docId}/{index}` | Admin |
 | Analytics | `GET /analytics/queries`, `/analytics/queries/summary`, `/analytics/queries/{id}`; `GET /analytics/suggestions`, `.../summary`, `.../collection/{name}` | Admin |
 | Feedback | `POST /feedback` (the `queryId` from `/query`) | The query's asker, or Admin (`query`) |

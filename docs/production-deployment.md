@@ -612,13 +612,15 @@ Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or m
 ### Database Backup
 
 ```bash
-# Backup
+# Both have everything, also the vectors
+# As plain SQL (large file)
 pg_dump -U rag -h localhost -d ragdb > ragbox_backup.sql
 
-# With vectors (large file)
+# Compressed
 pg_dump -U rag -h localhost -d ragdb -Fc > ragbox_backup.dump
 
-# Restore
+# Restore one of them, into an empty database
+psql -U rag -h localhost -d ragdb -f ragbox_backup.sql
 pg_restore -U rag -h localhost -d ragdb ragbox_backup.dump
 ```
 
