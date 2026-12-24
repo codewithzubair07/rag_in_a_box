@@ -353,7 +353,10 @@ final class DocumentIngestion(
       path <- DocumentIngestion.parsePath(entry.collection.getOrElse(DefaultCollection))
       _ <- pipelines.requireSameModel(on)
       _ <- pipelines.index.filter(_ => on.isActive).traverse_(_.followChunking(on))
-      _ <- documentRegistry.get(documentId).flatMap(now => IO.raiseUnless(now.exists(_.revision == entry.revision))(changed(documentId)))
+      // A server from before texts were stored leaves the revision as it is
+      _ <- documentRegistry.get(documentId).flatMap(now => IO.raiseUnless(now.exists(e =>
+        e.revision == entry.revision && e.contentHash == entry.contentHash && e.collection == entry.collection && e.readableBy == entry.readableBy
+      ))(changed(documentId)))
       ids <- blockingResult(pipelines.searchIndex(on).moveDocument(path, documentId, chunks.map(_._2), entry.metadata, entry.readableBy.map(PrincipalId(_))))
       _ <- chunkStore.store(on.id, documentId, chunkInfos(documentId, entry.collection, chunks.map(_._1), ids))
       recorded <- entry.revision.existsM(documentRegistry.indexed(on.id, documentId, _, ids.size))

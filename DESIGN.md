@@ -488,7 +488,8 @@ the document for later, vectors that are in another collection or admit someone 
 - **A claim** keeps servers from embedding the same document: `next_attempt_at` goes 2 minutes ahead, and is extended while the server works on it. `claimed_until` has the
   same time, so that a claim can be told from a failure's delay. Whoever changes the document sets `next_attempt_at`, which ends the claim. The claim is taken under the
   document's lock, which is only tried: a request holds it from storing to indexing.
-- If the document changed meanwhile, its revision differs, nothing is written, and it is due again. A failure is then not recorded either.
+- If the document changed meanwhile, its revision differs, nothing is written, and it is due again. A server from before texts were stored leaves
+  the revision as it is, so the hash, collection and readers are compared too. A failure is then not recorded either.
 - Documents of a source's run (`from_run`) come after all others, but get every fourth turn.
 - On shutdown the calls to the provider are interrupted, and the claims given back.
 - Each failure doubles the time until that document's next attempt: from 30 seconds to 10 minutes, or to 6 hours if the document

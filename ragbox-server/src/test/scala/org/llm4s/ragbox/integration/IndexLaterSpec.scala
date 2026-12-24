@@ -20,6 +20,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.sql.Connection
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration._
 import scala.util.Using
@@ -448,6 +449,22 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       again <- f.put(newText, "readableBy" -> Seq("user:alice").asJson)
       stored <- f.service.getDocumentRegistry.stored("doc")
     } yield (again._2.hcursor.get[String]("action"), stored.map(_.text)) shouldBe (Right("unchanged"), Some(newText))
+  }
+
+  "A document that an earlier version writes while a new server embeds its text" should "stay as the earlier version wrote it" in withFixture { f =>
+    val (embedding, goOn) = (new CountDownLatch(1), new CountDownLatch(1))
+    for {
+      _ <- IO { f.embeddings.failingOn = text => { if (text == oldText) { embedding.countDown(); goOn.await() }; false } }
+      _ <- f.service.upsertSourceDocument("source", "doc", oldText, Map.empty)
+      _ <- f.service.indexWaiting(poll = 50.millis, pause = 50.millis).background.surround(for {
+        _ <- IO.interruptible(embedding.await())
+        _ <- writtenAt0c8cfdb(f, newText)
+        _ <- IO(goOn.countDown())
+        _ <- (IO.sleep(20.millis) *> f.service.getDocumentRegistry.backlog()).iterateUntil(_.waiting == 0).timeout(30.seconds)
+      } yield ())
+      left <- indexed(f.db)
+      found <- f.service.search(question, Some(50))
+    } yield (left, found.results.map(_.content)) shouldBe ((List(s"default {} $newText"), List(newText)), Seq(newText))
   }
 
   "A write of a deleted document by an earlier version that stopped" should "not bring the document back" in withFixture { f =>
