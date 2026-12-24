@@ -61,6 +61,8 @@ behaviour was last reworked.
   the API or UI, persisted with history (#42)
 - Per-collection chunking with file-type overrides, and a preview of the effective config (#42)
 - Chunking preview and strategy comparison; chunk and statistics visibility
+- Index rebuild with another embedding model or chunking, without downtime: estimate, progress, switch and
+  way back, through the API or UI (#183)
 - Query log, feedback, analytics summary (latency percentiles, cost) and optimization
   suggestions
 - A/B experiments: variants run with their full configuration; Welch's t-test and
@@ -84,7 +86,7 @@ behaviour was last reworked.
 
 ### Clients and docs
 - Vue 3 admin UI: dashboard, documents, upload, chat, collections and permissions, users,
-  tokens, configuration, chunking, visibility, ingestion, analytics, suggestions, experiments,
+  tokens, configuration, chunking, visibility, search index, ingestion, analytics, suggestions, experiments,
   API docs; login for basic and OIDC modes (#34, #38)
 - OpenAPI spec covering every route, kept complete by a test (#26)
 - Python SDK with API-key/token authentication and a test suite (#26)

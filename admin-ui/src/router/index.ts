@@ -65,6 +65,12 @@ const router = createRouter({
       meta: { title: 'System Visibility', requiresAdmin: true }
     },
     {
+      path: '/search-index',
+      name: 'search-index',
+      component: () => import('@/views/SearchIndex.vue'),
+      meta: { title: 'Search Index', requiresAdmin: true }
+    },
+    {
       path: '/ingestion',
       name: 'ingestion',
       component: () => import('@/views/Ingestion.vue'),

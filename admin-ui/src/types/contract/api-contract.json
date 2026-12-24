@@ -590,6 +590,99 @@
     "ratedCount" : 5,
     "ratingStdDev" : 0.4
   },
+  "IndexFailure" : {
+    "documentId" : "doc-1",
+    "error" : "EmbeddingError (400)"
+  },
+  "IndexInfo" : {
+    "chunkOverlap" : 150,
+    "chunkSize" : 800,
+    "chunkingMatches" : true,
+    "chunkingStrategy" : "sentence",
+    "createdAt" : "2024-01-01T00:00:00Z",
+    "embeddingBaseUrl" : "http://proxy:8080/v1",
+    "embeddingBaseUrlUsable" : true,
+    "embeddingDimensions" : 1536,
+    "embeddingMatches" : false,
+    "embeddingModel" : "text-embedding-3-small",
+    "embeddingProvider" : "openai",
+    "id" : 2,
+    "warnings" : [
+      "The index was built with another model"
+    ]
+  },
+  "IndexStatus" : {
+    "done" : 3,
+    "failed" : 1,
+    "failures" : [
+      {
+        "documentId" : "doc-1",
+        "error" : "EmbeddingError (400)"
+      }
+    ],
+    "id" : 2,
+    "index" : {
+      "chunkOverlap" : 150,
+      "chunkSize" : 800,
+      "chunkingMatches" : true,
+      "chunkingStrategy" : "sentence",
+      "createdAt" : "2024-01-01T00:00:00Z",
+      "embeddingBaseUrl" : "http://proxy:8080/v1",
+      "embeddingBaseUrlUsable" : true,
+      "embeddingDimensions" : 1536,
+      "embeddingMatches" : false,
+      "embeddingModel" : "text-embedding-3-small",
+      "embeddingProvider" : "openai",
+      "id" : 2,
+      "warnings" : [
+        "The index was built with another model"
+      ]
+    },
+    "oldestWaitingSince" : "2024-01-01T00:00:00Z",
+    "paused" : false,
+    "since" : "2024-01-01T00:00:00Z",
+    "state" : "building",
+    "waiting" : 2,
+    "withoutText" : 1
+  },
+  "IndexesResponse" : {
+    "indexes" : [
+      {
+        "done" : 3,
+        "failed" : 1,
+        "failures" : [
+          {
+            "documentId" : "doc-1",
+            "error" : "EmbeddingError (400)"
+          }
+        ],
+        "id" : 2,
+        "index" : {
+          "chunkOverlap" : 150,
+          "chunkSize" : 800,
+          "chunkingMatches" : true,
+          "chunkingStrategy" : "sentence",
+          "createdAt" : "2024-01-01T00:00:00Z",
+          "embeddingBaseUrl" : "http://proxy:8080/v1",
+          "embeddingBaseUrlUsable" : true,
+          "embeddingDimensions" : 1536,
+          "embeddingMatches" : false,
+          "embeddingModel" : "text-embedding-3-small",
+          "embeddingProvider" : "openai",
+          "id" : 2,
+          "warnings" : [
+            "The index was built with another model"
+          ]
+        },
+        "oldestWaitingSince" : "2024-01-01T00:00:00Z",
+        "paused" : false,
+        "since" : "2024-01-01T00:00:00Z",
+        "state" : "building",
+        "waiting" : 2,
+        "withoutText" : 1
+      }
+    ]
+  },
   "LoginResponse" : {
     "expiresIn" : 3600,
     "role" : "admin",
@@ -842,6 +935,23 @@
     "rrfK" : 60,
     "searchMode" : "hybrid",
     "topK" : 5
+  },
+  "RebuildEstimate" : {
+    "address" : "https://api.openai.com/v1",
+    "characters" : 12000,
+    "chunkOverlap" : 150,
+    "chunkSize" : 800,
+    "chunkingStrategy" : "sentence",
+    "chunks" : 20,
+    "documents" : 5,
+    "documentsWithoutText" : 1,
+    "embeddingCalls" : 6,
+    "embeddingDimensions" : 3072,
+    "embeddingModel" : "text-embedding-3-large",
+    "embeddingProvider" : "openai",
+    "withoutTextExamples" : [
+      "old-1"
+    ]
   },
   "RuntimeConfig" : {
     "chunkOverlap" : 150,

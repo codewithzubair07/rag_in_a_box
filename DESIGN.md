@@ -417,7 +417,7 @@ A Vue 3 + Vuetify single-page app in `admin-ui/`, built by Vite into `admin-ui/d
 into the server's resources by sbt and served at `/admin` by `StaticRoutes`. It reads
 `GET /api/v1/auth/mode` to choose its login (none, password, SSO or API key), and covers every
 API area: dashboard, documents, upload, chat, collections and permissions, users, groups,
-tokens, configuration, chunking preview, visibility, ingestion, analytics, suggestions,
+tokens, configuration, chunking preview, visibility, search index (rebuild and switch), ingestion, analytics, suggestions,
 experiments and the API docs (Swagger UI over `public/openapi.yaml`). A contract check in CI
 keeps the UI's API calls in line with the backend; Playwright tests run it against a real
 server.
