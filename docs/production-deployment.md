@@ -753,7 +753,7 @@ kubectl rollout status statefulset/ragbox-postgres -n ragbox
 ```
 
 The data stays, as it is in the claim `ragbox-postgres-pvc`: do not delete that. The server cannot answer until the new pod is ready.
-If you forget to delete the Deployment, the new pod stays `Pending` and the old PostgreSQL goes on. Your volume must still have the data of
+If you forget to delete the Deployment, the new pod does not start and the old PostgreSQL goes on, except on storage that several nodes can use at once, such as NFS. Your volume must still have the data of
 the same PostgreSQL version: [15 to 18](#postgres-18) needs its own steps.
 
 ### Ingestion runs store, and the servers index in the background {#background-indexing}
