@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useTheme } from 'vuetify'
 import { Bar } from 'vue-chartjs'
 import {
   Chart as ChartJS,
@@ -18,6 +19,10 @@ const props = defineProps<{
   collections: CollectionStats[]
 }>()
 
+const theme = useTheme()
+// Chart.js draws on a canvas, so its text does not take the colour of the page
+const textColor = computed(() => String(theme.current.value.colors['on-surface']))
+
 const chartData = computed(() => ({
   labels: props.collections.map(c => c.name || 'default'),
   datasets: [
@@ -34,8 +39,9 @@ const chartData = computed(() => ({
   ]
 }))
 
-const chartOptions = {
+const chartOptions = computed(() => ({
   responsive: true,
+  color: textColor.value,
   maintainAspectRatio: false,
   plugins: {
     legend: {
@@ -43,11 +49,15 @@ const chartOptions = {
     }
   },
   scales: {
+    x: {
+      ticks: { color: textColor.value }
+    },
     y: {
-      beginAtZero: true
+      beginAtZero: true,
+      ticks: { color: textColor.value }
     }
   }
-}
+}))
 </script>
 
 <template>

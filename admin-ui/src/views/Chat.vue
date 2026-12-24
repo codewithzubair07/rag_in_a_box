@@ -378,7 +378,7 @@ function toggleSidebar() {
 
         <!-- Loading Indicator (only shown when not streaming) -->
         <div v-if="chatStore.loading && !chatStore.streaming" class="d-flex justify-start mb-4">
-          <div class="assistant-message pa-3" style="border-radius: 12px;">
+          <div class="bg-surface-light pa-3" style="border-radius: 12px;">
             <div class="d-flex align-center">
               <v-progress-circular
                 indeterminate
@@ -386,7 +386,7 @@ function toggleSidebar() {
                 width="2"
                 class="mr-2"
               ></v-progress-circular>
-              <span class="text-body-medium text-grey">Thinking...</span>
+              <span class="text-body-medium text-medium-emphasis">Thinking...</span>
             </div>
           </div>
         </div>
@@ -465,10 +465,6 @@ function toggleSidebar() {
 
 .messages-area {
   background-color: rgb(var(--v-theme-surface));
-}
-
-.assistant-message {
-  background-color: rgb(var(--v-theme-surface-variant));
 }
 
 .empty-state {

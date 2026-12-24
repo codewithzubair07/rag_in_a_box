@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, watch } from 'vue'
+import { useTheme } from 'vuetify'
 import { Chart, registerables } from 'chart.js'
 
 Chart.register(...registerables)
@@ -10,6 +11,10 @@ const props = defineProps<{
   p99: number
   average: number
 }>()
+
+const theme = useTheme()
+// Chart.js draws on a canvas, so its text does not take the colour of the page
+const textColor = computed(() => String(theme.current.value.colors['on-surface']))
 
 // eslint-disable-next-line no-undef
 const chartRef = ref<HTMLCanvasElement | null>(null)
@@ -62,10 +67,15 @@ function createChart() {
         }
       },
       scales: {
+        x: {
+          ticks: { color: textColor.value }
+        },
         y: {
           beginAtZero: true,
+          ticks: { color: textColor.value },
           title: {
             display: true,
+            color: textColor.value,
             text: 'Milliseconds'
           }
         }
@@ -78,7 +88,7 @@ onMounted(() => {
   createChart()
 })
 
-watch(() => [props.p50, props.p95, props.p99, props.average], () => {
+watch(() => [props.p50, props.p95, props.p99, props.average, textColor.value], () => {
   createChart()
 })
 </script>

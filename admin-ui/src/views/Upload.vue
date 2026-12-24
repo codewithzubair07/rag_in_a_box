@@ -335,8 +335,8 @@ function formatFileSize(bytes: number): string {
             >
               <v-icon size="48" color="grey">mdi-cloud-upload</v-icon>
               <p class="text-title-large mt-4">Drag & drop files here</p>
-              <p class="text-body-medium text-grey">or click to browse</p>
-              <p class="text-body-small text-grey mt-2">
+              <p class="text-body-medium text-medium-emphasis">or click to browse</p>
+              <p class="text-body-small text-medium-emphasis mt-2">
                 PDF, Word (.docx), HTML, Markdown, JSON, XML, CSV and plain text
               </p>
             </div>
@@ -439,19 +439,15 @@ function formatFileSize(bytes: number): string {
 
 <style scoped>
 .drop-zone {
-  border: 2px dashed #ccc;
+  border: 2px dashed rgba(var(--v-theme-on-surface), 0.38);
   cursor: pointer;
   transition: all 0.3s ease;
-  background-color: #fafafa;
+  background-color: rgba(var(--v-theme-on-surface), 0.04);
 }
 
-.drop-zone:hover {
-  border-color: #1976d2;
-  background-color: #e3f2fd;
-}
-
+.drop-zone:hover,
 .drop-zone-active {
-  border-color: #1976d2;
-  background-color: #e3f2fd;
+  border-color: rgb(var(--v-theme-primary));
+  background-color: rgba(var(--v-theme-primary), 0.12);
 }
 </style>

@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watchEffect } from 'vue'
+import { useTheme } from 'vuetify'
 import SwaggerUI from 'swagger-ui-dist/swagger-ui-es-bundle.js'
 import 'swagger-ui-dist/swagger-ui.css'
+
+// Swagger UI's own dark theme goes by this class of the document
+const theme = useTheme()
+const setDark = (dark: boolean) => document.documentElement.classList.toggle('dark-mode', dark)
+watchEffect(() => setDark(theme.current.value.dark))
+onUnmounted(() => setDark(false))
 
 const swaggerContainer = ref<HTMLElement | null>(null)
 

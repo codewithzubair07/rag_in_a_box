@@ -8,7 +8,7 @@ defineProps<{
 <template>
   <v-card>
     <!-- Header row -->
-    <div class="d-flex pa-4 bg-grey-lighten-4">
+    <div class="d-flex pa-4 bg-surface-light">
       <v-skeleton-loader
         v-for="i in (columns ?? 5)"
         :key="'header-' + i"

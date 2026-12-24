@@ -48,7 +48,7 @@ function viewDocument(documentId: string) {
       class="message-bubble pa-3"
       :class="{
         'user-message': isUser,
-        'assistant-message': !isUser
+        'assistant-message bg-surface-light': !isUser
       }"
     >
       <!-- Message Header -->
@@ -58,9 +58,9 @@ function viewDocument(documentId: string) {
           size="small"
           class="mr-2"
         ></v-icon>
-        <span class="text-body-small text-grey">{{ formattedTime }}</span>
+        <span class="text-body-small" :class="{ 'text-medium-emphasis': !isUser }">{{ formattedTime }}</span>
         <v-spacer></v-spacer>
-        <span v-if="tokenInfo && !isUser" class="text-body-small text-grey">
+        <span v-if="tokenInfo && !isUser" class="text-body-small text-medium-emphasis">
           {{ tokenInfo }}
         </span>
       </div>
@@ -104,7 +104,7 @@ function viewDocument(documentId: string) {
 
       <!-- Rating (for assistant messages) -->
       <div v-if="!isUser" class="mt-2 d-flex align-center">
-        <span class="text-body-small text-grey mr-2">Was this helpful?</span>
+        <span class="text-body-small text-medium-emphasis mr-2">Was this helpful?</span>
         <v-btn-group density="compact" variant="text">
           <v-btn
             size="x-small"
@@ -123,7 +123,7 @@ function viewDocument(documentId: string) {
             <v-icon size="small">mdi-thumb-down</v-icon>
           </v-btn>
         </v-btn-group>
-        <span v-if="message.rating" class="text-body-small text-grey ml-2">
+        <span v-if="message.rating" class="text-body-small text-medium-emphasis ml-2">
           Thanks for your feedback!
         </span>
       </div>
@@ -148,7 +148,6 @@ function viewDocument(documentId: string) {
 }
 
 .assistant-message {
-  background-color: rgb(var(--v-theme-surface-variant));
   border-bottom-left-radius: 4px;
 }
 
