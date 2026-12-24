@@ -66,7 +66,7 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
       metadata: Map[String, String]
     ): IO[IngestionResult] = IO.pure(mockResult.copy(sourceName = "url-ingest", sourceType = "url"))
 
-    override def runAll(): IO[Seq[IngestionResult]] = IO.pure(Seq(mockResult))
+    override def runAll(trigger: IngestionTrigger): IO[Seq[IngestionResult]] = IO.pure(Seq(mockResult))
 
     override def runSource(sourceName: String, maxRemovals: Option[Int]): IO[Option[IngestionResult]] =
       if (sourceName == "local-docs")

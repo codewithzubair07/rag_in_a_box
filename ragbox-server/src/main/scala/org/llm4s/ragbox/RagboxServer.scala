@@ -16,7 +16,7 @@ import org.llm4s.ragbox.api.GroupLookup
 import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.registry.PgCollectionConfigRegistry
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
-import org.llm4s.ragbox.ingestion.{IngestionScheduler, IngestionService}
+import org.llm4s.ragbox.ingestion.{IngestionScheduler, IngestionService, IngestionTrigger}
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
@@ -237,7 +237,7 @@ final case class RagboxServer(
       logger.warn("INGEST_ON_STARTUP / run-on-startup ignored: no ingestion sources are configured and enabled")
     } else if (config.ingestion.runOnStartup) {
       // Skipped (info log) when another replica is already running the sources
-      IngestionScheduler.runLogged("startup", ingestionService.runAll())
+      IngestionScheduler.runLogged("startup", ingestionService.runAll(IngestionTrigger.Startup))
     } else {
       IO.unit
     }

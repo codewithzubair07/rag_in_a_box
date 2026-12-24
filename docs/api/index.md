@@ -189,6 +189,7 @@ in those collections (and their descendants), and may only query patterns inside
 | POST | [`/api/v1/ingest/run`](/api/ingestion#run) | Admin | Run all configured sources |
 | POST | [`/api/v1/ingest/run/{source}`](/api/ingestion#run-source) | Admin | Run one source |
 | GET | [`/api/v1/ingest/status`](/api/ingestion#status) | Admin | Ingestion status |
+| GET | [`/api/v1/ingest/runs`](/api/ingestion#runs) | Admin | History of ingestion runs |
 | GET | [`/api/v1/ingest/sources`](/api/ingestion#sources) | Admin | Configured sources |
 | | [`/api/v1/principals/**`](/api/permissions#principals) | Admin | Users and groups for permissions |
 | | [`/api/v1/collections/**`](/api/permissions#collections) | Mixed | Collections and their permissions |

@@ -303,6 +303,9 @@ ingestion:
   # -- Time zone of a cron schedule (INGEST_SCHEDULE_TZ), e.g. "Europe/London" (empty: the
   # server's)
   scheduleTimeZone: ""
+  # -- Delete runs older than this many days from the ingestion history (INGEST_HISTORY_RETENTION_DAYS;
+  # empty: 90)
+  historyRetentionDays: ""
   # -- Directories directory ingestion may read under (INGEST_ALLOWED_ROOTS; empty: the
   # configured directory sources, i.e. `dir`)
   allowedRoots: []

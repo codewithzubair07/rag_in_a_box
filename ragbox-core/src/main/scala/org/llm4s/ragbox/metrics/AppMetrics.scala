@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory
 import java.io.ByteArrayOutputStream
 import java.lang.management.ManagementFactory
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
@@ -117,7 +118,7 @@ final class AppMetrics {
     .register(registry)
 
   private val ingestionLastSuccess = Gauge.builder()
-    .name("ragbox_ingestion_last_success_timestamp_seconds").help("When this server last completed a run of the source")
+    .name("ragbox_ingestion_last_success_timestamp_seconds").help("When a run of the source last reached its end, on any server")
     .labelNames("source")
     .register(registry)
 
@@ -145,13 +146,20 @@ final class AppMetrics {
     ingestionRuns.labelValues(source, outcome.label).inc()
     ingestionLastDuration.labelValues(source).set(duration.toNanos / 1e9)
     result.filter(_.isSuccess).foreach { r =>
-      ingestionLastSuccess.labelValues(source).set(r.endTime.toEpochMilli / 1000.0)
-      ingestionHeldBack.labelValues(source).set(r.removalsHeldBack)
+      showSuccess(source, r.endTime, r.removalsHeldBack)
       Seq(
         "added" -> r.documentsAdded, "updated" -> r.documentsUpdated, "unchanged" -> r.documentsUnchanged,
         "deleted" -> r.documentsDeleted, "failed" -> r.documentsFailed
       ).foreach { case (what, count) => ingestionDocuments.labelValues(source, what).inc(count) }
     }
+  }
+
+  /** The last run of the configured `source` that reached its end, whichever server ran it. */
+  def ingestionSucceeded(source: String, at: Instant, removalsHeldBack: Int): IO[Unit] = record(showSuccess(source, at, removalsHeldBack))
+
+  private def showSuccess(source: String, at: Instant, removalsHeldBack: Int): Unit = {
+    ingestionLastSuccess.labelValues(source).set(at.toEpochMilli / 1000.0)
+    ingestionHeldBack.labelValues(source).set(removalsHeldBack)
   }
 
   // ---------------------------------------------------------------- security (the rest is in the HTTP metrics)

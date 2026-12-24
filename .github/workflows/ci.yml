@@ -382,7 +382,7 @@ jobs:
           extra=(
             --set ingestion.dir=/data/docs --set-json 'ingestion.patterns=["*.md","*.rst"]'
             --set ingestion.recursive=false --set ingestion.onStartup=true
-            --set 'ingestion.schedule=0 2 * * *' --set ingestion.scheduleTimeZone=Europe/London
+            --set 'ingestion.schedule=0 2 * * *' --set ingestion.scheduleTimeZone=Europe/London --set ingestion.historyRetentionDays=30
             --set 'ingestion.allowedRoots=/data/docs\,/data/more'
             --set-json 'ingestion.url.allowedHosts=["docs.example.com","*.example.org"]'
             --set ingestion.url.allowPrivateNetworks=true
@@ -395,7 +395,7 @@ jobs:
           helm lint deploy/helm/ragbox $common "${extra[@]}"
           helm template ragbox deploy/helm/ragbox $common "${extra[@]}" --show-only templates/configmap.yaml > /tmp/cm.yaml
           for line in 'INGEST_DIR: "/data/docs"' 'INGEST_PATTERNS: "\*.md,\*.rst"' 'INGEST_RECURSIVE: "false"' \
-              'INGEST_ON_STARTUP: "true"' 'INGEST_SCHEDULE: "0 2 \* \* \*"' 'INGEST_SCHEDULE_TZ: "Europe/London"' \
+              'INGEST_ON_STARTUP: "true"' 'INGEST_SCHEDULE: "0 2 \* \* \*"' 'INGEST_SCHEDULE_TZ: "Europe/London"' 'INGEST_HISTORY_RETENTION_DAYS: "30"' \
               'INGEST_ALLOWED_ROOTS: "/data/docs,/data/more"' 'INGEST_URL_ALLOWED_HOSTS: "docs.example.com,\*.example.org"' \
               'INGEST_URL_ALLOW_PRIVATE_NETWORKS: "true"'; do
             grep -q "^  $line\$" /tmp/cm.yaml || { echo "missing: $line"; cat /tmp/cm.yaml; exit 1; }

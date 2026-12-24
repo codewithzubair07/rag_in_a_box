@@ -77,6 +77,7 @@ object RouteTemplates {
     |POST            /api/v1/ingest/url
     |POST            /api/v1/ingest/run
     |POST            /api/v1/ingest/run/{source}
+    |GET             /api/v1/ingest/runs
     |GET             /api/v1/ingest/status
     |GET             /api/v1/ingest/sources
     |GET             /api/v1/index

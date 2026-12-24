@@ -7,6 +7,8 @@ import org.llm4s.ragbox.auth.Principal
 import org.http4s.circe._
 import org.http4s.circe.CirceEntityCodec._
 import org.http4s.dsl.io._
+import org.http4s.dsl.impl.OptionalQueryParamDecoderMatcher
+import cats.syntax.all._
 import org.llm4s.ragbox.ingestion.{IngestionAlreadyRunning, IngestionRequestRejected, IngestionService, DirectorySourceConfig, UrlSourceConfig, DatabaseSourceConfig, WebCrawlerSourceConfig, S3SourceConfig, UrlPolicy}
 import org.llm4s.ragbox.model._
 
@@ -25,6 +27,12 @@ object IngestionRoutes {
   private object MaxRemovals extends Params.Validating[Int]("maxRemovals")(using
     QueryParamDecoder[Int].emap(n => Either.cond(n >= 0, n, ParseFailure("Negative number", "Expected 0 or more")))
   )
+
+  private object SourceParam extends OptionalQueryParamDecoderMatcher[String]("source")
+
+  /** Default and maximum page sizes of GET /ingest/runs. */
+  val DefaultPageSize: Int = 50
+  val MaxPageSize: Int = 100
 
   // Every ingestion endpoint is admin-only: they read server files, fetch URLs or run the configured sources.
   def routes(ingestionService: IngestionService): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(Authz.under("/api/v1/ingest"))(AuthedRoutes.of[Principal, IO] {
@@ -73,6 +81,16 @@ object IngestionRoutes {
           sources = sources.map(toSourceInfo)
         ).asJson)
       } yield response
+
+    // GET /api/v1/ingest/runs - The history of runs, newest first; ?source= for one source
+    case GET -> Root / "api" / "v1" / "ingest" / "runs"
+        :? SourceParam(source) +& Params.Page(page) +& Params.PageSize(pageSize) as _ =>
+      Params.withValid((Params.opt(page), Params.opt(pageSize)).tupled) { case (page, pageSize) =>
+        val paging = Params.Paging(page, pageSize, DefaultPageSize, MaxPageSize)
+        ingestionService.listRuns(source, paging.pageSize, paging.offset).flatMap { case (runs, total) =>
+          Ok(IngestionRunListResponse(runs, total, paging.page, paging.pageSize).asJson)
+        }
+      }
 
     // GET /api/v1/ingest/sources - List configured sources
     case GET -> Root / "api" / "v1" / "ingest" / "sources" as principal =>

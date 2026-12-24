@@ -89,7 +89,7 @@ that does not work stops the start before the database is touched:
 7. The Ember server starts listening; before it, with `METRICS_PORT`, a second one that serves only
    `/metrics`, without sign-in.
 8. Background tasks start under a `Supervisor`: startup ingestion if configured, the ingestion
-   schedule, indexing the documents that wait, OAuth session cleanup and, for metrics, reading the index's size and the readiness.
+   schedule, indexing the documents that wait, OAuth session cleanup, deleting old ingestion runs and, for metrics, reading the index's size, the readiness and the last ingestion runs.
    None of them holds up the others or readiness.
 
 On shutdown the server stops first: it accepts no new connections and waits up to
@@ -203,7 +203,7 @@ registered in the collection the chunk is in, and `readableTo` admits the caller
 model calls to as well. It belongs to the `RagboxApp`, so one JVM can run several. A scrape reads
 memory only: a background task reads what needs the database. Labels come from fixed sets or the
 configuration, never from a request, and collection names are limited. `RAGService` counts queries,
-`IngestionService` its runs and the pools report through Hikari's tracker. The metrics are documented in
+`IngestionService` its runs (the last success of each source is read from the run history, so it is right on every server) and the pools report through Hikari's tracker. The metrics are documented in
 `docs/api/health.md`; `MetricsStackSpec` compares that list with `/metrics`.
 
 ## RAG pipeline
@@ -337,12 +337,40 @@ retires the old pipeline in the pool.
   broadcast on `/ws`.
 - **`IngestionScheduler`** runs the sources on an interval (`INGEST_SCHEDULE`: `30m`, `6h`,
   `daily`, ...).
+- **`IngestionHistory`** records the runs, see [below](#run-history).
 - **`IngestionPolicy`**: directories only under allowed roots (`INGEST_ALLOWED_ROOTS`, default the
   configured directory sources), never following symlinks out; URLs only http(s), optionally only
   allowed hosts (`INGEST_URL_ALLOWED_HOSTS`), and resolving to public addresses unless
   `INGEST_URL_ALLOW_PRIVATE_NETWORKS=true` (checked with llm4s's `NetworkSecurity`). Violations
   are 400s.
 - **External ingesters** use the document and sync APIs with `rat_` tokens (see the Python SDK).
+
+### Run history
+
+`ingestion_runs` has a row for each run of one source: what started it, start and end by the database's clock, the counts and the error, with URLs,
+passwords and ids masked before it is stored. The source is a name, not a reference, so the history outlives the configuration.
+
+| State | Written | By |
+|---|---|---|
+| `running` | Before the source is read, once the run holds its source's `IngestionLock` | The server that runs it |
+| `succeeded`, `succeeded_with_failures` | When it reached its end | The same |
+| `failed` | When it stopped with an error | The same |
+| `cancelled` | When it was cancelled, as at shutdown | The same |
+| `interrupted` | Never: each read finds it out | |
+
+So a run goes from `running` to one of the four ends, and nothing leaves an end. If its server dies, the row stays `running`, and is shown as `interrupted`.
+
+- **A run is in progress only if its row is the newest of its source and the source's lock is held**, which `pg_locks` shows to every server. The
+  lock is taken before the row is written, and released after the end is. So there are no heartbeats, and no clocks are compared.
+- **A server that loses its lock but goes on** is shown as interrupted, also while another server runs the source. When it gets
+  to its end, it writes that, which is then the truth.
+- **A read sees the rows as they were when it began, but the locks as they are now.** A run that ends in between would look interrupted, so
+  such runs are looked at again.
+- **`POST /ingest/url` has no lock**, so its row is written at its end only.
+- **A failed write changes nothing about the run.** Without a start, the whole row is written at the end. The end is tried
+  twice; if that fails, the run is shown as interrupted.
+- **The status** takes `running` from the locks alone, so it is right also for a server that writes no history.
+- **Old rows** are deleted daily (`INGEST_HISTORY_RETENTION_DAYS`), but never the last and the last successful run of a source.
 
 ## Persistence
 
@@ -369,6 +397,7 @@ retires the old pipeline in the pool.
 | `runtime_config`, `config_history` | `RuntimeConfigManager` |
 | `collection_configs` | `PgCollectionConfigRegistry` |
 | `query_logs` | `QueryLogRegistry` |
+| `ingestion_runs` | `IngestionHistory` |
 | `users`, `access_tokens` | `UserRegistry`, `AccessTokenRegistry` |
 | `experiments` | `ExperimentRegistry` |
 | `chat_sessions`, `chat_messages` | `ChatSessionRegistry` |

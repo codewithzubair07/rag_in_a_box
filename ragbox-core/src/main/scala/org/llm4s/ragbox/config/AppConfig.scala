@@ -167,6 +167,10 @@ final case class AppConfig(
       errors += s"QUERY_LOG_RETENTION_DAYS must be at least 1 (got $days); leave it unset to keep query logs forever"
     }
 
+    if (ingestion.historyRetentionDays < 1) {
+      errors += s"INGEST_HISTORY_RETENTION_DAYS must be at least 1 (got ${ingestion.historyRetentionDays})"
+    }
+
     if (documents.maxTextMb < 1 || documents.maxTextMb > DocumentsConfig.MaxTextMbLimit) {
       errors += s"MAX_DOCUMENT_TEXT_MB must be from 1 to ${DocumentsConfig.MaxTextMbLimit} (got ${documents.maxTextMb})"
     }

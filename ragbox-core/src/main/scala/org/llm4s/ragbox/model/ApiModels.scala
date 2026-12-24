@@ -546,6 +546,52 @@ final case class IngestionStatusResponse(
   sources: Seq[SourceInfo]
 ) derives Codec.AsObject
 
+/**
+ * One run of one source, from the history.
+ *
+ * @param source  a configured source's name, `api:directory:<path>` or `api:url`
+ * @param trigger `schedule`, `startup`, `manual` or `manual_all`
+ * @param state   one of the states in the companion
+ * @param endedAt None while it runs, and if it was interrupted
+ * @param documentsAdded this and the other counts are None unless the run reached its end
+ */
+final case class IngestionRun(
+  id: Long,
+  source: String,
+  sourceType: String,
+  trigger: String,
+  state: String,
+  startedAt: Instant,
+  endedAt: Option[Instant],
+  documentsAdded: Option[Int],
+  documentsUpdated: Option[Int],
+  documentsDeleted: Option[Int],
+  documentsUnchanged: Option[Int],
+  documentsFailed: Option[Int],
+  removalsHeldBack: Option[Int],
+  removalsHeldBackReason: Option[String],
+  error: Option[String]
+) derives Codec.AsObject
+
+object IngestionRun {
+  val Running = "running"
+  val Succeeded = "succeeded"
+  /** It reached its end, but could not ingest every document. */
+  val SucceededWithFailures = "succeeded_with_failures"
+  val Failed = "failed"
+  val Cancelled = "cancelled"
+  /** Nobody runs it any more, and its end was not recorded. */
+  val Interrupted = "interrupted"
+}
+
+/** A page of the ingestion history, newest first; `total` counts all pages. */
+final case class IngestionRunListResponse(
+  runs: Seq[IngestionRun],
+  total: Int,
+  page: Int,
+  pageSize: Int
+) derives Codec.AsObject
+
 // ============================================================
 // Error Models
 // ============================================================

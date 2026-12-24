@@ -158,16 +158,26 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   }
 
   it should "end a scheduled ingestion run before closing the pool" in withContainers { pg =>
-    val (during, after) = withGate(pg)((db, gate) => poolWhileStopping(config(db, gatedIngestion(db).copy(schedule = Some("1s"))), gate))
+    val ((during, after), runs) = withGate(pg)((db, gate) =>
+      poolWhileStopping(config(db, gatedIngestion(db).copy(schedule = Some("1s"))), gate).product(recordedRuns(db)))
     during should be > 0
     after shouldBe 0
+    runs shouldBe List("schedule cancelled true")
   }
 
   it should "end the startup ingestion before closing the pool" in withContainers { pg =>
-    val (during, after) = withGate(pg)((db, gate) => poolWhileStopping(config(db, gatedIngestion(db).copy(runOnStartup = true)), gate))
+    val ((during, after), runs) = withGate(pg)((db, gate) =>
+      poolWhileStopping(config(db, gatedIngestion(db).copy(runOnStartup = true)), gate).product(recordedRuns(db)))
     during should be > 0
     after shouldBe 0
+    runs shouldBe List("startup cancelled true")
   }
+
+  /** What the history has once the server is gone. */
+  private def recordedRuns(db: DatabaseConfig): IO[List[String]] = connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { st =>
+    val rs = st.executeQuery("SELECT trigger || ' ' || state || ' ' || (ended_at IS NOT NULL) FROM ingestion_runs ORDER BY id")
+    Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toList
+  }))
 
   /** Stop the server during an ingestion run: the pool's connections while the run is ending, and at the end. */
   private def poolWhileStopping(config: AppConfig, gate: Gate): IO[(Int, Int)] =
