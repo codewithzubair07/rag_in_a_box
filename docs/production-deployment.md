@@ -682,7 +682,8 @@ A run of an ingestion source now ends once everything is stored. The servers the
 - **A rate limit (429) is no failure of a document.** The server pauses and goes on. The document waits without an error.
 - **Administrators can try failed documents again at once**, on the *Search Index* page or [through the API](api/rebuild.md#retry).
 
-Documents sent through the API are indexed with their request, as before.
+Documents sent through the API are indexed with their request, as before. A client can ask not to wait for that, with
+[`indexLater=true`](api/documents.md#index-later). Update all servers first: one of an earlier version ignores it, and answers after indexing.
 
 **Rolling updates work**, and you can go back to the previous version, which then indexes what waits, one document at a time. While both versions run, a run on an old
 server still indexes its documents itself, and old servers still count a rate limit as a failure.

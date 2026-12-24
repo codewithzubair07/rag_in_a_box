@@ -554,6 +554,8 @@ paths:
         Auth: authenticated; access tokens need `documents:write` and access to the collection.
         The server generates the document id. Use `PUT /api/v1/documents/{id}` for idempotent
         upserts with your own ids.
+      parameters:
+        - $ref: '#/components/parameters/IndexLater'
       requestBody:
         required: true
         content:
@@ -568,7 +570,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DocumentUploadResponse'
         '202':
-          description: Stored, but not searchable yet. The server goes on trying to index it; do not send it again
+          description: Stored, but not searchable yet, because of `indexLater` or because indexing failed. The server indexes it later; do not send it again
           content:
             application/json:
               schema:
@@ -626,6 +628,8 @@ paths:
         Text is extracted with llm4s's document extractor (PDF, DOCX, HTML, Markdown, JSON, XML,
         CSV, plain text) and ingested like `POST /api/v1/documents`. The body size limit is
         `MAX_BODY_SIZE_MB`.
+      parameters:
+        - $ref: '#/components/parameters/IndexLater'
       requestBody:
         required: true
         content:
@@ -655,7 +659,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DocumentUploadResponse'
         '202':
-          description: Stored, but not searchable yet. The server goes on trying to index it; do not send it again
+          description: Stored, but not searchable yet, because of `indexLater` or because indexing failed. The server indexes it later; do not send it again
           content:
             application/json:
               schema:
@@ -702,6 +706,8 @@ paths:
         ingestion source's name (a configured source, `api:url` or `api:directory:*`) is a 409:
         the two would prune each other's documents. If the document exists and the caller cannot
         read it (by collection and `readableBy`), the answer is a 403.
+      parameters:
+        - $ref: '#/components/parameters/IndexLater'
       requestBody:
         required: true
         content:
@@ -722,7 +728,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DocumentUpsertResponse'
         '202':
-          description: Stored, but not searchable yet. The server goes on trying to index it; do not send it again
+          description: Stored, but not searchable yet, because of `indexLater` or because indexing failed. The server indexes it later; do not send it again
           content:
             application/json:
               schema:
@@ -3163,6 +3169,16 @@ components:
       description: Any bearer credential, accepted on `GET /ws` only.
 
   parameters:
+    IndexLater:
+      name: indexLater
+      in: query
+      description: |
+        With `true` the answer comes as soon as the document is stored (202), and the server indexes it in
+        the background. `indexed` in `GET /api/v1/documents/{id}` says when it is searchable. By default the
+        answer comes after indexing.
+      schema:
+        type: boolean
+        default: false
     Page:
       name: page
       in: query

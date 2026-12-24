@@ -14,7 +14,7 @@ import org.http4s.multipart.Multipart
 import org.llm4s.rag.permissions.CollectionPath
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentEntry
-import org.llm4s.ragbox.routes.Params.{opt, withValid, Page, PageSize, Paging, Since}
+import org.llm4s.ragbox.routes.Params.{opt, withValid, Page, PageSize, Paging, Since, Validating}
 import org.llm4s.ragbox.service.{DocumentCheck, ForbiddenError, RAGService}
 import org.llm4s.ragbox.service.RagPipelines.blockingResult
 import org.llm4s.ragbox.validation.InputValidation
@@ -32,6 +32,9 @@ object DocumentRoutes {
   object CollectionParam extends OptionalQueryParamDecoderMatcher[String]("collection")
   object SearchParam extends OptionalQueryParamDecoderMatcher[String]("search")
   object SourceParam extends OptionalQueryParamDecoderMatcher[String]("source")
+
+  /** Whether a write answers once the document is stored (202), and leaves indexing it to the background. */
+  object IndexLater extends Validating[Boolean]("indexLater")
 
   /** Default and maximum page sizes for GET /api/v1/documents. */
   val DefaultPageSize: Int = 50
@@ -193,14 +196,15 @@ object DocumentRoutes {
     filenameOpt: Option[String],
     userMetadata: Map[String, String],
     collection: Option[String],
-    readableByIds: Option[Seq[String]]
+    readableByIds: Option[Seq[String]],
+    indexLater: Boolean
   ): IO[Response[IO]] = {
     val documentId = UUID.randomUUID().toString
     // Filename is optional (e.g. pasted text); fall back to a stable placeholder
     val filename = filenameOpt.map(_.trim).filter(_.nonEmpty)
       .getOrElse(s"untitled-${documentId.take(8)}.txt")
     val metadata = userMetadata + ("filename" -> filename)
-    ragService.createDocument(documentId, content, metadata, collection, readableByIds).flatMap(r =>
+    ragService.createDocument(documentId, content, metadata, collection, readableByIds, indexLater).flatMap(r =>
       if (r.indexed) Created(r.asJson) else Accepted(r.asJson))
   }
 
@@ -306,8 +310,8 @@ object DocumentRoutes {
       }
 
     // POST /api/v1/documents - Upload document
-    case (req @ POST -> Root / "api" / "v1" / "documents") as principal =>
-      Authz.requireScope(principal, TokenScope.DocumentsWrite) { for {
+    case (req @ POST -> Root / "api" / "v1" / "documents" :? IndexLater(indexLater)) as principal =>
+      Authz.requireScope(principal, TokenScope.DocumentsWrite) { withValid(opt(indexLater)) { later => for {
         body <- req.as[DocumentUploadRequest]
         // Validate inputs
         validation = InputValidation.all(
@@ -319,10 +323,10 @@ object DocumentRoutes {
           case Some(errorResponse) => errorResponse
           case None =>
             writeInto(ragService, principal, body.collection, body.metadata.getOrElse(Map.empty)) { (collection, metadata) =>
-              createDocument(ragService, body.content, body.filename, metadata, collection, body.readableBy)
+              createDocument(ragService, body.content, body.filename, metadata, collection, body.readableBy, later.contains(true))
             }
         }
-      } yield response }
+      } yield response } }
 
     // POST /api/v1/documents/upload - Upload a file (multipart/form-data)
     // Fields: file (required; PDF, DOCX, HTML, Markdown, plain text - anything Apache Tika reads),
@@ -330,8 +334,8 @@ object DocumentRoutes {
     // The text is extracted with llm4s's TikaDocumentExtractor and ingested like POST /documents.
     case POST -> Root / "api" / "v1" / "documents" / "upload" as principal if !principal.hasScope(TokenScope.DocumentsWrite) =>
       Authz.requireScope(principal, TokenScope.DocumentsWrite)(IO.never)
-    case (req @ POST -> Root / "api" / "v1" / "documents" / "upload") as principal =>
-      req.as[Multipart[IO]].attempt.flatMap {
+    case (req @ POST -> Root / "api" / "v1" / "documents" / "upload" :? IndexLater(indexLater)) as principal =>
+      withValid(opt(indexLater)) { later => req.as[Multipart[IO]].attempt.flatMap {
         case Left(_) =>
           BadRequest(ErrorResponse.badRequest("Expected a multipart/form-data body").asJson)
         case Right(multipart) =>
@@ -365,14 +369,14 @@ object DocumentRoutes {
                         case Some(errorResponse) => errorResponse
                         case None =>
                           writeInto(ragService, principal, collection, extracted ++ userMetadata) { (target, metadata) =>
-                            createDocument(ragService, text, Some(filename), metadata, target, readableBy)
+                            createDocument(ragService, text, Some(filename), metadata, target, readableBy, later.contains(true))
                           }
                       }
                     }
                 }
               } yield response
           }
-      }
+      } }
 
     // GET /api/v1/documents - List documents (paginated, filterable)
     // Query params:
@@ -402,8 +406,8 @@ object DocumentRoutes {
       }
 
     // PUT /api/v1/documents/:id - Upsert document (idempotent)
-    case (req @ PUT -> Root / "api" / "v1" / "documents" / id) as principal =>
-      Authz.requireScope(principal, TokenScope.DocumentsWrite) { for {
+    case (req @ PUT -> Root / "api" / "v1" / "documents" / id :? IndexLater(indexLater)) as principal =>
+      Authz.requireScope(principal, TokenScope.DocumentsWrite) { withValid(opt(indexLater)) { later => for {
         body <- req.as[DocumentUpsertRequest]
         // Validate inputs
         validation = InputValidation.all(
@@ -417,13 +421,13 @@ object DocumentRoutes {
           // The target collection must be allowed, and so must the document if it exists
           case None => writeInto(ragService, principal, body.collection, body.metadata.getOrElse(Map.empty), Seq(id)) { (collection, metadata) =>
             // The document belongs to `source` (default `api`), so that source's sync prunes it
-            ragService.upsertAs(id, body.content, metadata, collection, body.readableBy, body.contentHash, Some(source), mayWrite(ragService, principal)).flatMap { upserted =>
+            ragService.upsertAs(id, body.content, metadata, collection, body.readableBy, body.contentHash, Some(source), mayWrite(ragService, principal), later.contains(true)).flatMap { upserted =>
               if (!upserted.indexed) Accepted(upserted.asJson)
               else if (upserted.action == "created") Created(upserted.asJson) else Ok(upserted.asJson)
             }
           }
         }
-      } yield response }
+      } yield response } }
 
     // GET /api/v1/documents/:id - Get document details
     // Returns registry metadata; chunk content is served by /api/v1/visibility/chunks/:id

@@ -27,7 +27,7 @@ An index is in one of three states:
 | State | Searched | Kept up to date | How it ends |
 |---|---|---|---|
 | `building` | no | in the background | It becomes `active` by itself when nothing waits any more. Or cancel it |
-| `active` | yes, by every server | with each write through the API, before its answer. What an ingestion run stored: in the background | Another index becomes active; then it is `retired` |
+| `active` | yes, by every server | with each write through the API, before its answer. What an ingestion run or a request with `indexLater` stored: in the background | Another index becomes active; then it is `retired` |
 | `retired` | no | in the background | Remove it, or activate it again to go back |
 
 There is one active index, at most one that is being built, and any number of retired ones.

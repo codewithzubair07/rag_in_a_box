@@ -37,11 +37,11 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
       IO { calls += "searchWithPermissions" -> (query, auth, pattern, topK) }.as(found)
     override def chatAnswer(question: String, history: Seq[ChatTurn], auth: UserAuthorization, pattern: String, topK: Option[Int]): IO[QueryResponse] =
       IO { calls += "chatAnswer" -> (question, history, auth, pattern, topK) }.as(answered)
-    override def ingestWithPermissions(path: String, documentId: String, content: String, metadata: Map[String, String], readableBy: Set[PrincipalId]): IO[DocumentUploadResponse] =
+    override def ingestWithPermissions(path: String, documentId: String, content: String, metadata: Map[String, String], readableBy: Set[PrincipalId], indexLater: Boolean): IO[DocumentUploadResponse] =
       IO { calls += "ingestWithPermissions" -> (path, documentId, readableBy) }.as(uploaded)
     override def upsertWithPermissions(
       path: String, documentId: String, content: String, metadata: Map[String, String], readableBy: Set[PrincipalId],
-      hash: Option[String], sourceId: Option[String], check: DocumentCheck
+      hash: Option[String], sourceId: Option[String], check: DocumentCheck, indexLater: Boolean
     ): IO[DocumentUpsertResponse] =
       IO { calls += "upsertWithPermissions" -> (path, documentId, readableBy, hash) }.as(upserted)
   }

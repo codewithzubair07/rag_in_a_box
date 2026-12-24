@@ -175,7 +175,8 @@ class MockRAGService(
     documentId: String,
     content: String,
     metadata: Map[String, String],
-    readableBy: Set[PrincipalId]
+    readableBy: Set[PrincipalId],
+    indexLater: Boolean
   ): IO[DocumentUploadResponse] = {
     val collection = Option(collectionPath).filterNot(_ == RAGService.DefaultCollection)
     ingestCalls = ingestCalls :+ (documentId, content, metadata)
@@ -208,7 +209,8 @@ class MockRAGService(
     readableBy: Set[PrincipalId],
     providedHash: Option[String],
     sourceId: Option[String],
-    check: DocumentCheck
+    check: DocumentCheck,
+    indexLater: Boolean
   ): IO[DocumentUpsertResponse] = {
     val hash = providedHash.getOrElse(computeHash(content))
     // Record the owner, as the real upsert does

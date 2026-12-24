@@ -64,7 +64,8 @@ first 100 of a run.
 - The server tries them again by itself. To try at once, use [Try Failed Documents Again](/api/rebuild#retry).
 - Until a changed document is indexed, searches find its previous version. A document that moved to another collection is not found in the old one any more, and in the new
   one once it is indexed.
-- Documents sent through the API do not wait for those of a run: they are indexed with their request.
+- Documents sent through the API do not wait for those of a run: they are indexed with their request, or, with
+  [`indexLater`](/api/documents#index-later), in the background before those of the run.
 - One server indexes [several documents at once](/guide/configuration#background-indexing), and several servers share the work.
 
 ---

@@ -634,7 +634,7 @@ text, not the file, wherever the document comes from, and is checked before anyt
 | `INDEX_MAX_CONCURRENT_DOCUMENTS` | `4` | How many waiting documents one server indexes at once in the background, at least 1 |
 
 Ingestion runs only store their documents. Every server then indexes what waits, in the background. A document sent through the API is
-indexed with its request, and only waits if that fails. Such documents come first, and those of the runs get every fourth turn meanwhile.
+indexed with its request, and only waits if that fails or if the request [asks for it](/api/documents#index-later). Such documents come first, and those of the runs get every fourth turn meanwhile.
 
 - **Raise it** if many documents wait and the embedding provider allows more requests. Several servers add up: each has its own limit.
 - It is never more than `DB_POOL_SIZE`. A document takes a database connection only while it is written, not while it is embedded.

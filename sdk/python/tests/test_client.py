@@ -134,6 +134,42 @@ def test_a_document_that_is_only_stored_is_no_error_and_can_be_sent_again(client
 
 
 @responses.activate
+def test_index_later_is_sent_only_if_asked_for(client):
+    stored = {"documentId": "d", "chunks": 0, "action": "created", "message": "Stored", "indexed": False}
+    responses.post(f"{BASE}/api/v1/documents", status=202, json=stored)
+    responses.post(f"{BASE}/api/v1/documents/upload", status=202, json=stored)
+    responses.put(f"{BASE}/api/v1/documents/d", status=202, json=stored)
+    doc = Document(id="d", content="x")
+    for options in ({}, {"index_later": True}):
+        assert client.upload("x", **options)["indexed"] is False
+        assert client.upload_file(b"x", filename="x.txt", **options)["indexed"] is False
+        assert client.upsert(doc, **options).indexed is False
+        assert [r.indexed for r in client.upsert_batch([doc], **options)] == [False]
+    assert [call.request.params for call in responses.calls] == [{}] * 4 + [{"indexLater": "true"}] * 4
+
+
+@responses.activate
+def test_wait_until_indexed_asks_until_it_is(client):
+    url = f"{BASE}/api/v1/documents/a%2Fb"
+    responses.get(url, json={"id": "a/b", "indexed": False})
+    responses.get(url, json={"id": "a/b", "indexed": False})
+    responses.get(url, json={"id": "a/b", "indexed": True})
+    assert client.wait_until_indexed("a/b", poll_interval=0)["indexed"] is True
+    assert len(responses.calls) == 3
+
+
+@responses.activate
+def test_wait_until_indexed_gives_up(client):
+    responses.get(f"{BASE}/api/v1/documents/d", json={"id": "d", "indexed": False})
+    with pytest.raises(TimeoutError):
+        client.wait_until_indexed("d", timeout=0.05, poll_interval=0.01)
+    responses.get(f"{BASE}/api/v1/documents/gone", status=404, json={"error": "not_found", "message": "gone"})
+    with pytest.raises(RagBoxError) as info:
+        client.wait_until_indexed("gone")
+    assert info.value.status_code == 404
+
+
+@responses.activate
 def test_list_documents_passes_paging_and_filters(client):
     responses.get(
         f"{BASE}/api/v1/documents",
