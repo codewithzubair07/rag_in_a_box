@@ -89,7 +89,6 @@ algorithm, choose RS256 for this client.
 | `OAUTH_SESSION_COOKIE_SECURE` | `true` | Require HTTPS for the session and pre-auth (login) cookies. Set `false` only for local HTTP development |
 | `OAUTH_SESSION_MAX_AGE` | `86400` | Session duration in seconds (24 hours) |
 | `OAUTH_STATE_TTL` | `300` | Auth state and pre-auth cookie lifetime in seconds (5 minutes) |
-| `OAUTH_SESSION_STORAGE` | `memory` | Session and login-state storage: `memory` (single instance) or `postgres` (`postgresql` is also accepted) |
 | `OAUTH_ADMIN_GROUPS` | (none) | Comma-separated groups (from the groups claim) whose members are ragbox administrators. With none, no SSO user is an administrator |
 | `OAUTH_SCOPES` | the provider preset's (e.g. `openid profile email`) | Scopes to request, space- or comma-separated; must include `openid` |
 
@@ -291,19 +290,10 @@ or after `OAUTH_STATE_TTL` has elapsed) is rejected with `400`; start the login 
 
 ## Session Storage
 
-### In-Memory (Development)
+Sessions and login states are in PostgreSQL. They survive a restart, and every server on the same database accepts them.
+The setting `OAUTH_SESSION_STORAGE` of earlier versions has no effect.
 
-By default, sessions are stored in memory. This works for single-instance deployments but sessions are lost on restart.
-
-### PostgreSQL (Production)
-
-For production multi-instance deployments, use PostgreSQL session storage:
-
-```bash
-export OAUTH_SESSION_STORAGE=postgres
-```
-
-This uses the same database connection pool as the main application. The session tables are part of the schema managed by the Flyway migrations (`ragbox-core/src/main/resources/db/migration`), which run at startup unless `DB_MIGRATE_ON_START=false`; see [OAuth Security](oauth-security.md#session-storage).
+They use the same database connection pool as the main application. The session tables are part of the schema managed by the Flyway migrations (`ragbox-core/src/main/resources/db/migration`), which run at startup unless `DB_MIGRATE_ON_START=false`; see [OAuth Security](oauth-security.md#session-storage).
 
 ---
 
@@ -327,7 +317,7 @@ This uses the same database connection pool as the main application. The session
   check the cookie `Secure` setting matches your scheme, that the login and callback use the
   same host, and that the login completed within `OAUTH_STATE_TTL`
 - Verify cookies are being set in browser
-- For multi-instance deployments, use PostgreSQL session storage
+- With several servers, check that all use the same database
 
 ### Group claims not appearing
 

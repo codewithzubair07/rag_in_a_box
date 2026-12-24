@@ -191,8 +191,6 @@ config:
       scopes: ""
       # -- Comma-separated groups whose members are administrators
       adminGroups: ""
-      # -- Where sessions live: memory or postgres (use postgres with more than one replica)
-      sessionStorage: "postgres"
       # -- Secure session cookies (HTTPS); false only for local HTTP testing
       cookieSecure: true
       # -- Groups claim name
@@ -229,7 +227,7 @@ config:
   rateLimit:
     # -- Enable rate limiting
     enabled: true
-    # -- Max requests per window
+    # -- Max requests per window. Each replica counts for itself, so clients get up to replicas x this
     maxRequests: 100
     # -- Window size in seconds
     windowSeconds: 60
@@ -240,7 +238,8 @@ config:
     trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     # -- Most clients tracked at once
     maxClients: 10000
-    # -- Failed logins allowed per client IP and per username per login window (0 disables)
+    # -- Failed logins allowed per client IP and per username per login window (0 disables). Each
+    # replica counts for itself: divide by the number of replicas to keep the total
     loginMaxAttempts: 10
     # -- Login throttling window in seconds
     loginWindowSeconds: 300

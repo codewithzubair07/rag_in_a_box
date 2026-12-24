@@ -265,7 +265,6 @@ class AuthStackSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       val oauth = OAuthConfig(
         provider = provider,
         session = OAuthSessionConfig(cookieSecure = false),
-        sessionStorage = OAuthSessionStorage.Postgres,
         adminGroups = Set("ragbox-admins")
       )
       IO(withApp(freshDatabase(pg), SecurityConfig(apiKey = None, auth = auth(AuthMode.OAuth, Some(oauth)))) { (app, _) =>

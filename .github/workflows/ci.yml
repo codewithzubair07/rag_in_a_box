@@ -412,6 +412,16 @@ jobs:
           grep -q 'name: JAVA_TOOL_OPTIONS' /tmp/job.yaml
           grep -q 'name: ragbox-extra-env' /tmp/job.yaml
 
+      - name: Lint and render chart with OAuth sign-in
+        run: |
+          set -euo pipefail
+          common="--set secrets.security.jwtSecret=ci-jwt-secret-0123456789abcdef0123456789 --set secrets.security.adminPassword=ci-admin-password --set postgresql.auth.password=ci-db-password"
+          oauth="--set config.auth.mode=oauth --set config.auth.oauth.clientId=ragbox --set config.auth.oauth.redirectUri=https://rag.example.com/api/v1/oauth/callback --set secrets.oauth.clientSecret=ci-client-secret"
+          helm lint deploy/helm/ragbox $common $oauth
+          # The default image needs it to share sessions between replicas, whatever older values say
+          helm template ragbox deploy/helm/ragbox $common $oauth --set config.auth.oauth.sessionStorage=memory --show-only templates/configmap.yaml > /tmp/oauth.yaml
+          grep -q '^  OAUTH_SESSION_STORAGE: "postgres"$' /tmp/oauth.yaml
+
       - name: Lint and render chart with and without the metrics port
         run: |
           set -euo pipefail

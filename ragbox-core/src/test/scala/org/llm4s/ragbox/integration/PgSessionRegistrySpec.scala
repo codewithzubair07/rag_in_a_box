@@ -2,9 +2,11 @@ package org.llm4s.ragbox.integration
 
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
+import cats.syntax.all.*
 import com.dimafeng.testcontainers.GenericContainer
 import com.dimafeng.testcontainers.scalatest.TestContainerForAll
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
+import org.flywaydb.core.Flyway
 import org.llm4s.ragbox.auth.*
 import org.llm4s.ragbox.db.{ConnectionPool, Migrations}
 import org.llm4s.ragbox.testkit.PgVectorFixture
@@ -12,8 +14,10 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 import org.testcontainers.containers.wait.strategy.Wait
 
+import java.security.MessageDigest
 import java.sql.Timestamp
 import java.time.Duration
+import java.util.HexFormat
 
 /**
  * Tests PgSessionRegistry against a real PostgreSQL (Docker via Testcontainers).
@@ -63,6 +67,15 @@ class PgSessionRegistrySpec
   /** A freshly migrated schema, as `Main` leaves it at startup. */
   private def migratedSchema(pool: HikariDataSource): IO[Unit] =
     emptySchema(pool) *> Migrations.migrate(pool).void
+
+  private def storedIds(pool: HikariDataSource): IO[List[String]] =
+    ConnectionPool.withConnection(pool) { conn =>
+      val rs = conn.createStatement().executeQuery("SELECT session_id FROM oauth_sessions ORDER BY session_id")
+      Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toList
+    }
+
+  private def sha256(value: String): String =
+    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes("UTF-8")))
 
   private def session(id: String, groups: List[String]): OAuthSessionData =
     val now = System.currentTimeMillis()
@@ -159,6 +172,59 @@ class PgSessionRegistrySpec
       }
     }
 
+    "store only a hash of the session id, which is no session id itself" in {
+      withPool { pool =>
+        for
+          _ <- migratedSchema(pool)
+          registry <- PgSessionRegistry.create(pool, 300)
+          _ <- registry.createSession(session("s-1", Nil))
+          _ <- registry.createSession(session("s-2", Nil))
+          stored <- storedIds(pool)
+          found <- registry.getSession("s-1")
+          byStored <- stored.traverse(registry.getSession)
+          _ <- stored.traverse_(registry.deleteSession)
+          kept <- storedIds(pool)
+          _ <- registry.deleteSession("s-1")
+          deleted <- registry.getSession("s-1")
+          other <- registry.getSession("s-2")
+        yield
+          stored should contain theSameElementsAs List("s-1", "s-2").map(sha256)
+          found.map(_.sessionId) shouldBe Some("s-1")
+          byStored.flatten shouldBe empty
+          kept shouldBe stored
+          deleted shouldBe None
+          other.map(_.sessionId) shouldBe Some("s-2")
+      }
+    }
+
+    "keep the sessions of a database at V11, and not accept a plain id stored later" in {
+      def insert(pool: HikariDataSource, id: String) = exec(pool,
+        s"""INSERT INTO oauth_sessions (session_id, user_id, groups, provider, expires_at)
+           |VALUES ('$id', 'u', '{a}', 'p', now() + interval '1 hour')""".stripMargin)
+      // As the server makes them, and as wide as the column
+      val ids = List("Zk3_-9aQwErTyUiOpAsDfGhJkLzXcVbNm0123456789", "ü" * 64)
+      withPool { pool =>
+        for
+          _ <- emptySchema(pool)
+          _ <- IO.blocking(Flyway.configure().configuration(Migrations.flyway(pool).getConfiguration).target("11").load().migrate())
+          _ <- ids.traverse_(insert(pool, _))
+          _ <- Migrations.migrate(pool)
+          registry <- PgSessionRegistry.create(pool, 300)
+          stored <- storedIds(pool)
+          found <- ids.traverse(registry.getSession)
+          // A server of the previous version still runs
+          _ <- insert(pool, "written-later")
+          later <- registry.getSession("written-later")
+          _ <- ids.traverse_(registry.deleteSession)
+          left <- storedIds(pool)
+        yield
+          stored should contain theSameElementsAs ids.map(sha256)
+          found.flatten.map(s => (s.sessionId, s.groups)) shouldBe ids.map((_, List("a")))
+          later shouldBe None
+          left shouldBe List("written-later")
+      }
+    }
+
     "round-trip auth state including nonce and browser binding hash" in {
       withPool { pool =>
         val state = AuthorizationState(
@@ -206,22 +272,6 @@ class PgSessionRegistrySpec
           removed shouldBe 1
           valid.map(_.state) shouldBe Some("valid")
           expired shouldBe None
-      }
-    }
-  }
-
-  "SessionRegistry.create" should {
-
-    "build a PostgreSQL registry when storage is postgres" in {
-      withPool { pool =>
-        for
-          _ <- migratedSchema(pool)
-          registry <- SessionRegistry.create(OAuthSessionStorage.Postgres, Some(pool), 300)
-          _ <- registry.createSession(session("factory", List("g")))
-          loaded <- registry.getSession("factory")
-        yield
-          registry shouldBe a[PgSessionRegistry]
-          loaded.map(_.groups) shouldBe Some(List("g"))
       }
     }
   }

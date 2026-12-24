@@ -114,19 +114,10 @@ Sessions are managed via HTTP cookies with these security settings:
 
 ### Session Storage
 
-Selected with `OAUTH_SESSION_STORAGE` (`memory` | `postgres`, default `memory`).
-
-**In-Memory Storage (Development)** - `OAUTH_SESSION_STORAGE=memory`
-
-- Sessions stored in application memory
-- Lost on application restart
-- Not suitable for multi-instance deployments
-
-**PostgreSQL Storage (Production)** - `OAUTH_SESSION_STORAGE=postgres`
-
-- Sessions and in-flight login states persisted to the application database
-- Survives application restarts
-- Supports horizontal scaling
+- Sessions and in-flight login states are in the application database: protect it and its backups
+- Session ids are stored as hashes (SHA-256); only the browser has the id itself
+- They survive application restarts
+- Every server on the database accepts them
 - Tables (`oauth_sessions`, `oauth_auth_state`) are part of the Flyway-managed schema (`V1__baseline.sql`), applied at startup unless `DB_MIGRATE_ON_START=false`
 
 **Upgrading an existing `oauth_sessions` table**: older releases stored groups as a
@@ -190,10 +181,7 @@ For complete single sign-out, redirect users to provider's logout endpoint after
    export OAUTH_SESSION_COOKIE_SECURE=true
    ```
 
-2. **Use PostgreSQL session storage**
-   ```bash
-   export OAUTH_SESSION_STORAGE=postgres
-   ```
+2. **Protect the database**, which has the sessions: limit who can read it and its backups
 
 3. **Restrict redirect URIs** in provider configuration to exact match
 
@@ -327,7 +315,7 @@ To rotate client secrets without downtime:
 ### Suspected Token Compromise
 
 1. Rotate client secret immediately
-2. Invalidate all sessions (with `OAUTH_SESSION_STORAGE=postgres`: `DELETE FROM oauth_sessions;`; with in-memory storage, restart the server)
+2. Invalidate all sessions: `DELETE FROM oauth_sessions;` (a restart does not)
 3. Review access logs for unauthorized activity
 4. Notify affected users
 

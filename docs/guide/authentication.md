@@ -214,7 +214,8 @@ logged), so the well-known password never works in basic mode.
 - Failed logins are throttled per client IP and per username (see
   [rate limiting](configuration.md#rate-limiting)): after `RATE_LIMIT_LOGIN_MAX_ATTEMPTS` (10)
   failures within `RATE_LIMIT_LOGIN_WINDOW_SECONDS` (300) further attempts answer `429`, even with
-  the right password, until the window ends.
+  the right password, until the window ends. Each server counts for itself, so with several servers the
+  [limit is multiplied](configuration.md#rate-limits-several-servers).
 
 ### Login
 
@@ -311,7 +312,7 @@ Administrators are the members of the groups in `OAUTH_ADMIN_GROUPS` (comma-sepa
 against the groups claim). With no admin groups configured no SSO user is an administrator; use
 `API_KEY` or an admin-scoped access token for administration.
 
-Sessions live in memory or, with `OAUTH_SESSION_STORAGE=postgres`, in the database; expired
+Sessions are in the database, so they survive a restart and are valid on every server; expired
 sessions and login states are removed periodically.
 
 ## WebSocket

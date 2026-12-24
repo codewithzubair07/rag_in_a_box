@@ -45,7 +45,7 @@ an administrator with `POST /api/v1/tokens`.
 | `API_KEY` | Keeps working while set |
 | Password users (`users` table) | Kept, but they can only log in in basic mode |
 | JWTs issued in basic mode | Rejected in every other mode; also invalid after `JWT_SECRET` changes |
-| OAuth sessions | Rejected outside oauth mode; in-memory sessions are lost on restart |
+| OAuth sessions | Rejected outside oauth mode |
 | Collection permissions | Kept, but they name user identities, which differ between modes (below) |
 
 ### Identities and collection permissions
@@ -90,7 +90,6 @@ export OAUTH_CLIENT_ID=your-client-id
 export OAUTH_CLIENT_SECRET=your-client-secret
 export OAUTH_REDIRECT_URI=https://app.example.com/api/v1/oauth/callback
 export OAUTH_ADMIN_GROUPS=ragbox-admins          # who administers ragbox
-export OAUTH_SESSION_STORAGE=postgres            # for more than one replica
 ```
 
 1. Register the application with the provider and set the redirect URI exactly as above
@@ -148,9 +147,8 @@ Alternatives:
 - Use `OAUTH_CLAIM_USER_ID=email`, if both providers assert verified e-mail addresses
   (logins without `email_verified: true` are then rejected with `403`).
 
-Existing sessions keep the old identity until they expire; to force everyone to log in again
-with `OAUTH_SESSION_STORAGE=postgres`, run `DELETE FROM oauth_sessions;` (with in-memory
-storage, a restart does it).
+Existing sessions keep the old identity until they expire, also after a restart; to force everyone to
+log in again, run `DELETE FROM oauth_sessions;`.
 
 ---
 
@@ -162,8 +160,6 @@ rollout a request may reach either. Plan for that:
 1. Test the new configuration in staging, including the login flow.
 2. Make sure integrations authenticate with `API_KEY` or `rat_` tokens, which both modes accept.
 3. Roll out; users whose session or JWT the new mode does not accept are asked to log in again.
-4. With several replicas in oauth mode, use `OAUTH_SESSION_STORAGE=postgres`, or a session
-   created by one replica is unknown to the others.
 
 ---
 

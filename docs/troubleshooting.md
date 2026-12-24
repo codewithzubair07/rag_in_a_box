@@ -462,7 +462,8 @@ Failed `POST /api/v1/auth/login` attempts are limited per client IP and per user
 (`RATE_LIMIT_LOGIN_MAX_ATTEMPTS`, default 10 per `RATE_LIMIT_LOGIN_WINDOW_SECONDS`, default
 300), even when `RATE_LIMIT_ENABLED=false`. Behind a reverse proxy, set
 `RATE_LIMIT_TRUSTED_PROXIES` so clients are told apart by `X-Forwarded-For` rather than all
-sharing the proxy's address.
+sharing the proxy's address. Each server counts for itself, so with several servers a login can be throttled on one
+and work on another.
 
 ## Memory Issues
 

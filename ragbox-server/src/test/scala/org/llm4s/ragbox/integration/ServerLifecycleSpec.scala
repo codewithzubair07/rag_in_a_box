@@ -47,8 +47,8 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
 
     val awaitRun: IO[Unit] = eventually(count("application_name = 'gated-source' AND wait_event = 'advisory'"))(_ == 1).void
 
-    /** Connections other than an ingestion run's: the application's pool. */
-    val pooled: IO[Int] = count("application_name NOT IN ('gated-source', 'ragbox-ingestion-lock')")
+    /** Connections other than an ingestion run's and the one for events: the application's pool. */
+    val pooled: IO[Int] = count("application_name NOT IN ('gated-source', 'ragbox-ingestion-lock', 'ragbox-events')")
   }
 
   private def eventually[A](io: IO[A])(done: A => Boolean): IO[A] =

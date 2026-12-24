@@ -1,5 +1,6 @@
 package org.llm4s.ragbox.config
 
+import com.typesafe.config.ConfigFactory
 import org.llm4s.ragbox.ConfigLoader
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -165,27 +166,19 @@ class OAuthConfigSpec extends AnyFlatSpec with Matchers {
     OAuthSessionConfig().preAuthCookieName shouldBe "ragbox_oauth_state"
   }
 
-  "OAuthSessionStorage.fromString" should "parse memory and postgres case-insensitively" in {
-    OAuthSessionStorage.fromString("memory") shouldBe Right(OAuthSessionStorage.Memory)
-    OAuthSessionStorage.fromString("Postgres") shouldBe Right(OAuthSessionStorage.Postgres)
-    OAuthSessionStorage.fromString("postgresql") shouldBe Right(OAuthSessionStorage.Postgres)
-    OAuthSessionStorage.fromString("redis").isLeft shouldBe true
-  }
-
-  "OAuthConfig" should "default to in-memory session storage" in {
-    OAuthConfig(OidcProviders.google("id", "secret", "http://localhost/cb")).sessionStorage shouldBe
-      OAuthSessionStorage.Memory
-  }
-
-  "SessionRegistry.create" should "build an in-memory registry for memory storage" in {
-    import cats.effect.unsafe.implicits.global
-    SessionRegistry.create(OAuthSessionStorage.Memory, None, 300).unsafeRunSync() shouldBe a[InMemorySessionRegistry]
-  }
-
-  it should "fail for postgres storage without a database pool" in {
-    import cats.effect.unsafe.implicits.global
-    val result = SessionRegistry.create(OAuthSessionStorage.Postgres, None, 300).attempt.unsafeRunSync()
-    result.left.toOption.get shouldBe a[OidcError.ConfigurationError]
+  "The removed setting OAUTH_SESSION_STORAGE" should "still load, and be noticed unless it says postgres" in {
+    val oauth = """security.auth { mode = oauth, oauth { client-id = id, client-secret = secret, redirect-uri = "http://localhost/cb" } }"""
+    def noticed(conf: String, env: Map[String, String] = Map.empty): Boolean = {
+      val overrides = ConfigFactory.parseString(s"$oauth\n$conf")
+      ConfigLoader.parseConfig(overrides.withFallback(ConfigFactory.load()).resolve()).security.auth.oauth.map(_.provider.clientId) shouldBe Some("id")
+      ConfigLoader.setsSessionStorage(overrides, env)
+    }
+    noticed("") shouldBe false
+    noticed("security.auth.oauth.session-storage = memory") shouldBe true
+    noticed("security.auth.oauth.session-storage = postgres") shouldBe false
+    noticed("", Map("OAUTH_SESSION_STORAGE" -> "Memory")) shouldBe true
+    noticed("", Map("OAUTH_SESSION_STORAGE" -> "postgresql")) shouldBe false
+    noticed("", Map("OAUTH_SESSION_STORAGE" -> "")) shouldBe false
   }
 
   "OAuthConfig" should "combine all configuration components" in {

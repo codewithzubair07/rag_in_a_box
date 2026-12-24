@@ -241,7 +241,6 @@ config:
       keycloakRealm: corp
       scopes: "openid profile email groups"
       adminGroups: ragbox-admins
-      sessionStorage: postgres      # needed with more than one replica
 secrets:
   oauth:
     clientSecret: "..."
