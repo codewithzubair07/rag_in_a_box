@@ -189,10 +189,6 @@ export const useWebSocketStore = defineStore('websocket', () => {
     }
   }
 
-  function clearIngestionProgress(source: string) {
-    ingestionProgress.value.delete(source)
-  }
-
   return {
     connected,
     isConnected,
@@ -204,6 +200,5 @@ export const useWebSocketStore = defineStore('websocket', () => {
     connect,
     disconnect,
     reconnect,
-    clearIngestionProgress,
   }
 })

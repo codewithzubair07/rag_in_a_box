@@ -11,7 +11,8 @@ nav_order: 13
 Server-side ingestion: one-shot directory and URL ingestion, and running the configured sources
 (see [Configuration](/guide/configuration) and [S3 Ingestion](/guide/s3-ingestion)). External
 systems that push documents use the [Documents](/api/documents) and [Sync](/api/sync) APIs
-instead.
+instead. Administrators can also run, pause and schedule the sources on the
+[Ingestion page](/guide/configuration#schedules) of the admin UI.
 {: .fs-6 .fw-300 }
 
 ## Table of Contents

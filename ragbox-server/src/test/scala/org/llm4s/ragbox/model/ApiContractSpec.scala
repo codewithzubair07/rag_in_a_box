@@ -154,6 +154,27 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
     oldestWaitingSince = Some(t0), failures = Seq(indexFailure), index = indexInfo
   )
 
+  // --- Ingestion ----------------------------------------------------------------
+  private val ingestResponse = IngestResponse(
+    sourceName = "handbook", sourceType = "directory", documentsAdded = 1, documentsUpdated = 2, documentsDeleted = 3,
+    documentsUnchanged = 4, documentsFailed = 5, durationMs = 1200, error = Some("cancelled"), removalsHeldBack = 6,
+    removalsHeldBackReason = Some("over the limit"), notStarted = false
+  )
+  private val ingestionRun = IngestionRun(
+    id = 42, source = "handbook", sourceType = "directory", trigger = "schedule", state = IngestionRun.Succeeded, startedAt = t0,
+    endedAt = Some(t0), documentsAdded = Some(1), documentsUpdated = Some(2), documentsDeleted = Some(3), documentsUnchanged = Some(4),
+    documentsFailed = Some(5), removalsHeldBack = Some(6), removalsHeldBackReason = Some("over the limit"), error = Some("cancelled")
+  )
+  private val scheduleRequest = ScheduleRequest("daily", Some("UTC"))
+  private val sourceSchedule = SourceScheduleInfo(
+    schedule = "0 5 * * *", timeZone = "Europe/London", origin = Some("api"), configured = scheduleRequest, paused = false,
+    nextRun = Some(t0), waiting = false
+  )
+  private val sourceInfo = SourceInfo(
+    name = "handbook", sourceType = "directory", enabled = true, config = Map("path" -> "/data"), running = false,
+    lastRun = Some(ingestionRun), schedule = Some(sourceSchedule)
+  )
+
   // --- Analytics --------------------------------------------------------------
   private val queryConfigSnapshot = QueryConfigSnapshot(
     topK = 5, fusionStrategy = Some("rrf"), systemPrompt = Some("You are helpful."), llmTemperature = Some(0.1),
@@ -245,6 +266,17 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
       embeddingDimensions = Some(3072), chunkingStrategy = "sentence", chunkSize = 800, chunkOverlap = 150, documents = 5,
       characters = 12000, chunks = 20, embeddingCalls = 6, documentsWithoutText = 1, withoutTextExamples = Seq("old-1")
     )),
+    // Ingestion
+    entry("IngestResponse", ingestResponse),
+    entry("IngestionRun", ingestionRun),
+    entry("IngestionRunListResponse", IngestionRunListResponse(Seq(ingestionRun), total = 1, page = 1, pageSize = 50)),
+    entry("ScheduleRequest", scheduleRequest),
+    entry("SourceScheduleInfo", sourceSchedule),
+    entry("SourceInfo", sourceInfo),
+    entry("IngestionStatusResponse", IngestionStatusResponse(
+      running = false, lastRun = Some(t0), lastResults = Seq(ingestResponse), nextScheduledRun = Some(t0), sources = Seq(sourceInfo)
+    )),
+    entry("IngestionAccepted", IngestionAccepted("handbook", "The source runs once more as soon as it can")),
     // Pipeline config and query metrics
     entry("RAGConfigInfo", RAGConfigInfo(
       chunkingStrategy = "sentence", chunkSize = 800, chunkOverlap = 150, topK = 5, fusionStrategy = "rrf",
