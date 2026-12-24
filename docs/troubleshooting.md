@@ -390,7 +390,7 @@ documents are really gone, approve the removal (for `POST /api/v1/ingest/directo
 [Limit on removals](guide/configuration.md#removal-limit).
 
 If `removalsHeldBack` is `0` but there is a reason, the run could not tell what is gone, and an approval does not help.
-Raise `max-pages` of the source, or look in the log for what could not be read.
+Raise `max-pages` of the source, or look in the log for what could not be read. A page that answers `404` or `410` does not cause this.
 
 ### Duplicate documents
 

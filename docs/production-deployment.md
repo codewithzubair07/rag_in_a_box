@@ -1026,6 +1026,10 @@ source. See [Limit on removals](guide/configuration.md#removal-limit).
 relies on the removal must check `removalsHeldBack` in the result. To approve the removal, send the request again with
 `"maxRemovals": N`. This limit cannot be switched off. An earlier server ignores the field, and removes without a limit.
 
+A page of a web source that answers `404` or `410` now counts as gone. Before, one dead link stopped every removal of the
+source. So the first runs can remove pages that disappeared long ago, or hold them back for your approval. With
+`removal-limit = false` there is no limit if the whole site answers `404` for a while.
+
 ### Directory ingestion through the API
 
 The directory ingestion API now uses the normalised absolute path as the source ID.
