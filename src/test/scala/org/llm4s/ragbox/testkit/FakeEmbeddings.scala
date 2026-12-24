@@ -40,6 +40,9 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   /** While set, an embedding call with a text it matches fails, and others succeed. */
   @volatile var failingOn: String => Boolean = _ => false
 
+  /** While true for a model, every embedding call for it fails. */
+  @volatile var failingModel: String => Boolean = _ => false
+
   /** The HTTP status failing calls report; None as when the provider is not reached. */
   @volatile var failingStatus: Option[String] = None
 
@@ -50,7 +53,7 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   def embeddedCount: Int = embedded.get()
 
   private final class Provider(config: EmbeddingProviderConfig) extends EmbeddingProvider {
-    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing || request.input.exists(failingOn)) {
+    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing || failingModel(request.model.name.asString) || request.input.exists(failingOn)) {
       Left(EmbeddingError(failingStatus, "fake embedding provider down", Descriptor.id))
     } else {
       embedded.addAndGet(request.input.size)
@@ -70,8 +73,8 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   private class Descriptor(name: String, needsKey: Boolean) extends EmbeddingProviderDescriptor {
     override val id: ProviderId = ProviderId(name)
     override val configSpec: EmbeddingConfigSpec = EmbeddingConfigSpec(requiresApiKey = needsKey)
-    override val modelDimensions: Map[ModelName, Int] = Map(Model -> Dimensions, OtherModel -> Dimensions, LongModel -> LongDimensions)
-      .map { case (model, dimensions) => ModelName(model) -> dimensions }
+    override val modelDimensions: Map[ModelName, Int] = Seq(Model, OtherModel, LongModel, OtherModel2, LongModel2)
+      .map(model => ModelName(model) -> FakeEmbeddings.dimensionsOf(model)).toMap
 
     override def buildConfig(
       section: EmbeddingProviderSection,
@@ -100,13 +103,17 @@ object FakeEmbeddings {
   val LongModel: String = "long-embedding"
   val LongDimensions: Int = 128
 
-  private def dimensionsOf(model: String): Int = if (model == LongModel) LongDimensions else Dimensions
+  /** The same for another suite that runs at the same time, so that a test which counts log messages does not count that one's. */
+  val OtherModel2: String = "second-other-model"
+  val LongModel2: String = "second-long-model"
+
+  private def dimensionsOf(model: String): Int = if (model == LongModel || model == LongModel2) LongDimensions else Dimensions
 
   def apply(failFirstBuilds: Int = 0): FakeEmbeddings = new FakeEmbeddings(failFirstBuilds)
 
   def vectorFor(text: String, model: String = Model): Seq[Double] = {
     val counts = Array.fill(dimensionsOf(model))(0.0)
-    val salt = if (model == OtherModel) model else ""
+    val salt = if (model == OtherModel || model == OtherModel2) model else ""
     text.toLowerCase.split("[^a-z0-9]+").filter(_.nonEmpty).foreach { word =>
       counts(Math.floorMod((salt + word).hashCode, counts.length)) += 1.0
     }

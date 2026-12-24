@@ -87,7 +87,8 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private val RagboxTables = Set(
     "document_registry", "sync_status", "chunk_registry", "config_history", "runtime_config",
     "collection_configs", "query_logs", "users", "access_tokens", "experiments", "chat_sessions",
-    "chat_messages", "oauth_sessions", "oauth_auth_state", "document_index", "search_indexes"
+    "chat_messages", "oauth_sessions", "oauth_auth_state", "document_index", "search_indexes",
+    "index_documents", "index_documents_other", "index_chunks", "index_chunks_other"
   )
 
   /** The schema of a freshly migrated database, computed once. */
@@ -100,9 +101,9 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   "Migrating an empty database" should "create ragbox's full schema" in withContainers { pg =>
     val db = freshDatabase(pg, migrate = false)
     val result = migrate(db)
-    result.applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
-    result.schemaVersion shouldBe Some("8")
-    history(db) shouldBe Seq(("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true))
+    result.applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
+    result.schemaVersion shouldBe Some("9")
+    history(db) shouldBe Seq(("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true), ("9", "SQL", true))
 
     val s = schema(db)
     s.tables shouldBe RagboxTables
@@ -147,8 +148,8 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     val before = schema(db)
     val again = migrate(db)
     again.applied shouldBe empty
-    again.schemaVersion shouldBe Some("8")
-    history(db) should have size 8
+    again.schemaVersion shouldBe Some("9")
+    history(db) should have size 9
     schema(db) shouldBe before
   }
 
@@ -165,7 +166,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         |""".stripMargin)
     def tokens() = rows(db, "SELECT name FROM access_tokens ORDER BY token_hash")(_.getString(1))
 
-    migrate(db).applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V5", "V6", "V7", "V8")
+    migrate(db).applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V5", "V6", "V7", "V8", "V9")
     schema(db) shouldBe freshSchema
     tokens() shouldBe Seq("alice's", "bob's", "api key's")
     execute(db, "DELETE FROM users WHERE username = 'alice'")
@@ -194,9 +195,9 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       withClue(s"round $round: ") {
         val db = freshDatabase(pg, migrate = false)
         val results = migrateConcurrently(db, ConcurrentInstances)
-        results.flatMap(_.applied).map(_.takeWhile(_ != ' ')).sorted shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
-        results.flatMap(_.schemaVersion).distinct shouldBe Seq("8")
-        history(db) shouldBe Seq(("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true))
+        results.flatMap(_.applied).map(_.takeWhile(_ != ' ')).sorted shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
+        results.flatMap(_.schemaVersion).distinct shouldBe Seq("9")
+        history(db) shouldBe Seq(("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true), ("9", "SQL", true))
         schema(db) shouldBe freshSchema
       }
     }
@@ -206,7 +207,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     val db = freshDatabase(pg, migrate = false)
     // Two is what `--migrate-only` gives it: the lock is held on Flyway's main connection
     val results = run((1 to 3).toList.parTraverse(_ => pool(db, maxPoolSize = 2).use(Migrations.migrate)))
-    results.flatMap(_.applied).map(_.takeWhile(_ != ' ')).sorted shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
+    results.flatMap(_.applied).map(_.takeWhile(_ != ' ')).sorted shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
     lockIsFree(db) shouldBe true
   }
 
@@ -233,12 +234,14 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       val db = freshDatabase(pg, migrate = false)
       // What the last release before Flyway created at startup, then its llm4s tables and data
       execute(db, resource("db/legacy/in-code-ddl.sql"))
-      // Today's code writes them, which needs what V6 to V8 add
+      // Today's code writes them, which needs what V6 to V9 add
       execute(db, resource("db/migration/V6__store_document_text.sql"))
       execute(db, resource("db/migration/V7__document_index.sql"))
       execute(db, resource("db/migration/V8__search_indexes.sql"))
+      execute(db, s"BEGIN; ${resource("db/migration/V9__several_indexes.sql")}; COMMIT")
       run(ragService(db).use(s => createPublic(s, "docs") *>
         s.ingestDocument("Legacy content about pelicans.", "legacy-doc", Map("collection" -> "docs"))))
+      execute(db, PgVectorFixture.UndoV9)
       execute(db,
         "ALTER TABLE document_registry DROP COLUMN full_text, DROP COLUMN text_hash, DROP COLUMN revision; DROP SEQUENCE document_revision_seq; DROP TABLE document_index, search_indexes; DROP FUNCTION search_indexes_require_active()")
       execute(db,
@@ -256,11 +259,11 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
           |INSERT INTO collection_configs (collection, strategy) VALUES ('docs', 'markdown');
           |""".stripMargin)
 
-      val tables = (RagboxTables - "document_index" - "search_indexes").toSeq.sorted
+      val tables = RagboxTables.filterNot(t => t == "document_index" || t == "search_indexes" || t.startsWith("index_")).toSeq.sorted
       def contents(): Seq[String] =
         tables.map { t =>
-          // Without the columns V4 and V6 add
-          val row = "(to_jsonb(t) - '{password_changed_at,full_text,text_hash,revision}'::text[])::text"
+          // Without the columns V4, V6 and V9 add
+          val row = "(to_jsonb(t) - '{password_changed_at,full_text,text_hash,revision,index_id}'::text[])::text"
           rows(db, s"SELECT COALESCE(string_agg($row, '|' ORDER BY $row), '') FROM $t t")(_.getString(1)).head
         }
       val before = contents()
@@ -271,8 +274,8 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       llm4sTables should not be empty // llm4s's own tables, which the migrations leave alone
 
       val result = migrate(db)
-      result.applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
-      history(db) shouldBe Seq(("0", "BASELINE", true), ("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true))
+      result.applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
+      history(db) shouldBe Seq(("0", "BASELINE", true), ("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true), ("9", "SQL", true))
 
       // Same schema as a fresh database, same data; llm4s's tables untouched
       val adopted = schema(db)
@@ -303,8 +306,8 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         val db = freshDatabase(pg, migrate = false)
         execute(db, resource("db/legacy/in-code-ddl.sql"))
         val results = migrateConcurrently(db, ConcurrentInstances)
-        results.flatMap(_.applied).map(_.takeWhile(_ != ' ')).sorted shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
-        history(db) shouldBe Seq(("0", "BASELINE", true), ("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true))
+        results.flatMap(_.applied).map(_.takeWhile(_ != ' ')).sorted shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
+        history(db) shouldBe Seq(("0", "BASELINE", true), ("1", "SQL", true), ("2", "SQL", true), ("3", "SQL", true), ("4", "SQL", true), ("5", "SQL", true), ("6", "SQL", true), ("7", "SQL", true), ("8", "SQL", true), ("9", "SQL", true))
         schema(db) shouldBe freshSchema
       }
     }
@@ -337,7 +340,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         |INSERT INTO oauth_auth_state (state, code_verifier, expires_at) VALUES ('stale', 'v', NOW() + INTERVAL '1 hour');
         |""".stripMargin)
 
-    migrate(db).applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8")
+    migrate(db).applied.map(_.takeWhile(_ != ' ')) shouldBe Seq("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9")
     schema(db) shouldBe freshSchema
 
     // New columns get their defaults on existing rows

@@ -7,23 +7,26 @@ import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, ChunkingSettings, Embe
 import org.llm4s.ragbox.model.IndexInfo
 import org.llm4s.ragbox.registry.{IndexEmbedding, IndexRecord, PgIndexRegistry}
 
+import java.net.URI
 import java.util.concurrent.atomic.AtomicReference
+import scala.util.Try
 
 /**
- * The search index, and how its settings compare with the configured ones (issue #183).
+ * The settings of the search indexes, and how they compare with the configured ones (issue #183).
  *
  * '''The embedding model is the index's''', whatever is configured, for questions and for documents: vectors of two
  * models in one index would be compared, and mean nothing to each other. The configured model is used from the
  * next start at which the index has no vectors. If its provider is another one than configured, it is called at the address
  * recorded with the index, never at a guessed one. The record is read from the database
- * for each use, as another server may have started with other settings while the index was empty.
+ * for each use, as another server may have started with other settings while the index was empty, or switched to another
+ * index ([[IndexRebuild]]).
  *
  * '''The chunking''' only makes an index outdated: new documents get the current one.
  */
-final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, settings: RuntimeSettings, records: PgIndexRegistry) {
+final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, settings: RuntimeSettings, val records: PgIndexRegistry) {
   import ActiveIndex.logger
 
-  private val configured = IndexEmbedding(
+  val configured: IndexEmbedding = IndexEmbedding(
     providerRegistry.canonicalEmbeddingId(config.embedding.providerId).asString, config.embedding.model,
     Llm4sPipeline.embeddingDimensions(config, providerRegistry),
     config.embedding.baseUrl.filter(ActiveIndex.isPlain), config.embedding.baseUrl.forall(ActiveIndex.isPlain)
@@ -31,7 +34,8 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
 
   private def isConfiguredProvider(used: IndexEmbedding): Boolean = used.provider == configured.provider
 
-  private def chunking: ChunkingSettings = {
+  /** The current default chunking. */
+  def chunking: ChunkingSettings = {
     val now = settings.current
     ChunkingSettings(now.chunkingStrategy, now.chunkSize, now.chunkOverlap)
   }
@@ -44,39 +48,38 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
    */
   def open(documentLock: DocumentLock): IO[Option[Int]] =
     for {
-      before <- records.current
-      empty <- records.isEmpty
+      before <- records.active
+      empty <- records.isEmpty(before)
       // Under the lock no write is between embedding a document and storing its vectors
       _ <- IO.whenA(empty && !(before.embedding.contains(configured) && before.chunking.contains(chunking)))(
-        documentLock.withAllLocked(records.follow(configured, chunking))
+        documentLock.withAllLocked(records.follow(before, configured, chunking))
       )
-      opened <- records.current
-      _ <- IO.whenA(opened.embedding.isEmpty)(adopt)
-      _ <- IO.whenA(opened.embedding.exists(e =>
+      opened <- records.active
+      _ <- IO.whenA(opened.embedding.isEmpty)(adopt(opened))
+      all <- records.all
+      _ <- IO.whenA(all.flatMap(_.embedding).exists(e =>
         isConfiguredProvider(e) && (e.baseUrl, e.baseUrlUsable) != (configured.baseUrl, configured.baseUrlUsable)
       ))(records.moved(configured) *> IO(logger.info(s"The address of the index's embedding provider '${configured.provider}' changed; it is recorded")))
-      record <- records.current
-      _ <- IO(logger.info(s"Search index in '${records.vectors}': embedding model ${record.embedding.fold("unknown")(_.toString)}"))
+      record <- records.active
+      _ <- IO(logger.info(s"Search index in '${record.vectors}': embedding model ${record.embedding.fold("unknown")(_.toString)}"))
       _ <- report
     } yield record.embedding.flatMap(_.dimensions)
 
-  private def adopt: IO[Unit] = records.vectorLengths.flatMap { lengths =>
+  private def adopt(index: IndexRecord): IO[Unit] = records.vectorLengths(index).flatMap { lengths =>
     val length = configured.dimensions.orElse(lengths.maxByOption(_._2).map(_._1))
     val others = lengths.removedAll(length)
     IO.whenA(length.exists(lengths.contains))(
-      records.adopt(configured.copy(dimensions = length), chunking) *>
+      records.adopt(index, configured.copy(dimensions = length), chunking) *>
         IO(logger.info(s"The index was built before its settings were recorded. It is now taken to be built with the configured ones: $configured")) *>
         IO.whenA(others.nonEmpty)(IO(logger.warn(
           s"${others.values.sum} chunks have vectors of another length (${others.keys.toSeq.sorted.mkString(", ")}), so of another embedding model. " +
-            "Searches find them by keywords only: send their documents again, after deleting them"
+            "Searches find them by keywords only: rebuild the index (POST /api/v1/index/rebuild)"
         )))
     )
   }
 
   /** The model to embed questions and documents with, or why there is none. Its `dimensions` are those of the index. */
-  def embedding: IO[Either[String, EmbeddingConfig]] = records.current.map(usable)
-
-  private def usable(record: IndexRecord): Either[String, EmbeddingConfig] = record.embedding match {
+  def embedding(record: IndexRecord): Either[String, EmbeddingConfig] = record.embedding match {
     case None => Left(s"it is not known which embedding model the index was built with, as no vector is as long as those of $configured")
     case Some(used) if used.matches(configured) =>
       Right(config.embedding.copy(dimensions = used.dimensions.orElse(configured.dimensions)))
@@ -92,25 +95,39 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
       )
   }
 
-  /** Before a document is written: if it is the first one, the index has the current chunking. */
-  def followChunking: IO[Unit] = records.followChunking(chunking)
+  /** The configured model, or why it cannot be used. */
+  def usable: Either[String, EmbeddingConfig] = resolved(config.embedding, config.apiKeys).bimap(_.message, _ => config.embedding)
 
-  def info: IO[IndexInfo] = (records.current, records.isEmpty).mapN { (record, empty) =>
+  /** Before a document is written: if it is the first one, the index has the current chunking. */
+  def followChunking(record: IndexRecord): IO[Unit] = records.followChunking(record, chunking)
+
+  /** The active index. */
+  def info: IO[IndexInfo] = records.all.flatMap { all =>
+    all.find(_.isActive).traverse(info).map(_.get).map { active =>
+      // Only of one with another model, as only that sends the texts of documents anywhere else
+      val retired = all.filter(on => on.state == IndexRecord.Retired && !on.embedding.exists(isConfiguredProvider)).flatMap(on =>
+        embedding(on).toOption.map(used => s"The retired index ${on.id} is kept up to date until it is removed, so new documents are STILL SENT to " +
+          s"${used.provider} at ${address(used)}. To stop that, remove it (DELETE /api/v1/index/${on.id})"))
+      active.copy(warnings = active.warnings ++ retired)
+    }
+  }
+
+  def info(record: IndexRecord): IO[IndexInfo] = records.isEmpty(record).map { empty =>
     val otherEmbedding = Option.unless(record.embedding.exists(_.matches(configured))) {
       val used = record.embedding.fold("an unknown embedding model")(_.toString)
       s"The index was built with $used, not with the configured $configured, which is not used until the index is rebuilt. " +
-        usable(record).fold(
+        embedding(record).fold(
           reason => s"Searches use keywords only, and new documents wait: $reason. ",
           stillUsed => if (record.embedding.forall(isConfiguredProvider)) "Questions and new documents are embedded with the index's model. " else stillSent(stillUsed)
-        ) + "Configure the index's model again, or delete all documents, restart, and send them again"
+        ) + "Configure the index's model again, or rebuild the index (GET /api/v1/index/estimate, then POST /api/v1/index/rebuild)"
     }
     val otherChunking = record.chunking.filter(_ != chunking && !empty).map { used =>
       def show(c: ChunkingSettings) = s"${c.strategy}, size ${c.size}, overlap ${c.overlap}"
       s"The index was built with other default chunking (${show(used)}) than the current one (${show(chunking)}). " +
-        "Documents indexed before the change keep their chunks until they are indexed again"
+        "Documents indexed before the change keep their chunks until they are written again, or the index is rebuilt (POST /api/v1/index/rebuild)"
     }
     IndexInfo(
-      id = PgIndexRegistry.TheIndex,
+      id = record.id,
       embeddingProvider = record.embedding.map(_.provider),
       embeddingModel = record.embedding.map(_.model),
       embeddingDimensions = record.embedding.flatMap(_.dimensions),
@@ -126,13 +143,19 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
     )
   }
 
+  /** Where the texts to embed are sent: only the host, if the rest can be secret. */
+  def address(used: EmbeddingConfig): String = resolved(used, config.apiKeys).toOption.map(_.baseUrl.asUrl).flatMap { url =>
+    if (ActiveIndex.isPlain(url)) Some(url)
+    else Try(new URI(url)).toOption.filter(_.getHost != null).map(u => s"${u.getScheme}://${u.getHost}${if (u.getPort < 0) "" else s":${u.getPort}"}")
+  }.getOrElse("an unknown address")
+
+  private def resolved(used: EmbeddingConfig, apiKeys: ApiKeysConfig) =
+    Llm4sPipeline.embeddingProviderConfig(config.copy(embedding = used, apiKeys = apiKeys), providerRegistry)(used.provider)
+
   /** Said about a provider that is not configured any more but still gets texts: where they go, and how to stop that. */
   private def stillSent(used: EmbeddingConfig): String = {
-    def resolved(apiKeys: ApiKeysConfig) =
-      Llm4sPipeline.embeddingProviderConfig(config.copy(embedding = used, apiKeys = apiKeys), providerRegistry)(used.provider)
-    val address = resolved(config.apiKeys).fold(_ => "an unknown address", _.baseUrl.asUrl)
-    val removeKey = if (resolved(ApiKeysConfig()).isLeft) s"remove ${ApiKeysConfig.envVarFor(used.provider)} and restart, or " else ""
-    s"Questions and new documents are STILL SENT to ${used.provider} at $address. To stop that at once, ${removeKey}run in the database: " +
+    val removeKey = if (resolved(used, ApiKeysConfig()).isLeft) s"remove ${ApiKeysConfig.envVarFor(used.provider)} and restart, or " else ""
+    s"Questions and new documents are STILL SENT to ${used.provider} at ${address(used)}. To stop that at once, ${removeKey}run in the database: " +
       s"${ActiveIndex.StopOldProvider}. Searches then use keywords only, and new documents wait. "
   }
 

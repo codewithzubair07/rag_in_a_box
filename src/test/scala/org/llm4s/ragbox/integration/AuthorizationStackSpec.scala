@@ -214,6 +214,13 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       get("/api/v1/tokens"),
       get("/api/v1/visibility/stats"),
       get("/api/v1/visibility/chunks"),
+      get("/api/v1/index"),
+      get("/api/v1/index/estimate"),
+      post("/api/v1/index/rebuild", Json.obj()),
+      put("/api/v1/index/1/pause", Json.obj()),
+      put("/api/v1/index/1/resume", Json.obj()),
+      put("/api/v1/index/1/activate", Json.obj()),
+      req(Method.DELETE, "/api/v1/index/1"),
       get("/api/v1/analytics/queries"),
       get("/api/v1/analytics/queries/summary"),
       get("/api/v1/analytics/suggestions")
@@ -232,7 +239,37 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     }
   }
 
-  it should "deny access tokens without the admin scope outside their scopes" in withFixture() { f =>
+  "An index" should "be rebuilt, switched to and removed through the API" in withFixture() { f =>
+    def activate(id: Int, evenIfIncomplete: Boolean) = f.run(asAdmin(put(s"/api/v1/index/$id/activate", Json.obj("evenIfIncomplete" -> evenIfIncomplete.asJson))))
+    def remove(id: String) = f.status(asAdmin(req(Method.DELETE, s"/api/v1/index/$id")))
+    for {
+      _ <- seed(f)
+      estimate <- f.run(asAdmin(get("/api/v1/index/estimate")))
+      _ <- IO((estimate._1, estimate._2.hcursor.get[Int]("documents"), estimate._2.hcursor.get[String]("address")) shouldBe (Status.Ok, Right(2), Right(FakeEmbeddings.DefaultUrl)))
+      started <- f.run(asAdmin(post("/api/v1/index/rebuild", Json.obj())))
+      id = started._2.hcursor.get[Int]("id").toOption.get
+      _ <- IO((started._1, started._2.hcursor.get[String]("state"), started._2.hcursor.get[Int]("waiting")) shouldBe (Status.Accepted, Right("building"), Right(2)))
+      again <- f.status(asAdmin(post("/api/v1/index/rebuild", Json.obj())))
+      paused <- f.run(asAdmin(put(s"/api/v1/index/$id/pause", Json.obj())))
+      resumed <- f.run(asAdmin(put(s"/api/v1/index/$id/resume", Json.obj())))
+      _ <- IO((again, paused._2.hcursor.get[Boolean]("paused"), resumed._2.hcursor.get[Boolean]("paused")) shouldBe (Status.Conflict, Right(true), Right(false)))
+      // No background task runs here, so nothing is in it
+      early <- activate(id, evenIfIncomplete = false)
+      _ <- IO((early._1, early._2.hcursor.get[String]("message").toOption.get) should matchPattern { case (Status.Conflict, m: String) if m.contains("2 documents") => })
+      switched <- activate(id, evenIfIncomplete = true)
+      _ <- IO((switched._1, switched._2.hcursor.get[String]("state")) shouldBe (Status.Ok, Right("active")))
+      back <- activate(1, evenIfIncomplete = false)
+      states <- f.run(asAdmin(get("/api/v1/index"))).map(_._2.hcursor.downField("indexes").values.get.map(_.hcursor.get[String]("state").toOption.get))
+      _ <- IO((back._1, states) shouldBe (Status.Ok, Vector("active", "retired")))
+      statuses <- List("1", id.toString, "99", "x").traverse(remove)
+      _ <- IO(statuses shouldBe List(Status.Conflict, Status.Conflict, Status.NotFound, Status.NotFound))
+      _ <- connect(f.db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute("UPDATE search_indexes SET state_since = now() - interval '61 seconds'"))))
+      removed <- remove(id.toString)
+      found <- searchIds(f, asAdmin)
+    } yield (removed, found) shouldBe (Status.NoContent, Set("doc-public", "doc-secret"))
+  }
+
+  "The API" should "deny access tokens without the admin scope outside their scopes" in withFixture() { f =>
     for {
       created <- f.run(asAdmin(post("/api/v1/tokens", Json.obj("name" -> "q".asJson, "scopes" -> List("query").asJson))))
       token = created._2.hcursor.get[String]("token").toOption.get
@@ -463,9 +500,9 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       _ <- seedReaders(f)
       _ <- f.status(asAdmin(put(path, solar("shared", "user:alice", "user:bob")))).map(_ shouldBe Status.Created)
       bobBefore <- f.status(as(f.bob)(get(path)))
-      _ <- execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+      _ <- execute("ALTER TABLE index_chunks RENAME TO index_chunks_gone")
       update <- f.status(asAdmin(put(path, solar("shared", "user:alice"))))
-      _ <- execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+      _ <- execute("ALTER TABLE index_chunks_gone RENAME TO index_chunks")
       bobFinds <- searchIds(f, as(f.bob))
       bobGets <- f.status(as(f.bob)(get(path)))
       bobChanges <- f.status(as(f.bob)(put(path, solar("shared", "user:bob"))))

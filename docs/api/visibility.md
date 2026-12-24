@@ -56,7 +56,7 @@ which is the configured one, differs (see [Changing the embedding model](/guide/
 }
 ```
 
-`warnings` says what does not match, and what to do. The embedding fields are `null` while the model is not known.
+This is the active index. The [Index Rebuild API](/api/rebuild) lists the others, while there are any. `warnings` says what does not match, and what to do. The embedding fields are `null` while the model is not known.
 
 `embeddingBaseUrl` is where the index's provider is called while another one is configured, or `null` for its default address.
 `embeddingBaseUrlUsable` is `false` if it is not called then: its address had a login, a query or a fragment and is not

@@ -2,7 +2,7 @@
 layout: page
 title: Permissions API
 parent: API Reference
-nav_order: 13
+nav_order: 14
 ---
 
 # Permissions API

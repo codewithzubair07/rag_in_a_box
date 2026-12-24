@@ -152,6 +152,59 @@ final case class IndexInfo(
 ) derives Codec.AsObject
 
 /**
+ * An index, and how far it is.
+ *
+ * @param state              `building`, `active` or `retired`; the active one is searched
+ * @param since              since when it is in this state
+ * @param done               documents that are up to date in it
+ * @param waiting            documents that are not, or are deleted but not yet from it
+ * @param failed             how many of these failed at least once; `failures` names some
+ * @param withoutText        documents that are not in it, or not up to date, until they are sent again, as their text is not stored
+ * @param index              its settings, compared with the configured ones
+ */
+final case class IndexStatus(
+  id: Int,
+  state: String,
+  paused: Boolean,
+  since: Instant,
+  done: Long,
+  waiting: Long,
+  failed: Long,
+  withoutText: Long,
+  oldestWaitingSince: Option[Instant],
+  failures: Seq[IndexFailure],
+  index: IndexInfo
+) derives Codec.AsObject
+
+final case class IndexFailure(documentId: String, error: String) derives Codec.AsObject
+
+final case class IndexesResponse(indexes: Seq[IndexStatus]) derives Codec.AsObject
+
+/**
+ * What rebuilding the index with the configured settings would take.
+ *
+ * @param address             where the provider gets the text of every document
+ * @param chunks              roughly, from the lengths of the texts and the default chunking
+ * @param embeddingCalls      roughly
+ * @param documentsWithoutText documents that the new index would not have, as their text is not stored; `withoutTextExamples` names some
+ */
+final case class RebuildEstimate(
+  embeddingProvider: String,
+  address: String,
+  embeddingModel: String,
+  embeddingDimensions: Option[Int],
+  chunkingStrategy: String,
+  chunkSize: Int,
+  chunkOverlap: Int,
+  documents: Long,
+  characters: Long,
+  chunks: Long,
+  embeddingCalls: Long,
+  documentsWithoutText: Long,
+  withoutTextExamples: Seq[String]
+) derives Codec.AsObject
+
+/**
  * Complete detailed configuration response.
  */
 final case class DetailedConfigResponse(

@@ -4,6 +4,7 @@ import cats.effect.IO
 import io.circe.parser._
 import io.circe.syntax._
 import org.llm4s.ragbox.db.ConnectionPool
+import org.llm4s.ragbox.registry.PgIndexRegistry
 import org.llm4s.ragbox.model.{ChunkInfo, ChunkListResponse, ChunkMetadataInfo, ChunkSizeDistribution, SizeBucket}
 
 import java.sql.ResultSet
@@ -15,6 +16,7 @@ import javax.sql.DataSource
  * Stores chunk content and metadata for visibility into the chunking process.
  */
 class PgChunkStore(dataSource: DataSource) extends ChunkStore {
+  import PgChunkStore.Chunks
 
   /**
    * Replace a document's chunks atomically: the delete and the inserts run in one transaction,
@@ -23,7 +25,7 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
    * second transaction's delete (whose snapshot cannot see the first one's new rows) would be
    * followed by inserts that violate `UNIQUE(document_id, chunk_index)`.
    */
-  override def store(documentId: String, chunks: Seq[ChunkInfo]): IO[Unit] = ConnectionPool.withTransaction(dataSource) { connection =>
+  override def store(index: Int, documentId: String, chunks: Seq[ChunkInfo]): IO[Unit] = ConnectionPool.withTransaction(dataSource) { connection =>
     val lockStmt = connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtext('chunk_registry'), hashtext(?))")
     try {
       lockStmt.setString(1, documentId)
@@ -33,7 +35,7 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
     }
 
     // First delete existing chunks for this document
-    val deleteSql = "DELETE FROM chunk_registry WHERE document_id = ?"
+    val deleteSql = s"DELETE FROM index_chunks WHERE index_id = $index AND document_id = ?"
     val deleteStmt = connection.prepareStatement(deleteSql)
     try {
       deleteStmt.setString(1, documentId)
@@ -45,10 +47,10 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
     // Insert new chunks
     if (chunks.nonEmpty) {
       val insertSql =
-        """INSERT INTO chunk_registry
-          |(document_id, chunk_index, content, content_length, metadata, headings,
+        s"""INSERT INTO index_chunks
+          |(index_id, document_id, chunk_index, content, content_length, metadata, headings,
           | is_code_block, language, start_offset, end_offset, collection, chunk_id)
-          |VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?)""".stripMargin
+          |VALUES ($index, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?)""".stripMargin
       val insertStmt = connection.prepareStatement(insertSql)
       try {
         chunks.foreach { chunk =>
@@ -75,9 +77,9 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
 
   override def getChunks(documentId: String): IO[Seq[ChunkInfo]] = ConnectionPool.withConnection(dataSource) { connection =>
     val sql =
-      """SELECT id, chunk_id, document_id, chunk_index, content, content_length, metadata,
+      s"""SELECT id, chunk_id, document_id, chunk_index, content, content_length, metadata,
         |       headings, is_code_block, language, start_offset, end_offset
-        |FROM chunk_registry
+        |FROM $Chunks
         |WHERE document_id = ?
         |ORDER BY chunk_index""".stripMargin
     val stmt = connection.prepareStatement(sql)
@@ -96,9 +98,9 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
 
   override def getChunk(documentId: String, index: Int): IO[Option[ChunkInfo]] = ConnectionPool.withConnection(dataSource) { connection =>
     val sql =
-      """SELECT id, chunk_id, document_id, chunk_index, content, content_length, metadata,
+      s"""SELECT id, chunk_id, document_id, chunk_index, content, content_length, metadata,
         |       headings, is_code_block, language, start_offset, end_offset
-        |FROM chunk_registry
+        |FROM $Chunks
         |WHERE document_id = ? AND chunk_index = ?""".stripMargin
     val stmt = connection.prepareStatement(sql)
     try {
@@ -114,7 +116,7 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
   override def listChunks(page: Int, pageSize: Int): IO[ChunkListResponse] = ConnectionPool.withConnection(dataSource) { connection =>
     val offset = (page - 1).toLong * pageSize
     // Those of a deleted document can still be there
-    val ofDocuments = "FROM chunk_registry c WHERE EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = c.document_id)"
+    val ofDocuments = s"FROM $Chunks WHERE EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = c.document_id)"
 
     // Get total count
     val countStmt = connection.createStatement()
@@ -166,10 +168,10 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
          |         AVG(content_length) AS avg_size,
          |         percentile_cont(0.5) WITHIN GROUP (ORDER BY content_length) AS median,
          |         percentile_cont(0.9) WITHIN GROUP (ORDER BY content_length) AS p90
-         |  FROM chunk_registry
+         |  FROM $Chunks
          |), buckets AS (
          |  SELECT width_bucket(content_length, ARRAY[${bounds.mkString(",")}]) AS bucket, COUNT(*) AS count
-         |  FROM chunk_registry GROUP BY 1
+         |  FROM $Chunks GROUP BY 1
          |)
          |SELECT s.*, b.bucket, b.count FROM stats s LEFT JOIN buckets b ON true ORDER BY b.bucket""".stripMargin
     val stmt = connection.createStatement()
@@ -205,7 +207,7 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
     val stmt = connection.createStatement()
     try {
       val rs = stmt.executeQuery(
-        "SELECT COALESCE(collection, 'default'), COUNT(*), AVG(content_length) FROM chunk_registry GROUP BY 1"
+        s"SELECT COALESCE(collection, 'default'), COUNT(*), AVG(content_length) FROM $Chunks GROUP BY 1"
       )
       val stats = Map.newBuilder[String, CollectionChunkStats]
       while (rs.next()) {
@@ -220,15 +222,15 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
   override def count(): IO[Int] = ConnectionPool.withConnection(dataSource) { connection =>
     val stmt = connection.createStatement()
     try {
-      val rs = stmt.executeQuery("SELECT COUNT(*) FROM chunk_registry")
+      val rs = stmt.executeQuery(s"SELECT COUNT(*) FROM $Chunks")
       if (rs.next()) rs.getInt(1) else 0
     } finally {
       stmt.close()
     }
   }
 
-  override def deleteByDocument(documentId: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
-    val sql = "DELETE FROM chunk_registry WHERE document_id = ?"
+  override def deleteByDocument(index: Int, documentId: String): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+    val sql = s"DELETE FROM index_chunks WHERE index_id = $index AND document_id = ?"
     val stmt = connection.prepareStatement(sql)
     try {
       stmt.setString(1, documentId)
@@ -238,10 +240,10 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
     }
   }
 
-  override def clear(): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
+  override def clear(index: Int): IO[Unit] = ConnectionPool.withConnection(dataSource) { connection =>
     val stmt = connection.createStatement()
     try {
-      stmt.execute("DELETE FROM chunk_registry")
+      stmt.execute(s"DELETE FROM index_chunks WHERE index_id = $index")
     } finally {
       stmt.close()
     }
@@ -282,6 +284,9 @@ class PgChunkStore(dataSource: DataSource) extends ChunkStore {
 }
 
 object PgChunkStore {
+
+  /** SQL: the chunks of the active index. */
+  private val Chunks = s"(SELECT * FROM index_chunks WHERE index_id = ${PgIndexRegistry.Active}) c"
 
   /**
    * Upper bounds of the chunk size histogram's buckets: [0, 200), [200, 400), ..., [1000, 1500),

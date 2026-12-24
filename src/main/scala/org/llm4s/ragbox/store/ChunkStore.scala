@@ -10,15 +10,15 @@ final case class CollectionChunkStats(chunkCount: Int, avgChunkSize: Double)
  * Trait for storing and retrieving chunk information.
  *
  * This provides visibility into how documents have been chunked,
- * allowing users to understand and tune their RAG configuration.
+ * allowing users to understand and tune their RAG configuration. What is read is always of the active index.
  */
 trait ChunkStore {
 
   /**
-   * Store chunks for a document.
-   * Replaces any existing chunks for the document.
+   * Store chunks for a document in `index`.
+   * Replaces any existing chunks for the document there.
    */
-  def store(documentId: String, chunks: Seq[ChunkInfo]): IO[Unit]
+  def store(index: Int, documentId: String, chunks: Seq[ChunkInfo]): IO[Unit]
 
   /**
    * Get all chunks for a document.
@@ -51,11 +51,11 @@ trait ChunkStore {
   def statsByCollection(): IO[Map[String, CollectionChunkStats]]
 
   /**
-   * Delete all chunks for a document.
+   * Delete all chunks for a document from `index`.
    */
-  def deleteByDocument(documentId: String): IO[Unit]
+  def deleteByDocument(index: Int, documentId: String): IO[Unit]
   /**
-   * Clear all chunks.
+   * Clear all chunks of `index`.
    */
-  def clear(): IO[Unit]
+  def clear(index: Int): IO[Unit]
 }

@@ -9,8 +9,8 @@ import io.prometheus.metrics.model.registry.PrometheusRegistry
 import org.llm4s.metrics.{MetricsCollector, PrometheusMetrics}
 import org.llm4s.ragbox.BuildInfo
 import org.llm4s.ragbox.ingestion.IngestionResult
-import org.llm4s.ragbox.model.{CollectionStats, IndexInfo, ReadinessResponse, StatsResponse}
-import org.llm4s.ragbox.registry.IndexBacklog
+import org.llm4s.ragbox.model.{CollectionStats, IndexStatus, ReadinessResponse, StatsResponse}
+import org.llm4s.ragbox.registry.{IndexBacklog, IndexRecord}
 import org.llm4s.ragbox.service.RAGService
 import org.slf4j.LoggerFactory
 
@@ -174,11 +174,11 @@ final class AppMetrics {
     for {
       ready <- ragService.readinessCheck.attempt
       _ <- IO { readiness = Some(ready) }
-      stats <- (ragService.getStats, ragService.getDocumentRegistry.backlog(), ragService.indexInfo).tupled.attempt
+      stats <- (ragService.getStats, ragService.getDocumentRegistry.backlog(), ragService.indexStatuses).tupled.attempt
       now <- IO.realTime
       _ <- IO {
         stats match {
-          case Right((s, backlog, index)) => corpus = Some(Corpus(s, limited(s.collections), backlog, index, now))
+          case Right((s, backlog, indexes)) => corpus = Some(Corpus(s, limited(s.collections), backlog, indexes, now))
           case Left(e) => logger.warn(s"Could not read the index's size for the metrics, keeping the last counts: ${e.getMessage}")
         }
         corpusRead = Some(stats.isRight)
@@ -231,8 +231,20 @@ final class AppMetrics {
     corpus.map(c => Nil -> c.backlog.withoutText.toDouble)
   )
   gauge("ragbox_index_matches_configuration", "Whether the index was built with the configured settings", "setting")(
-    corpus.flatMap(_.index).toSeq.flatMap(i => Seq(Seq("embedding") -> flag(i.embeddingMatches), Seq("chunking") -> flag(i.chunkingMatches)))
+    corpus.flatMap(_.indexes.find(_.state == IndexRecord.Active)).map(_.index).toSeq.flatMap(i => Seq(Seq("embedding") -> flag(i.embeddingMatches), Seq("chunking") -> flag(i.chunkingMatches)))
   )
+  // By state, as an id would make a new series with each rebuild. Several retired indexes are added up
+  private def byState(value: Seq[IndexStatus] => Seq[(Seq[String], Double)]): Seq[(Seq[String], Double)] =
+    corpus.toSeq.flatMap(_.indexes.groupBy(_.state).toSeq.flatMap { case (state, all) => value(all).map { case (labels, v) => (state +: labels) -> v } })
+
+  gauge("ragbox_index_documents", "Documents in the active, building and retired indexes, by whether they are up to date", "state", "status")(byState(all =>
+    Seq[(String, IndexStatus => Long)]("done" -> (_.done), "waiting" -> (_.waiting), "failed" -> (_.failed), "without_text" -> (_.withoutText))
+      .map { case (status, count) => Seq(status) -> all.map(count).sum.toDouble }
+  ))
+  gauge("ragbox_index_state_since_timestamp_seconds", "Since when there is an active, a building and a retired index", "state")(byState(all =>
+    Seq(Nil -> all.map(_.since.toEpochMilli).min / 1000.0)
+  ))
+  gauge("ragbox_index_paused", "Whether the building of an index is paused", "state")(byState(all => Seq(Nil -> flag(all.exists(_.paused)))))
   gauge("ragbox_stats_last_refresh_timestamp_seconds", "When the document, chunk and vector counts were last read")(
     corpus.map(c => Nil -> c.readAt.toMillis / 1000.0)
   )
@@ -317,7 +329,7 @@ object AppMetrics {
 
   private val LatencyBuckets = Seq[Double](0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 
-  private final case class Corpus(stats: StatsResponse, collections: Seq[CollectionStats], backlog: IndexBacklog, index: Option[IndexInfo], readAt: FiniteDuration)
+  private final case class Corpus(stats: StatsResponse, collections: Seq[CollectionStats], backlog: IndexBacklog, indexes: Seq[IndexStatus], readAt: FiniteDuration)
 
   /** The [[MaxCollections]] collections with the most documents, and the sum of the rest. */
   private[metrics] def limited(collections: Seq[CollectionStats]): Seq[CollectionStats] = {

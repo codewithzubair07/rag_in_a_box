@@ -90,7 +90,7 @@ object VectorIndex {
   private def orThrow[A](result: Result[A]): A = result.fold(e => throw new IllegalStateException(e.message), identity)
 
   /**
-   * `index`, a `PgSearchIndex` on `table`, with two changes to its searches.
+   * llm4s's `PgSearchIndex` for the index `id` with the table `vectors`, with two changes to its searches.
    *
    * What either search finds is checked against `registry`: a chunk is left out if its document is gone, is
    * in another collection, or may not be read by the caller ([[PgDocumentRegistry.searchable]]), as
@@ -101,11 +101,11 @@ object VectorIndex {
    * applies the permission filter after its index scan, which gives up after `hnsw.max_scan_tuples` (20,000) vectors or `work_mem`: a user
    * whose documents are all further from the query than that would get few of them, or none.
    */
-  def forSearches(
-    index: SearchIndex, dataSource: DataSource, table: String, registry: PgDocumentRegistry, dropped: Int => Unit
-  ): Result[SearchIndex] =
-    PgSearchIndex.fromDataSource(new WithoutIndexScans(dataSource), table)
-      .map(new CheckedIndex(index, _, registry.searchable(table, _, _), dropped))
+  def forSearches(dataSource: DataSource, id: Int, vectors: String, registry: PgDocumentRegistry, dropped: Int => Unit): Result[SearchIndex] =
+    for {
+      searches <- PgSearchIndex.fromDataSource(dataSource, vectors)
+      exact <- PgSearchIndex.fromDataSource(new WithoutIndexScans(dataSource), vectors)
+    } yield new CheckedIndex(searches, exact, registry.searchable(id, vectors, _, _), dropped)
 
   /**
    * Connections that do not use an HNSW index (bitmap scans still use the permission indexes). They

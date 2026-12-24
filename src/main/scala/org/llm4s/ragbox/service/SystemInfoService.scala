@@ -49,7 +49,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         host = config.database.effectiveHost,
         port = config.database.effectivePort,
         database = config.database.effectiveDatabase,
-        tableName = config.database.tableName,
+        tableName = pipelines.vectorTable,
         connected = connected
       )
     )
@@ -86,7 +86,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
         host = config.database.effectiveHost,
         port = config.database.effectivePort,
         database = config.database.effectiveDatabase,
-        tableName = config.database.tableName,
+        tableName = pipelines.vectorTable,
         connected = connected
       ),
       runtimeConfigurable = RuntimeConfigurableInfo(

@@ -12,7 +12,7 @@ class InMemoryChunkStore extends ChunkStore {
 
   private val chunks: mutable.Map[String, Seq[ChunkInfo]] = mutable.Map.empty
 
-  override def store(documentId: String, newChunks: Seq[ChunkInfo]): IO[Unit] =
+  override def store(index: Int, documentId: String, newChunks: Seq[ChunkInfo]): IO[Unit] =
     IO(chunks.update(documentId, newChunks))
 
   override def getChunks(documentId: String): IO[Seq[ChunkInfo]] =
@@ -81,10 +81,10 @@ class InMemoryChunkStore extends ChunkStore {
     }
   }
 
-  override def deleteByDocument(documentId: String): IO[Unit] =
+  override def deleteByDocument(index: Int, documentId: String): IO[Unit] =
     IO(chunks.remove(documentId)).void
 
-  override def clear(): IO[Unit] =
+  override def clear(index: Int): IO[Unit] =
     IO(chunks.clear())
 
   // ============================================================

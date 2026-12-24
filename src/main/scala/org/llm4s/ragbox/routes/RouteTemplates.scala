@@ -79,6 +79,13 @@ object RouteTemplates {
     |POST            /api/v1/ingest/run/{source}
     |GET             /api/v1/ingest/status
     |GET             /api/v1/ingest/sources
+    |GET             /api/v1/index
+    |GET             /api/v1/index/estimate
+    |POST            /api/v1/index/rebuild
+    |DELETE          /api/v1/index/{id}
+    |PUT             /api/v1/index/{id}/pause
+    |PUT             /api/v1/index/{id}/resume
+    |PUT             /api/v1/index/{id}/activate
     |GET             /api/v1/visibility/config
     |GET             /api/v1/visibility/chunks
     |GET             /api/v1/visibility/chunks/{docId}

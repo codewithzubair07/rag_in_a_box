@@ -21,7 +21,7 @@ class MockRAGService(
   config: AppConfig = TestFixtures.testAppConfig,
   val documentRegistry: InMemoryDocumentRegistry = InMemoryDocumentRegistry(),
   val chunkStore: InMemoryChunkStore = InMemoryChunkStore()
-) extends RAGService(config, documentRegistry, chunkStore, new StubSearchIndex) {
+) extends RAGService(config, documentRegistry, chunkStore, (_, _) => new StubSearchIndex) {
 
   // Default responses that can be overridden
   private var searchResponse: SearchResponse = SearchResponse(Seq.empty, 0)
@@ -195,7 +195,7 @@ class MockRAGService(
         )
         for {
           _ <- documentRegistry.put(entry)
-          _ <- chunkStore.store(documentId, createMockChunks(documentId, content, collection))
+          _ <- chunkStore.store(1, documentId, createMockChunks(documentId, content, collection))
         } yield DocumentUploadResponse(documentId, 3, "Successfully ingested 3 chunks")
     }
   }
@@ -240,7 +240,7 @@ class MockRAGService(
       case None =>
         for {
           _ <- documentRegistry.remove(documentId)
-          _ <- chunkStore.deleteByDocument(documentId)
+          _ <- chunkStore.deleteByDocument(1, documentId)
         } yield ()
     }
   }
@@ -248,7 +248,7 @@ class MockRAGService(
   override def clearAll: IO[Unit] =
     for {
       _ <- documentRegistry.clear()
-      _ <- chunkStore.clear()
+      _ <- chunkStore.clear(1)
     } yield ()
 
   override def getSyncStatus: IO[SyncStatusResponse] =

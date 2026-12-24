@@ -125,7 +125,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `LLM_AUTH_*` | - | [Workload identity](/guide/configuration#llm-workload-identity) for the LLM instead of an API key |
 | `LLM_TEMPERATURE` | `0.1` | Temperature answers are generated at (`/query` and chat) |
 | `EMBEDDING_PROVIDER` | `openai` | Embedding provider (openai, voyage, ollama) |
-| `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name. Another one is not used until the index is empty: see [Changing the embedding model](guide/configuration.md#changing-embedding-model) |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model name. Another one is not used until you rebuild the index: see [Changing the embedding model](guide/configuration.md#changing-embedding-model) |
 | `EMBEDDING_DIMENSIONS` | from llm4s's model table | Embedding dimensions; needed for the [vector index](#vector-index) with a model that is not in the table |
 | `EMBEDDING_BASE_URL` | - | Embedding provider endpoint when not the default. Recorded with the index, unless it has a login, a query or a fragment |
 
@@ -291,6 +291,8 @@ CREATE INDEX CONCURRENTLY idx_rag_embeddings_hnsw_1536 ON rag_embeddings
   WITH (m = 16, ef_construction = 64)
   WHERE embedding_dim = 1536;
 ```
+
+A [rebuild](guide/configuration.md#changing-embedding-model) also gives you an index with it, but embeds every document again.
 
 The expression and the `WHERE` clause must be exactly these, or searches do not use the index. To see
 which dimensions the table holds: `SELECT embedding_dim, count(*) FROM rag_embeddings GROUP BY 1;`
@@ -655,9 +657,24 @@ When you have checked the result, delete the old volume (`$PV`).
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
 
+### The index can be rebuilt without downtime {#index-rebuild}
+
+You can now change the embedding model or the default chunking while the server is in use: see
+[Changing the embedding model](guide/configuration.md#changing-embedding-model). Nothing is rebuilt until you say so.
+
+- **The migration** adds a column to `chunk_registry` and `search_indexes`, two tables and a trigger. It copies no rows, but it reads `chunk_registry` once (about 3
+  seconds for a million chunks) and blocks writes meanwhile.
+- **Rolling updates work.** Older servers go on with the first index, and the new ones notice what they write. Please update every server before you start a rebuild: an older
+  server does not switch. It goes on searching the first index, which stays up to date until you remove it.
+- **Do not remove the first index (`id` 1) while an older server runs**, or if you may go back to the previous version.
+- **Going back to the previous version** works until the first index is removed. That version only knows the first index: it searches and updates that one, with the model it was built with. A later
+  update to this version goes on where it was, and brings the other index up to date. Once the first index is removed, older versions do not
+  work any more: they cannot store a document, and find nothing.
+- **The database user needs to create and drop tables** for a rebuild, as at the first start.
+
 ### The index keeps its embedding model {#index-record}
 
-The server now remembers which embedding model the index was built with, and uses that one until the index is empty, whatever is
+The server now remembers which embedding model the index was built with, and uses that one until you rebuild the index, whatever is
 configured. See [Changing the embedding model](guide/configuration.md#changing-embedding-model).
 
 - **Do not change the embedding model or its dimensions in the same step as this upgrade.** Your database does not say yet which
@@ -666,8 +683,8 @@ configured. See [Changing the embedding model](guide/configuration.md#changing-e
 - **If no vector is as long as the configured model's**, the server cannot know the model. It starts, but searches use keywords
   only and new documents wait. Set the model the index was built with (or correct `EMBEDDING_DIMENSIONS`), and restart.
 - **If only some vectors have that length**, the model was changed earlier. Searches by meaning find only those, as before.
-  A warning says how many others there are. Delete their documents and send them again. If the earlier
-  change was to a model of the same length, the server cannot tell: if you know of one, delete all documents and send them again.
+  A warning says how many others there are. If the earlier
+  change was to a model of the same length, the server cannot tell. In both cases a [rebuild](guide/configuration.md#changing-embedding-model) puts it right.
 - **If you configure another embedding provider later, the old one still gets every question and new document**, at the address recorded
   with the index (`EMBEDDING_BASE_URL` at the first start). See
   [how to stop that](guide/configuration.md#stop-old-provider).

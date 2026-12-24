@@ -103,7 +103,7 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
           } yield {
             ready.ready shouldBe true
             (shown.embeddingModel, shown.embeddingDimensions, shown.embeddingMatches, shown.chunkingMatches) shouldBe (Some(Model), Some(64), false, true)
-            shown.warnings.mkString should (include(s"built with openai/$Model (64 dimensions)") and include(s"openai/$other") and include("delete all documents"))
+            shown.warnings.mkString should (include(s"built with openai/$Model (64 dimensions)") and include(s"openai/$other") and include("POST /api/v1/index/rebuild"))
             scraped should include("ragbox_index_matches_configuration{setting=\"embedding\"} 0.0")
             scraped should include("ragbox_index_matches_configuration{setting=\"chunking\"} 1.0")
           }
@@ -336,13 +336,13 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   // ------------------------------------------------------------ databases of earlier versions
 
   /** The database as V7 left it. */
-  private def backToV7(db: DatabaseConfig): IO[Unit] = execute(db,
+  private def backToV7(db: DatabaseConfig): IO[Unit] = execute(db, PgVectorFixture.UndoV9) *> execute(db,
     """ALTER TABLE document_index DROP CONSTRAINT document_index_document_id_key, DROP COLUMN index_id;
       |ALTER TABLE document_index ADD PRIMARY KEY (document_id);
       |DROP TABLE search_indexes; DROP FUNCTION search_indexes_require_active();
-      |DELETE FROM flyway_schema_history WHERE version = '8'""".stripMargin)
+      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9')""".stripMargin)
 
-  private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("8")).void
+  private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("9")).void
 
   "A V7 database with documents" should "be taken to be built with the configured model, if its vectors are as long" in withContainers { pg =>
     val db = freshDatabase(pg)
