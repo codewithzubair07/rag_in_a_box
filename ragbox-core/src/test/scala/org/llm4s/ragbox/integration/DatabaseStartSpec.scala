@@ -2,6 +2,7 @@ package org.llm4s.ragbox.integration
 
 import cats.effect.{IO, Resource}
 import cats.effect.unsafe.implicits.global
+import cats.syntax.all._
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.testkit.{LogCapture, PgVectorFixture}
@@ -11,6 +12,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.io.{DataInputStream, DataOutputStream}
 import java.net.{InetAddress, ServerSocket, Socket}
+import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.duration._
 import scala.util.{Try, Using}
 
@@ -20,10 +22,11 @@ class DatabaseStartSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   /** A port of this machine, with nothing there. */
   private val freePort: IO[Int] = IO.blocking(Using.resource(new ServerSocket(0))(_.getLocalPort))
 
-  /** Answer each connection to `port` with `serve`, each in a thread of its own. */
-  private def listening(port: Int)(serve: Socket => Unit): Resource[IO, Unit] =
-    Resource.make(IO.blocking(new ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))))(s => IO.blocking(s.close())).evalMap(server => IO {
-      thread(while (true) { val socket = server.accept(); thread(try serve(socket) finally socket.close()) })
+  /** A port where each connection is answered with what `serve` has then, each in a thread of its own. */
+  private def listening(serve: AtomicReference[Socket => Unit]): Resource[IO, Int] =
+    Resource.make(IO.blocking(new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))))(s => IO.blocking(s.close())).evalMap(server => IO {
+      thread(while (true) { val socket = server.accept(); thread(try serve.get()(socket) finally socket.close()) })
+      server.getLocalPort
     })
 
   private def thread(body: => Unit): Unit = {
@@ -57,17 +60,16 @@ class DatabaseStartSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   /** What is logged about the database at `port`: other suites start pools at the same time. */
   private def logged(logs: LogCapture, port: Int): IO[List[String]] = logs.messages.map(_.filter(_.contains(s":$port ")))
 
-  "A pool" should "wait for a database that is not there yet, and then for one that starts" in {
+  "A pool" should "wait for a database that hangs up at first, and then says that it starts" in {
+    val serve = new AtomicReference[Socket => Unit](_ => ())
     (for {
       db <- newDatabase
-      port <- freePort
-      late = db.copy(host = "127.0.0.1", port = port)
-      _ <- LogCapture.of("org.llm4s.ragbox.db.ConnectionPool$").use { logs =>
+      _ <- (listening(serve), LogCapture.of("org.llm4s.ragbox.db.ConnectionPool$")).tupled.use { (port, logs) =>
         for {
-          pool <- answer(late).start
+          pool <- answer(db.copy(host = "127.0.0.1", port = port)).start
           _ <- (IO.sleep(20.millis) *> logged(logs, port)).iterateUntil(_.exists(_.contains("Waiting up to")))
-          _ <- listening(port)(starting).surround(IO.sleep(2500.millis))
-          _ <- listening(port)(forward(db)).surround(pool.joinWithNever)
+          _ <- IO(serve.set(starting)) *> IO.sleep(2500.millis)
+          _ <- IO(serve.set(forward(db))) *> pool.joinWithNever
           messages <- logged(logs, port)
         } yield {
           messages should have size 2
