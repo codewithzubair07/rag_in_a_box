@@ -41,6 +41,7 @@ COPY build.sbt /app/
 RUN for i in 1 2 3; do sbt update scalaCompilerBridgeBinaryJar && exit 0; sleep 10; done; exit 1
 
 # Copy source code
+COPY ragbox-api /app/ragbox-api
 COPY ragbox-core /app/ragbox-core
 COPY ragbox-server /app/ragbox-server
 

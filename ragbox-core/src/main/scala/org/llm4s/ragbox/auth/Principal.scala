@@ -36,7 +36,8 @@ enum AuthMethod(val name: String):
  * @param externalId  the identity used for collection permissions (the external user id a
  *                    [[org.llm4s.rag.permissions.PrincipalStore]] resolves), when this
  *                    principal is a person rather than a key/token
- * @param groups      external group names (OIDC groups)
+ * @param groups      external group names: those of the sign-in, and those a
+ *                    [[org.llm4s.ragbox.api.GroupLookup]] found
  * @param scopes      access-token scopes; `None` (not scope-limited) for every other method, and for
  *                    a user an admin token acts for
  * @param collections access-token collection restriction; `None` = all collections

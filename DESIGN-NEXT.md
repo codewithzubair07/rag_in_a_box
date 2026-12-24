@@ -151,7 +151,7 @@ searches are a possible next step, but a replica lags, and withdrawn access must
 
 | Module | Contains | Depends on |
 |---|---|---|
-| `ragbox-api` | Extension points | the llm4s loader contract |
+| `ragbox-api` | Extension points: the group lookup, later others | cats-effect; the llm4s loader contract once connectors come |
 | `ragbox-core` | Documents, indexing, search, ingestion, users, permissions | `ragbox-api`, llm4s |
 | `ragbox-server` | HTTP, admin UI, configuration, the default program | `ragbox-core` |
 
@@ -176,7 +176,7 @@ Extension points, each added only when two real uses need it:
 | Extension point | First uses |
 |---|---|
 | Connector | Git, Confluence |
-| Group lookup | Groups kept outside the sign-in system |
+| Group lookup (**done**, for level 4) | Groups kept outside the sign-in system |
 | Authorizer | Decisions made elsewhere ([#170](https://github.com/llm4s/rag_in_a_box/issues/170)) |
 | Changing documents before indexing | None yet, so not planned |
 
@@ -195,9 +195,9 @@ Each step is released and useful by itself.
 3. Index versions and rebuild (#183). **Done:** the index has a record of its settings (`search_indexes`), and its
    embedding model is used whatever is configured. A second index is built next to it from the stored texts, and the servers switch without downtime
    (`/api/v1/index`, and the page Search Index in the admin UI).
-4. Split into modules (#185), when the code that would have moved twice is gone. **Begun:** `ragbox-core` and
-   `ragbox-server` are modules of the build. What is left: `ragbox-api`, with the parts that can be passed in, and
-   publishing.
+4. Split into modules (#185), when the code that would have moved twice is gone. **Done, but for publishing:**
+   `ragbox-api`, `ragbox-core` and `ragbox-server` are modules, and a server can be started from another `main` with its own
+   group lookup and model providers (`examples/custom-server`). What is left: Maven Central.
 5. Connector contract, Git, Confluence (llm4s/llm4s#4290, #172, #188, #189).
 6. Schedules for each source and run history (#174).
 7. Worker role, limits and the failed list (#175, #187).

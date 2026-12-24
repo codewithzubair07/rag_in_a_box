@@ -7,15 +7,77 @@ nav_order: 14
 
 # Extending RAG in a Box
 
-This guide shows where to change RAG in a Box when you fork it: adding providers, ingestion
-sources, endpoints, pipeline features and persistence. For the overall architecture see
+To replace a part that can be passed in, [build your own server](#build-your-own-server): there is no
+need to fork. The rest of this guide shows where to change RAG in a Box when you do fork it: adding
+providers, ingestion sources, endpoints, pipeline features and persistence. For the overall architecture see
 [DESIGN.md](https://github.com/llm4s/rag_in_a_box/blob/main/DESIGN.md).
+
+## Build Your Own Server
+
+`ragbox-server` is a library as well. A program of your own starts the same server as the standard image,
+with the same settings, endpoints and migrations, and passes in its own parts:
+
+```scala
+import cats.effect.{ExitCode, IO, IOApp}
+import org.llm4s.ragbox.RagboxServer
+import org.llm4s.ragbox.api.GroupLookup
+
+object Directory extends GroupLookup {
+  def groupsOf(userId: String): IO[Set[String]] = ??? // ask your directory
+}
+
+object CustomServer extends IOApp {
+  def run(args: List[String]): IO[ExitCode] = RagboxServer(groupLookup = Some(Directory)).run(args)
+}
+```
+
+[`examples/custom-server`](https://github.com/llm4s/rag_in_a_box/tree/main/examples/custom-server) is this
+as a whole project. CI builds and runs it.
+
+| Part | Default | What it is |
+|---|---|---|
+| `groupLookup` | none | Groups from a system outside the sign-in. See below |
+| `providers` | those on the classpath | The llm4s `ProviderRegistry` that `LLM_MODEL` and `EMBEDDING_PROVIDER` are resolved with. A provider's own module only has to be a dependency |
+| `config` | `application.conf` and the environment | The configuration, as an `IO[AppConfig]` |
+
+Name the arguments, as in the example, so that a new part does not break your code. Pass a part that must be
+closed from a `Resource`: `directory.use(d => RagboxServer(groupLookup = Some(d)).run(args))`.
+
+**Group lookup.** The names it returns are added to the user's groups from the sign-in, and count like them in
+`queryableBy` and `readableBy`. The [documentation of `GroupLookup`](https://github.com/llm4s/rag_in_a_box/blob/main/ragbox-api/src/main/scala/org/llm4s/ragbox/api/GroupLookup.scala)
+has the details. The most important ones:
+
+- It is asked once for every signed-in request of a user, so a removed group counts from the next request. Cache in
+  your implementation if that is too often.
+- Administrators and access tokens are not looked up, as groups do not limit them. A group from the lookup makes nobody an administrator.
+- If it fails, or takes longer than 5 seconds, the request gets a `503` (`service_unavailable`), and the log says why.
+  So raise an error when your directory does not answer. An empty set means that the user has no groups there.
+
+**Getting the modules.** They are not on Maven Central yet. Until then, publish them to your machine from a
+checkout of the version you want:
+
+```bash
+(cd admin-ui && npm ci && npm run build)   # without it, your server has no admin UI: /admin answers 404
+RAGBOX_VERSION=0.0.0-local sbt publishLocal
+
+cd examples/custom-server
+RAGBOX_VERSION=0.0.0-local sbt run         # needs PostgreSQL, and the settings of the standard image
+```
+
+| Module | Contents | Promise |
+|---|---|---|
+| `ragbox-api` | The extension points, such as `GroupLookup` | Changes are announced in the release notes |
+| `ragbox-core` | Documents, indexing, search, ingestion, users, permissions | None: any release can change it |
+| `ragbox-server` | HTTP, the admin UI, configuration, `RagboxServer` | None: any release can change it |
 
 ## Code Layout
 
-The backend is two sbt modules. Both have the package `org.llm4s.ragbox`; the server depends on the core.
+The backend is three sbt modules. All have the package `org.llm4s.ragbox`; the server depends on the core, and the
+core on the API.
 
 ```
+ragbox-api/src/main/scala/org/llm4s/ragbox/api/  # Extension points (GroupLookup), nothing else
+
 ragbox-core/src/main/scala/org/llm4s/ragbox/     # Library, without HTTP
 ├── auth/                   # Principal, AuthService (passwords, JWT), UserRegistry,
 │                           # AccessTokenRegistry (rat_ tokens), OidcConfig,
@@ -39,7 +101,8 @@ ragbox-core/src/main/resources/
 └── db/migration/           # Flyway migrations (V1__baseline.sql, V2__index_tuning.sql, ...)
 
 ragbox-server/src/main/scala/org/llm4s/ragbox/   # HTTP and the program
-├── Main.scala              # Entry point: config, connection pool, migrations, RAGService, server
+├── Main.scala              # The standard program: RagboxServer with nothing replaced
+├── RagboxServer.scala      # Entry point: config, connection pool, migrations, RAGService, server
 ├── RagboxApp.scala         # Builds registries/services and the HTTP stack (routes + middleware)
 ├── ConfigLoader.scala      # Reads AppConfig from application.conf and the environment
 ├── auth/                   # OIDC sign-in (OidcService, validator, ClaimMapper)
@@ -54,7 +117,7 @@ ragbox-server/src/main/resources/
 └── logback.xml             # Logging (LOG_LEVEL, LOG_FORMAT)
 ```
 
-`Main` creates the connection pool, applies migrations, builds `RAGService` and then
+`RagboxServer` creates the connection pool, applies migrations, builds `RAGService` and then
 `RagboxApp.resource(config, pool, ragService)`, and serves `RagboxApp.httpApp`. Tests build the
 same `RagboxApp` over a test database (see `ragbox-server/src/test/scala/.../integration/AuthStackSpec.scala`),
 so whatever you wire into `RagboxApp` is exercised by the integration tests too.
@@ -80,8 +143,8 @@ To add a provider:
    `EMBEDDING_BASE_URL` for non-default endpoints.
 
 `GET /api/v1/config/providers` lists the providers the registry knows and whether each is
-configured. Tests can pass their own `ProviderRegistry` to `RAGService` (it is a constructor
-parameter) to register fake providers.
+configured. Tests can pass their own `ProviderRegistry` to `RAGService` or `RagboxServer` to
+register fake providers.
 
 ### 2. Pipeline Features
 
@@ -177,7 +240,7 @@ endpoint, to `public` as an `HttpRoutes[IO]`). Notes:
   to an allowlist of paths (`Authz.tokenAllowlist`); extend it if a scoped token should reach
   your endpoint. Wrap routes that search, query or chat in `Authz.retrievalPaths`.
 - Errors: raise a typed `ServiceError` (`InvalidRequestError` → 400, `ForbiddenError` → 403, `NotFoundError` → 404,
-  `ConflictError` → 409, `LlmUnavailableError` → 400 `configuration_error`) and let
+  `ConflictError` → 409, `UnavailableError` → 503, `LlmUnavailableError` → 400 `configuration_error`) and let
   `ErrorHandling`, which wraps every route in `RagboxApp`, turn it into an `ErrorResponse`
   (`{"error": ..., "message": ..., "details": ...}`). Body decode failures become 400s and any
   other exception a generic 500 (logged, never echoed). Use `Params` for query parameters, so a
@@ -295,6 +358,10 @@ When upgrading a fork:
    integration tests (the latter need Docker for PostgreSQL).
 
 ## Troubleshooting
+
+**Security fixes of libraries**: `build.sbt` lists newer versions of some transitive libraries as dependencies of
+`ragbox-core` and `ragbox-server`, so programs that use the modules get them too. Do not use `dependencyOverrides`
+for this: they are not in the published POMs.
 
 **Dependency conflicts**: if you add dependencies, check the assembly merge strategy in
 `build.sbt`.

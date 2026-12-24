@@ -17,8 +17,8 @@ ThisBuild / coverageMinimumStmtTotal := 83  // measured: 84.39% (#48)
 ThisBuild / coverageFailOnMinimum := true   // Fail build if below minimum
 ThisBuild / coverageHighlighting := true
 // Regexes on fully qualified class names. Only startup code that no test can run is excluded:
-// Main (process entry point, signal handling, the --migrate-only path) and the generated
-// BuildInfo. RagboxApp's wiring is measured - the full-stack specs build the real app with it.
+// Main (process entry point, signal handling) and the generated BuildInfo. RagboxServer's and
+// RagboxApp's wiring is measured - the full-stack specs build the real app with it.
 ThisBuild / coverageExcludedPackages := "<empty>;org\\.llm4s\\.ragbox\\.Main.*;org\\.llm4s\\.ragbox\\.BuildInfo.*"
 
 ThisBuild / organization := "org.llm4s"
@@ -28,6 +28,15 @@ ThisBuild / scalaVersion := "3.9.0"
 // the release workflow passes as a build argument
 ThisBuild / version ~= (dynver => sys.env.get("RAGBOX_VERSION").map(_.trim).filter(_.nonEmpty).getOrElse(dynver))
 
+// For the POMs of the published modules
+ThisBuild / homepage := Some(url("https://github.com/llm4s/rag_in_a_box"))
+ThisBuild / licenses := Seq("MIT" -> url("https://github.com/llm4s/rag_in_a_box/blob/main/LICENSE"))
+ThisBuild / scmInfo := Some(ScmInfo(url("https://github.com/llm4s/rag_in_a_box"), "scm:git:https://github.com/llm4s/rag_in_a_box.git"))
+ThisBuild / organizationName := "LLM4S"
+ThisBuild / organizationHomepage := Some(url("https://github.com/llm4s"))
+// Maven Central asks for one; the organisation, so that no person is named
+ThisBuild / developers := List(Developer("llm4s", "LLM4S", "", url("https://github.com/llm4s")))
+
 val commonSettings = Seq(
   // Compiler options for Scala 3
   scalacOptions ++= Seq(
@@ -35,27 +44,30 @@ val commonSettings = Seq(
     "-encoding", "UTF-8",
     "-feature",
     "-unchecked"
-  ),
+  )
+)
 
-  // Security fixes for libraries that others bring in (#120). Drop an entry once the library
-  // named here asks for at least that version itself.
-  dependencyOverrides ++= Seq(
-    // llm4s-rag
-    "org.postgresql" % "postgresql" % "42.7.15",
-    "org.jsoup" % "jsoup" % "1.24.1",
-    // llm4s-rag, through Apache POI
-    "org.apache.logging.log4j" % "log4j-api" % "2.26.1",
-    // llm4s-rag, through the AWS SDK (apache5-client)
-    "org.apache.httpcomponents.client5" % "httpclient5" % "5.7",
-    "org.apache.httpcomponents.core5" % "httpcore5" % "5.5.1",
-    "org.apache.httpcomponents.core5" % "httpcore5-h2" % "5.5.1",
-    // logstash-logback-encoder
-    "tools.jackson.core" % "jackson-core" % "3.3.1",
-    "tools.jackson.core" % "jackson-databind" % "3.3.1"
-  ) ++ Seq( // llm4s-rag, through the AWS SDK (netty-nio-client)
-    "buffer", "codec", "codec-http", "codec-http2", "common", "handler", "resolver", "transport",
-    "transport-classes-epoll", "transport-native-unix-common"
-  ).map(module => "io.netty" % s"netty-$module" % "4.1.138.Final")
+// Security fixes for libraries that others bring in (#120). They are dependencies and not
+// dependencyOverrides, which are not in a POM: a program that uses the published modules would get the
+// old versions. Drop an entry once the library named here asks for at least that version itself.
+val coreSecurityFixes = Seq(
+  // llm4s-rag
+  "org.postgresql" % "postgresql" % "42.7.15",
+  "org.jsoup" % "jsoup" % "1.24.1",
+  // llm4s-rag, through Apache POI
+  "org.apache.logging.log4j" % "log4j-api" % "2.26.1",
+  // llm4s-rag, through the AWS SDK (apache5-client)
+  "org.apache.httpcomponents.client5" % "httpclient5" % "5.7",
+  "org.apache.httpcomponents.core5" % "httpcore5" % "5.5.1",
+  "org.apache.httpcomponents.core5" % "httpcore5-h2" % "5.5.1"
+) ++ Seq( // llm4s-rag, through the AWS SDK (netty-nio-client)
+  "buffer", "codec", "codec-http", "codec-http2", "common", "handler", "resolver", "transport",
+  "transport-classes-epoll", "transport-native-unix-common"
+).map(module => "io.netty" % s"netty-$module" % "4.1.138.Final")
+val serverSecurityFixes = Seq(
+  // logstash-logback-encoder
+  "tools.jackson.core" % "jackson-core" % "3.3.1",
+  "tools.jackson.core" % "jackson-databind" % "3.3.1"
 )
 
 // The LLM / embedding providers ragbox can be configured with
@@ -63,22 +75,35 @@ val providers = Seq("openai", "openai-compatible", "anthropic", "voyage", "ollam
   .map(provider => "org.llm4s" %% s"llm4s-$provider" % llm4sVersion)
 
 lazy val root = (project in file("."))
-  .aggregate(core, server)
+  .aggregate(api, core, server)
   .disablePlugins(AssemblyPlugin, RevolverPlugin)
   .settings(
     name := "rag-in-a-box",
+    publish / skip := true,
     // `sbt run` starts the server
     Compile / run := (server / Compile / run).evaluated
+  )
+
+// The extension points: what others implement. Nothing of ragbox's internals
+lazy val api = (project in file("ragbox-api"))
+  .disablePlugins(AssemblyPlugin, RevolverPlugin)
+  .settings(commonSettings)
+  .settings(
+    name := "ragbox-api",
+    description := "Extension points of RAG in a Box",
+    libraryDependencies += "org.typelevel" %% "cats-effect" % "3.7.1"
   )
 
 // Documents, indexing, search, ingestion, users and permissions. No HTTP: CoreClasspathSpec checks that
 // http4s stays off its classpath
 lazy val core = (project in file("ragbox-core"))
+  .dependsOn(api)
   .enablePlugins(BuildInfoPlugin)
   .disablePlugins(AssemblyPlugin, RevolverPlugin)
   .settings(commonSettings)
   .settings(
     name := "ragbox-core",
+    description := "Documents, indexing, search, ingestion, users and permissions of RAG in a Box, without HTTP",
 
     // org.llm4s.ragbox.BuildInfo.version: the version reported by /health and /metrics
     buildInfoKeys := Seq[BuildInfoKey]("name" -> "rag-in-a-box", version),
@@ -124,7 +149,7 @@ lazy val core = (project in file("ragbox-core"))
       // Testcontainers for Docker-based integration tests
       "com.dimafeng" %% "testcontainers-scala-scalatest" % "0.44.1" % Test,
       "org.testcontainers" % "testcontainers" % "2.0.5" % Test
-    ) ++ providers.map(_ % Test)
+    ) ++ coreSecurityFixes ++ providers.map(_ % Test)
   )
 
 // HTTP, the admin UI, configuration loading, logging and the default program. The fat jar and the
@@ -134,8 +159,9 @@ lazy val server = (project in file("ragbox-server"))
   .settings(commonSettings)
   .settings(
     name := "ragbox-server",
+    description := "The RAG in a Box server, to run as it is or from your own main",
 
-    libraryDependencies ++= providers ++ Seq(
+    libraryDependencies ++= providers ++ serverSecurityFixes ++ Seq(
       // HTTP server
       "org.http4s" %% "http4s-ember-server" % "0.23.39",
       "org.http4s" %% "http4s-ember-client" % "0.23.39",

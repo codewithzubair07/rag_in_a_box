@@ -11,7 +11,7 @@ import org.http4s.circe._
 import org.http4s.dsl.io._
 import org.llm4s.ragbox.middleware.RequestLogger
 import org.llm4s.ragbox.model.ErrorResponse
-import org.llm4s.ragbox.service.{ConflictError, ForbiddenError, InvalidRequestError, LlmUnavailableError, NotFoundError}
+import org.llm4s.ragbox.service.{ConflictError, ForbiddenError, InvalidRequestError, LlmUnavailableError, NotFoundError, UnavailableError}
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
@@ -21,7 +21,7 @@ import org.typelevel.log4cats.slf4j.Slf4jLogger
  *  - a request body that cannot be decoded (`DecodeFailure`, such as malformed JSON or a missing
  *    field): 400, or 415 for a missing or unsupported media type
  *  - [[org.llm4s.ragbox.service.ServiceError]]s: 400 (invalid request, no LLM), 403 (forbidden),
- *    404 (not found), 409 (conflict), with their client-facing message
+ *    404 (not found), 409 (conflict), 503 (unavailable), with their client-facing message
  *  - anything else: a generic 500. The exception is logged with the request's method and path;
  *    its message is never sent to the client, as it can hold SQL or internal details.
  *
@@ -52,6 +52,8 @@ object ErrorHandling {
         NotFound(ErrorResponse.notFound(e.message).asJson)
       case e: ConflictError =>
         Conflict(ErrorResponse("conflict", e.message).asJson)
+      case e: UnavailableError =>
+        ServiceUnavailable(ErrorResponse("service_unavailable", e.message).asJson)
       case _: LlmUnavailableError =>
         BadRequest(ErrorResponse.configError(LlmUnavailableError.ClientMessage).asJson)
       case e =>
@@ -71,6 +73,7 @@ object ErrorHandling {
       case e: ForbiddenError => IO.pure(e.message)
       case e: NotFoundError => IO.pure(e.message)
       case e: ConflictError => IO.pure(e.message)
+      case e: UnavailableError => IO.pure(e.message)
       case e => logger.error(e)(fallback).as(fallback)
     }
 
