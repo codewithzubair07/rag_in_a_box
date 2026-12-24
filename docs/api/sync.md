@@ -235,6 +235,7 @@ collection-restricted token only prunes within its collections. Give each ingest
 | `dryRun` | boolean | No | If true, preview deletions without executing |
 | `source` | string | No | The sync source whose documents are pruned (default `api`) |
 | `scope` | string | No | `source` (default) or `all` (admin only; not together with `source`) |
+| `maxRemovals` | integer | No | If more documents than this would be deleted, [delete none](#max-removals). At least 0. Without it there is no limit |
 
 ### Examples
 
@@ -305,11 +306,41 @@ Response:
 }
 ```
 
+#### Limit what a prune may delete {#max-removals}
+
+A list that is too short by mistake deletes documents that still exist. To prevent that, send `maxRemovals`:
+
+```bash
+curl -X POST -H "Authorization: Bearer $RAGBOX_TOKEN" http://localhost:8080/api/v1/sync \
+  -H "Content-Type: application/json" \
+  -d '{"keepDocumentIds": ["doc-001"], "maxRemovals": 2}'
+```
+
+If more documents would be deleted, none is, and the sync is **not marked complete**. The status is still `200`:
+
+```json
+{
+  "message": "Sync not completed: removals held back",
+  "prunedCount": 0,
+  "dryRun": false,
+  "scope": "source",
+  "source": "api",
+  "removalsHeldBack": 3,
+  "removalsHeldBackReason": "Removed nothing: 3 document(s) are no longer listed, and this request may remove 2"
+}
+```
+
+- `removalsHeldBack` is the number of documents kept, `0` if nothing was held back. It is only set if the request has `maxRemovals`.
+- If the documents are really gone, send the request again with a higher number.
+- With `dryRun`, the answer says what the same request would do without it: if it would hold back, `prunedIds` is empty. To see
+  the documents, leave out `maxRemovals`.
+- A server from before this field ignores it, and deletes without a limit.
+
 ### Errors
 
 An empty body just marks the sync complete. A body that is present but is not
 valid JSON or does not match the schema (e.g. a misspelled `keepDocumentIds`),
-an unknown `scope`, `scope: all` together with a `source`, or an invalid `source`
+a negative `maxRemovals`, an unknown `scope`, `scope: all` together with a `source`, or an invalid `source`
 (1-128 letters, digits or `._:/-`) returns `400` with an `ErrorResponse`;
 `scope: all` from a non-admin returns `403`; a `source` that is an ingestion source's name
 returns `409` (see [Source names](#source-names)). Nothing is pruned and the sync is

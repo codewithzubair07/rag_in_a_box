@@ -7,6 +7,7 @@ import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.db.AdvisoryLock
 import org.llm4s.ragbox.ingestion.IngestionLock
+import org.llm4s.ragbox.registry.CollectionScope
 import org.llm4s.ragbox.service.{DocumentCheck, DocumentIngestion, DocumentLock, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
@@ -132,7 +133,7 @@ class ConcurrentUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
       for {
         _ <- upsert()
-        pruned <- afterOwnerChanges(service.pruneDocuments(Set.empty[String]))
+        pruned <- afterOwnerChanges(service.findOrphanedDocuments(Set.empty, CollectionScope.All, None).flatMap(service.pruneDocuments))
         _ <- IO(pruned shouldBe Right(0))
         _ <- execute(db, "UPDATE document_registry SET source_id = 'first' WHERE document_id = 'doc'")
         deleted <- afterOwnerChanges(service.deleteDocument("doc", DocumentCheck.ownedBy("first")))

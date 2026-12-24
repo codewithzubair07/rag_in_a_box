@@ -136,7 +136,8 @@ moves it, which embeds it again.
 After syncing all documents from your source, prune orphans: every document of your
 `source` **not** in `keepDocumentIds` is deleted. Uploads, other sources' documents and
 documents of configured ingestion sources are never touched (an admin-only `"scope": "all"`
-prunes everything; see [the Sync API](/api/sync#prune)). Always try `dryRun` first.
+prunes everything; see [the Sync API](/api/sync#prune)). Always try `dryRun` first, and
+limit what a prune may delete with [`maxRemovals`](/api/sync#max-removals).
 
 {: .note }
 Upgrading an ingester written before sources existed: see

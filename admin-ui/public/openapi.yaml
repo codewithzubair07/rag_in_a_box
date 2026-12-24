@@ -3909,6 +3909,13 @@ components:
           enum: [source, all]
           default: source
           description: "`all` prunes every document, whatever its source (admin only; not with `source`)"
+        maxRemovals:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            If more documents than this would be deleted, none is, and the sync is not marked complete
+            (`removalsHeldBack`). Without it there is no limit.
     SyncPruneResponse:
       type: object
       properties:
@@ -3930,6 +3937,13 @@ components:
         source:
           type: string
           description: "The source pruned, for `scope: source`"
+        removalsHeldBack:
+          type: integer
+          nullable: true
+          description: Documents kept because there are more than `maxRemovals`. Only if the request has it
+        removalsHeldBackReason:
+          type: string
+          nullable: true
     DocumentSyncState:
       type: object
       properties:

@@ -977,7 +977,8 @@ source has the defaults. To change them, unset `INGEST_DIR` and configure a dire
 `POST /api/v1/ingest/directory` always has the default limit. Approve its removals with `maxRemovals` in
 [the request](/api/ingestion#directory).
 
-The limit does not apply to the documents a client prunes with `POST /api/v1/sync`.
+The limit does not apply to the documents a client prunes with `POST /api/v1/sync`. The client can send
+[its own](/api/sync#max-removals).
 
 ### Ingestion policy (allowed directories and URLs)
 

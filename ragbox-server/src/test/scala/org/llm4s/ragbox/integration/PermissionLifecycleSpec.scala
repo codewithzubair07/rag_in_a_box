@@ -12,6 +12,7 @@ import org.http4s.implicits._
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.ingestion.{DirectorySourceConfig, IngestionConfig, IngestionService}
+import org.llm4s.ragbox.registry.CollectionScope
 import org.llm4s.ragbox.routes.{DocumentRoutes, QueryRoutes}
 import org.llm4s.ragbox.service.{InvalidRequestError, RAGService}
 import org.llm4s.ragbox.testkit.{InMemoryQueryLogRegistry, PgVectorFixture}
@@ -146,7 +147,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
         service.upsertWithPermissions(RAGService.DefaultCollection, "keep", solarText).unsafeRunSync()
         service.upsertWithPermissions(RAGService.DefaultCollection, "drop", solarText).unsafeRunSync()
 
-        service.pruneDocuments(Set("keep")).unsafeRunSync() shouldBe 1
+        service.findOrphanedDocuments(Set("keep"), CollectionScope.All, None).flatMap(service.pruneDocuments).unsafeRunSync() shouldBe 1
 
         searchIds(service) shouldBe Seq("keep")
         storedVectors(db, "drop") shouldBe empty

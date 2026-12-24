@@ -234,7 +234,7 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     Files.delete(dir.resolve("a.txt"))
     service.runAll().unsafeRunSync().map(_.documentsDeleted) shouldBe Seq(1)
     texts shouldBe Seq(newText, newText)
-    f.service.pruneDocuments(Set("other")).unsafeRunSync() shouldBe 1
+    f.service.findOrphanedDocuments(Set("other"), CollectionScope.All, None).flatMap(f.service.pruneDocuments).unsafeRunSync() shouldBe 1
     texts shouldBe Seq(newText)
     f.service.clearAll.unsafeRunSync()
     f.all shouldBe empty

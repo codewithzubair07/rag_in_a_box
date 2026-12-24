@@ -201,6 +201,17 @@ result = client.sync(keep_ids=doc_ids)
 print(f"Pruned {result['prunedCount']} orphaned documents")
 ```
 
+To guard against a list that is too short by mistake, say how many documents the sync may delete. If there are more, it
+deletes none and is not marked complete:
+
+```python
+result = client.sync(keep_ids=doc_ids, max_removals=20)
+if result["removalsHeldBack"]:
+    print(result["removalsHeldBackReason"])
+```
+
+The server must know this option: an earlier one ignores it and deletes without a limit.
+
 The sync endpoints are for ingesters: administrators, or `rat_` tokens with the `sync:read` /
 `sync:write` scopes. `client.sync(keep_ids, scope="all")` prunes every document, whatever its
 source (administrators only).
@@ -256,7 +267,7 @@ client = RagBoxClient(base_url="http://localhost:8080", timeout=30, api_key=None
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `sync(keep_ids, dry_run, source, scope)` | `POST /api/v1/sync` | Mark sync complete, optionally prune the source's documents (`scope="all"`: every document, admin only) |
+| `sync(keep_ids, dry_run, source, scope, max_removals)` | `POST /api/v1/sync` | Mark sync complete, optionally prune the source's documents (`scope="all"`: every document, admin only; `max_removals`: delete nothing if there are more) |
 | `sync_status()` | `GET /api/v1/sync/status` | Get sync status |
 | `synced_documents(include_hash, include_updated_at, since, source)` | `GET /api/v1/sync/documents` | Synced documents as `SyncedDocument`, with their `source` (follows the pages; `source` filters to one sync source) |
 | `list_synced_documents(since, source)` | `GET /api/v1/sync/documents` | Synced document IDs |

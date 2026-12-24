@@ -389,6 +389,23 @@ def test_sync_dry_run(client):
     assert client.sync(keep_ids=["a"], dry_run=True)["prunedIds"] == ["x"]
 
 
+@responses.activate
+def test_sync_max_removals(client):
+    responses.put(f"{BASE}/api/v1/documents/x", json={"documentId": "x", "chunks": 1, "action": "created", "message": "ok"})
+    client.upsert(Document(id="x", content="text"))
+    pushed = dict(client._pushed_docs)
+    for limit, answer in (
+        (0, {"message": "Sync not completed", "prunedCount": 0, "dryRun": False, "removalsHeldBack": 1, "removalsHeldBackReason": "why"}),
+        (1, {"message": "Sync completed", "prunedCount": 1, "dryRun": False, "removalsHeldBack": 0}),
+    ):
+        responses.post(
+            f"{BASE}/api/v1/sync", json=answer, match=[matchers.json_params_matcher({"keepDocumentIds": ["a"], "maxRemovals": limit})]
+        )
+        assert client.sync(keep_ids=["a"], max_removals=limit) == answer
+        # What the server kept is still known as pushed
+        assert client._pushed_docs == (pushed if limit == 0 else {})
+
+
 # ---------------------------------------------------------------- query ids, feedback, sync sources (#54)
 
 

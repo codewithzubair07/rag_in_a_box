@@ -137,12 +137,14 @@ final case class DocumentUpsertResponse(
  *               `api`: documents written by `PUT /documents/{id}` without a `source`)
  * @param scope `source` (the default): only `source`'s documents are pruned. `all` (admin
  *              only, explicit opt-in): every document, whoever wrote it, as before #54
+ * @param maxRemovals if more documents than this would be deleted, none is; without it there is no limit
  */
 final case class SyncPruneRequest(
   keepDocumentIds: Seq[String],
   dryRun: Option[Boolean] = None,
   source: Option[String] = None,
-  scope: Option[String] = None
+  scope: Option[String] = None,
+  maxRemovals: Option[Int] = None
 ) derives Codec.AsObject
 
 /**
@@ -154,7 +156,9 @@ final case class SyncPruneResponse(
   prunedIds: Option[Seq[String]] = None,  // Only included when dryRun=true
   dryRun: Boolean = false,
   scope: Option[String] = None,  // "source" or "all", when the request pruned
-  source: Option[String] = None  // the source pruned (scope "source")
+  source: Option[String] = None,  // the source pruned (scope "source")
+  removalsHeldBack: Option[Int] = None,  // documents kept because of `maxRemovals`, when the request has it
+  removalsHeldBackReason: Option[String] = None
 ) derives Codec.AsObject
 
 /**
