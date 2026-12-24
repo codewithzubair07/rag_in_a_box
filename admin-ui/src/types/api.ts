@@ -1047,6 +1047,75 @@ export interface ChatStreamingCallbacks {
 }
 
 // ============================================================
+// Search indexes (`/api/v1/index`)
+// ============================================================
+
+/** Scala `IndexInfo`: the settings an index was built with, compared with the configured ones. */
+export interface IndexInfo {
+  id: number
+  /** The embedding fields are null while it is not known which model the index was built with. */
+  embeddingProvider: string | null
+  embeddingModel: string | null
+  embeddingDimensions: number | null
+  /** Null for the provider's default address, or if it is not recorded. */
+  embeddingBaseUrl: string | null
+  embeddingBaseUrlUsable: boolean
+  chunkingStrategy: string | null
+  chunkSize: number | null
+  chunkOverlap: number | null
+  createdAt: string
+  embeddingMatches: boolean
+  chunkingMatches: boolean
+  /** What does not match, and what to do. */
+  warnings: string[]
+}
+
+export interface IndexFailure {
+  documentId: string
+  error: string
+}
+
+/** Scala `IndexStatus`: an index, and how far it is. */
+export interface IndexStatus {
+  id: number
+  state: 'building' | 'active' | 'retired'
+  paused: boolean
+  /** Since when it is in this state. */
+  since: string
+  done: number
+  waiting: number
+  /** How many of `waiting` failed at least once; `failures` names some. */
+  failed: number
+  /** Missing or outdated until they are sent again, as their text is not stored. */
+  withoutText: number
+  oldestWaitingSince: string | null
+  failures: IndexFailure[]
+  index: IndexInfo
+}
+
+export interface IndexesResponse {
+  indexes: IndexStatus[]
+}
+
+/** Scala `RebuildEstimate` (GET /index/estimate). */
+export interface RebuildEstimate {
+  embeddingProvider: string
+  /** Where the provider gets the text of every document. */
+  address: string
+  embeddingModel: string
+  embeddingDimensions: number | null
+  chunkingStrategy: string
+  chunkSize: number
+  chunkOverlap: number
+  documents: number
+  characters: number
+  chunks: number
+  embeddingCalls: number
+  documentsWithoutText: number
+  withoutTextExamples: string[]
+}
+
+// ============================================================
 // Authentication (`/api/v1/auth/*`)
 // ============================================================
 

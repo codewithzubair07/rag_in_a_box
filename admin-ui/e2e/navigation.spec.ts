@@ -23,6 +23,7 @@ test.describe('Navigation', () => {
     { link: 'Collections', url: /\/config\/collections$/, heading: 'Collection Configuration' },
     { link: 'Chunking Preview', url: /\/chunking$/, heading: 'Chunking Preview' },
     { link: 'Visibility', url: /\/visibility$/, heading: 'System Visibility' },
+    { link: 'Search Index', url: /\/search-index$/, heading: 'Search Index' },
     { link: 'Ingestion', url: /\/ingestion$/, heading: 'Ingestion Dashboard' }
   ]
 

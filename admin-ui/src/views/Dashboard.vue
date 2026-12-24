@@ -3,12 +3,14 @@ import { onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useStatsStore } from '@/stores/stats'
+import { useSearchIndexStore } from '@/stores/searchIndex'
 import { StatsCardSkeleton } from '@/components/skeletons'
 import { CollectionBarChart, ChunkDistributionChart } from '@/components/charts'
 
 const router = useRouter()
 const auth = useAuthStore()
 const statsStore = useStatsStore()
+const indexStore = useSearchIndexStore()
 
 const stats = computed(() => statsStore.stats)
 const chunkSizes = computed(() => statsStore.chunkSizes)
@@ -17,12 +19,16 @@ const avgChunks = computed(() =>
 )
 const collections = computed(() => statsStore.stats?.collections ?? [])
 const loading = computed(() => statsStore.loading)
+const indexOutdated = computed(() => auth.isAdmin && !!indexStore.active?.index.warnings.length)
 const hasData = computed(() => stats.value !== null)
 const hasCollections = computed(() => collections.value.length > 0)
 
 onMounted(() => {
   statsStore.fetchStats()
-  if (auth.isAdmin) statsStore.fetchChunkSizes()
+  if (auth.isAdmin) {
+    statsStore.fetchChunkSizes()
+    indexStore.load()
+  }
 })
 
 function navigateTo(path: string) {
@@ -33,6 +39,13 @@ function navigateTo(path: string) {
 <template>
   <div>
     <h1 class="text-headline-large mb-6">Dashboard</h1>
+
+    <v-alert v-if="indexOutdated" type="warning" variant="tonal" class="mb-6" data-testid="index-notice">
+      <div class="d-flex flex-wrap align-center ga-4 text-high-emphasis">
+        <span>The search index does not match the configuration.</span>
+        <v-btn size="small" variant="outlined" @click="navigateTo('/search-index')">Show the search index</v-btn>
+      </div>
+    </v-alert>
 
     <!-- Stats Cards - Skeleton -->
     <StatsCardSkeleton v-if="loading && !hasData" :count="4" />

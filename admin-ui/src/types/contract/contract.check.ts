@@ -107,6 +107,13 @@ conforms<Api.ChunkSizeDistribution>()(contract.ChunkSizeDistribution, nulls.Chun
 conforms<Api.DetailedCollectionStats>()(contract.DetailedCollectionStats, nulls.DetailedCollectionStats, true)
 conforms<Api.VisibilityStats>()(contract.DetailedStatsResponse, nulls.DetailedStatsResponse, true)
 
+// Search indexes
+conforms<Api.IndexInfo>()(contract.IndexInfo, nulls.IndexInfo, true)
+conforms<Api.IndexFailure>()(contract.IndexFailure, nulls.IndexFailure, true)
+conforms<Api.IndexStatus>()(contract.IndexStatus, nulls.IndexStatus, true)
+conforms<Api.IndexesResponse>()(contract.IndexesResponse, nulls.IndexesResponse, true)
+conforms<Api.RebuildEstimate>()(contract.RebuildEstimate, nulls.RebuildEstimate, true)
+
 // Pipeline config and query metrics
 conforms<Api.RAGConfigInfo>()(contract.RAGConfigInfo, nulls.RAGConfigInfo, true)
 conforms<Api.QueryMetrics>()(contract.QueryMetrics, nulls.QueryMetrics, true)

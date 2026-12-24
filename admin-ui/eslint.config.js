@@ -32,6 +32,7 @@ export default tseslint.config(
         File: 'readonly',
         FileReader: 'readonly',
         FormData: 'readonly',
+        AbortController: 'readonly',
         URL: 'readonly',
         HTMLInputElement: 'readonly',
         HTMLElement: 'readonly',

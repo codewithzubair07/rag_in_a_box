@@ -1,0 +1,35 @@
+import client from './client'
+import type { IndexesResponse, IndexStatus, RebuildEstimate } from '@/types/api'
+
+// The estimate reads the text of every document, and a switch or a removal waits for writes and searches
+const slow = { timeout: 300000 }
+
+export async function getIndexes(): Promise<IndexStatus[]> {
+  const response = await client.get<IndexesResponse>('/index')
+  return response.data.indexes
+}
+
+export async function estimateRebuild(signal?: AbortSignal): Promise<RebuildEstimate> {
+  const response = await client.get<RebuildEstimate>('/index/estimate', { ...slow, signal })
+  return response.data
+}
+
+export async function startRebuild(acceptMissingDocuments: boolean): Promise<void> {
+  await client.post('/index/rebuild', { acceptMissingDocuments }, slow)
+}
+
+export async function pauseRebuild(id: number): Promise<void> {
+  await client.put(`/index/${id}/pause`)
+}
+
+export async function resumeRebuild(id: number): Promise<void> {
+  await client.put(`/index/${id}/resume`)
+}
+
+export async function activateIndex(id: number, evenIfIncomplete: boolean): Promise<void> {
+  await client.put(`/index/${id}/activate`, { evenIfIncomplete }, slow)
+}
+
+export async function removeIndex(id: number): Promise<void> {
+  await client.delete(`/index/${id}`, slow)
+}

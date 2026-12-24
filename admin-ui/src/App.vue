@@ -80,6 +80,7 @@ const allNavItems: NavItem[] = [
   { divider: true },
   { title: 'Chunking Preview', icon: 'mdi-scissors-cutting', to: '/chunking' },
   { title: 'Visibility', icon: 'mdi-eye', to: '/visibility', adminOnly: true },
+  { title: 'Search Index', icon: 'mdi-database-search', to: '/search-index', adminOnly: true },
   { title: 'Ingestion', icon: 'mdi-database-import', to: '/ingestion', adminOnly: true },
   { divider: true },
   { title: 'API Docs', icon: 'mdi-api', to: '/api-docs' },

@@ -264,6 +264,9 @@ To change the model without downtime, rebuild the index:
 The database needs room for both indexes. The same steps rebuild the index with other default [chunking](#chunking).
 All details, such as pausing, cancelling and documents that the new provider refuses: [Index Rebuild API](/api/rebuild).
 
+**In the admin UI**, an administrator can do steps 2 to 5 on the page **Search Index** (`/admin/search-index`). It shows the estimate and where the documents
+would be sent before you can start, then the progress and the documents that failed. There you also pause or cancel the rebuild, switch, go back, and remove the old index.
+
 **Documents without a stored text** cannot be rebuilt. Those are documents that an old version of the server indexed. The estimate counts them. Send them again before
 you start, or tell the server to go on without them.
 

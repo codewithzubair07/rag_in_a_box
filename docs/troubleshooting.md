@@ -301,7 +301,7 @@ because vectors of different models cannot be compared. `GET /api/v1/visibility/
 
 ### A rebuild does not finish {#rebuild-stuck}
 
-Look at the index with the state `building` in [`GET /api/v1/index`](/api/rebuild#list):
+Look at the index with the state `building` on the page Search Index of the admin UI, or in [`GET /api/v1/index`](/api/rebuild#list):
 
 - **`paused` is `true`:** resume it.
 - **`failures` name documents with `(400)`, `(413)` or `(422)`:** the new provider refuses them. The server does not switch by itself without them. Change or delete

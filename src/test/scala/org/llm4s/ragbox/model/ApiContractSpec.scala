@@ -141,6 +141,19 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
   private val sizeDistribution = ChunkSizeDistribution(10, 900, 450.0, 430.0, 800.0, Seq(sizeBucket))
   private val detailedCollectionStats = DetailedCollectionStats("docs", 3, 9, 3.0, 450.0, Some("sentence"))
 
+  // --- Search indexes ---------------------------------------------------------
+  private val indexInfo = IndexInfo(
+    id = 2, embeddingProvider = Some("openai"), embeddingModel = Some("text-embedding-3-small"), embeddingDimensions = Some(1536),
+    embeddingBaseUrl = Some("http://proxy:8080/v1"), embeddingBaseUrlUsable = true, chunkingStrategy = Some("sentence"),
+    chunkSize = Some(800), chunkOverlap = Some(150), createdAt = t0, embeddingMatches = false, chunkingMatches = true,
+    warnings = Seq("The index was built with another model")
+  )
+  private val indexFailure = IndexFailure("doc-1", "EmbeddingError (400)")
+  private val indexStatus = IndexStatus(
+    id = 2, state = "building", paused = false, since = t0, done = 3, waiting = 2, failed = 1, withoutText = 1,
+    oldestWaitingSince = Some(t0), failures = Seq(indexFailure), index = indexInfo
+  )
+
   // --- Analytics --------------------------------------------------------------
   private val queryConfigSnapshot = QueryConfigSnapshot(
     topK = 5, fusionStrategy = Some("rrf"), systemPrompt = Some("You are helpful."), llmTemperature = Some(0.1),
@@ -221,6 +234,16 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
       documentCount = 3, chunkCount = 9, vectorCount = 9L, collectionCount = 1, avgChunksPerDocument = 3.0,
       collections = Seq(detailedCollectionStats), chunkSizeDistribution = sizeDistribution,
       indexedSince = Some(t0), lastIngestion = Some(t0), currentConfig = chunkConfigSnapshot
+    )),
+    // Search indexes
+    entry("IndexInfo", indexInfo),
+    entry("IndexFailure", indexFailure),
+    entry("IndexStatus", indexStatus),
+    entry("IndexesResponse", IndexesResponse(Seq(indexStatus))),
+    entry("RebuildEstimate", RebuildEstimate(
+      embeddingProvider = "openai", address = "https://api.openai.com/v1", embeddingModel = "text-embedding-3-large",
+      embeddingDimensions = Some(3072), chunkingStrategy = "sentence", chunkSize = 800, chunkOverlap = 150, documents = 5,
+      characters = 12000, chunks = 20, embeddingCalls = 6, documentsWithoutText = 1, withoutTextExamples = Seq("old-1")
     )),
     // Pipeline config and query metrics
     entry("RAGConfigInfo", RAGConfigInfo(
