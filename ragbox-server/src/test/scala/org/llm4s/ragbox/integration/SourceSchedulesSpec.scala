@@ -351,6 +351,60 @@ class SourceSchedulesSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     }))
   }
 
+  it should "work while the source waits for its turn in a run of all, also if its last run was interrupted" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    run(documents(open = false).flatMap(d => (server(db, d, config().copy(maxConcurrentRuns = 1)), server(db, d)).tupled.use { case (a, b) =>
+      for {
+        _ <- pool(db).use(new IngestionHistory(_).started("wiki", "directory", IngestionTrigger.Manual))
+        request <- a.call(Method.POST, "run").start
+        _ <- d.reached.get
+        during <- b.runs
+        asked <- b.call(Method.POST, "run/wiki/cancel")
+        _ <- d.gate.complete(())
+        results <- request.joinWithNever
+        runs <- b.runs
+      } yield {
+        during.map(r => (r.source, r.state)) shouldBe Seq(("wiki", "running"), ("docs", "running"), ("wiki", "interrupted"))
+        asked._1 shouldBe Status.Accepted
+        results._2.asArray.get.map(_.hcursor).map(c => (c.get[String]("sourceName"), c.get[Boolean]("cancelled"), c.get[Int]("documentsAdded"))) shouldBe
+          Seq((Right("docs"), Right(false), Right(3)), (Right("wiki"), Right(true), Right(0)))
+        runs.map(r => (r.source, r.state)) shouldBe Seq(("wiki", "cancelled"), ("docs", "succeeded"), ("wiki", "interrupted"))
+      }
+    }))
+  }
+
+  "A run of all sources" should "leave none running in the history if its server stops" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    run(documents(open = false).flatMap(d => server(db, d, config().copy(maxConcurrentRuns = 1)).use { a =>
+      for {
+        request <- a.service.runAll().start
+        _ <- d.reached.get
+        _ <- request.cancel
+        runs <- a.runs
+      } yield runs.map(r => (r.source, r.state)) shouldBe Seq(("wiki", "cancelled"), ("docs", "cancelled"))
+    }))
+  }
+
+  "A run at startup" should "be the one that makes up for a missed run" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val cfg = config("docs" -> "0 2 * * *").copy(runMissed = true)
+    run(documents(open = false).flatMap(d => for {
+      _ <- server(db, d, cfg).use(_ => makeDue(db, "docs", "3 hours"))
+      _ <- server(db, d, cfg).use(a => for {
+        startup <- a.service.runAll(IngestionTrigger.Startup).start
+        _ <- d.reached.get
+        // The schedule looks while it runs
+        _ <- a.scheduling.surround(IO.sleep(500.millis) *> d.gate.complete(()) *> startup.joinWithNever *> IO.sleep(500.millis))
+        runs <- a.runs
+        next <- a.state("docs")
+      } yield {
+        runs.map(r => (r.source, r.trigger)).toSet shouldBe Set(("docs", "startup"), ("wiki", "startup"))
+        runs should have size 2
+        (next.waiting, next.nextDue.exists(_.isAfter(java.time.Instant.now()))) shouldBe (None, true)
+      })
+    } yield ()))
+  }
+
   "Stopping a server" should "cancel its runs of several sources, whose locks are free then" in withContainers { pg =>
     val db = freshDatabase(pg)
     val cfg = config("docs" -> "0 2 * * *", "wiki" -> "0 2 * * *")

@@ -175,8 +175,9 @@ POST /api/v1/ingest/run/{source}/cancel
 
 Stops the run of a source on whichever replica it is, usually within a few seconds. Answers `202 Accepted` at once, `409` if the source has no run in progress,
 and `404` for an unknown source. The run is `cancelled` in the [history](#runs), and the request that started it gets its result
-with an `error`.
+with `"cancelled": true` and an `error`.
 
+- A source that waits for its turn in a [run of all sources](#run) can be cancelled too. It is then not read, and its result comes when its turn does.
 - The run stops after the document it is at. What it stored stays. It removes documents only once it has listed the whole source, so a run cancelled
   before that removes none.
 - A step that cannot be interrupted is waited for, such as the query of a `database` source.

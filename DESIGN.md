@@ -370,7 +370,9 @@ Every server but those with the role `api` looks every 5 seconds, and when the n
 - **The configured schedule** is written by each server when it starts, and only a schedule that differs moves the due time. All servers go by the row, so
   servers with different configurations do not take turns moving it.
 - **A run beyond the limit of a server, or whose lock is held,** stays waiting, for any server.
-- **Cancelling** sets `cancel_requested` in the run's row. The server that runs it looks there every 2 seconds.
+- **Cancelling** sets `cancel_requested` in the run's row. The server that runs it looks there before it reads the source, and then every 2 seconds.
+- **A run of all sources** writes the rows of all of them at once, so that one that waits for its turn can be cancelled.
+- **The run at startup** claims what is due or was missed, so that the schedule does not run it again.
 
 ### Run history
 
