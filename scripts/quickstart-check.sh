@@ -11,7 +11,6 @@ cd "$(dirname "$0")/.."
 max_ready_seconds=60
 max_image_mb=650
 
-quickstart=docs/getting-started/quickstart.md
 tmp=$(mktemp -d)
 export QUICKSTART_ENV_FILE="$tmp/env"
 # The documented curl calls, without a progress meter in the log
@@ -38,14 +37,6 @@ trap finish EXIT
 
 fail() { echo "$1"; exit 1; }
 
-# Runs the first bash block of a section of the quickstart, against this server
-documented() {
-  awk -v heading="## $1" '/^## /{s = $0 == heading} s && /^```$/{exit} c && s; s && /^```bash$/{c = 1}' "$quickstart" |
-    sed "s|http://localhost:8080|$url|g" > "$tmp/step.sh"
-  [ -s "$tmp/step.sh" ] || fail "No bash block under '## $1' in $quickstart"
-  bash -e "$tmp/step.sh"
-}
-
 # The documented settings, plus the provider's address
 sed 's/^OPENAI_API_KEY=$/OPENAI_API_KEY=fake-key/' .env.example > "$QUICKSTART_ENV_FILE"
 cat >> "$QUICKSTART_ENV_FILE" <<EOF
@@ -69,13 +60,5 @@ image_mb=$(($(docker export "$(compose ps -q api)" | wc -c) / 1000000))
 echo "Image size $image_mb MB (limit $max_image_mb MB)"
 [ "$image_mb" -le "$max_image_mb" ] || fail "The image is too large"
 
-documented "Verify"
-echo
-added=$(documented "Add a Document")
-echo "Document: $added"
-answer=$(documented "Ask a Question")
-echo "Answer: $answer"
-jq -en --argjson added "$added" --argjson answer "$answer" \
-  '$answer | .contexts[.citations[0] - 1].documentId == ($added.documentId | strings)' >/dev/null 2>&1 ||
-  fail "The answer does not cite the added document"
+scripts/quickstart-steps.sh "$url"
 echo "Quickstart check passed"
