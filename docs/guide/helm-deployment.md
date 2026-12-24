@@ -361,11 +361,33 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
 ```
 
+### Workers {#workers}
+
+To index documents and run the ingestion schedules on [servers of their own](../production-deployment.md#server-roles):
+
+```yaml
+image:
+  tag: "<a version with server roles>"
+worker:
+  enabled: true
+  replicaCount: 2
+  resources: {}   # empty: the same as `resources`
+```
+
+- This adds the deployment `<release>-ragbox-worker`, and gives the existing one the role `api`. Both have the same image, settings, secrets, service account, extra variables and volumes.
+- **The chart's default image is older than server roles**, so `helm` refuses `worker.enabled` with it. It cannot check a tag of your own: with an older one the workers would be full servers.
+- **First upgrade the image, then enable the workers** in a second `helm upgrade`.
+- Workers are not behind the Service or the ingress. The PodDisruptionBudget and `autoscaling` are for the `api` servers only: change `worker.replicaCount` yourself.
+- A worker that stops gives its documents back, and another one goes on. `terminationGracePeriodSeconds` applies to it too.
+
 ## Full Values Reference
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `replicaCount` | Number of API replicas | `2` |
+| `worker.enabled` | Separate [workers](#workers) for indexing and ingestion schedules; needs a newer `image.tag` than the default | `false` |
+| `worker.replicaCount` | Number of workers | `1` |
+| `worker.resources` | Resources of a worker | those of the server |
 | `image.repository` | Container image | `ghcr.io/llm4s/rag_in_a_box` |
 | `image.tag` | Image tag | `Chart.AppVersion` |
 | `config.auth.mode` | Auth mode (open/basic/oauth) | `basic` |

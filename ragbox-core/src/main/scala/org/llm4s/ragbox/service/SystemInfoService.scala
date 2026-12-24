@@ -207,7 +207,8 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
   /**
    * Readiness: the database answers a real query and the pipeline can be built (an earlier failed
    * build is retried, so readiness recovers on its own). With workload identity for the answer LLM,
-   * its token file can be read too: a sidecar may write it after the server starts. The failure
+   * its token file can be read too: a sidecar may write it after the server starts. A worker answers no
+   * questions, so it does without. The failure
    * reasons are logged; the response only says which check failed, as it is public.
    */
   def readinessCheck: IO[ReadinessResponse] = {
@@ -224,7 +225,7 @@ final class SystemInfoService(config: AppConfig, pipelines: RagPipelines, docume
     for {
       db <- check("database", "Database unreachable")(documentRegistry.count())
       rag <- check("rag_instance", "RAG pipeline not available")(pipelines.rag)
-      identity <- config.llm.workloadIdentity.traverse { auth =>
+      identity <- config.llm.workloadIdentity.filter(_ => config.server.role.servesApi).traverse { auth =>
         check("llm_identity", "LLM identity token file cannot be read (LLM_AUTH_IDENTITY_TOKEN_FILE)")(
           RagPipelines.blockingResult(IdentityTokenProvider.from(auth.identityToken).current())
         )

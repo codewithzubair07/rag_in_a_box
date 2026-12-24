@@ -63,6 +63,8 @@ built (`database` and `rag_instance` are `ok`). `api_keys` is informational: `wa
 provider API key is configured. With [workload identity](/guide/configuration#llm-workload-identity)
 for the LLM there is also `llm_identity`, which must be `ok` too: the token file can be read.
 
+A [worker](/production-deployment#server-roles) has the same health endpoints and metrics. It answers no questions, so it has no `llm_identity` check.
+
 ```json
 {
   "ready": true,
@@ -190,7 +192,7 @@ A series with labels appears when there is something to report: `llm4s_*` with t
   missing. If they stop being read, `ragbox_stats_last_refresh_timestamp_seconds` stops too.
 - **Waiting documents.** After a run of an ingestion source, all that it stored waits until the server has indexed it. That can take
   long after a large run, and is normal while `ragbox_documents_waiting` goes down. If it does not, or
-  `ragbox_index_documents{state="active",status="failed"}` is not 0, the embedding provider or the database is failing or limits the rate:
+  `ragbox_index_documents{state="active",status="failed"}` is not 0, the embedding provider or the database is failing or limits the rate, or no server indexes in the background (all have the [role `api`](/production-deployment#server-roles)):
   `GET /api/v1/index` tells administrators which documents failed and why, and the log has it too.
   Suggested alert: `max(ragbox_documents_oldest_waiting_seconds) > 900`, or longer than your largest run takes to be indexed. Every server counts the
   same documents, so do not add them up.

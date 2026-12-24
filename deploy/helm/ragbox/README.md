@@ -62,6 +62,8 @@ See [values.yaml](values.yaml) for the full list of configurable parameters.
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `replicaCount` | Number of API replicas | `2` |
+| `worker.enabled` | Separate [workers](../../../docs/guide/helm-deployment.md#workers) for indexing and ingestion schedules; needs a newer `image.tag` than the default | `false` |
+| `worker.replicaCount` / `worker.resources` | Number of workers, and their resources (empty: `resources`) | `1` / `{}` |
 | `image.repository` | Container image | `ghcr.io/llm4s/rag_in_a_box` |
 | `image.tag` | Image tag | `Chart.AppVersion` (a published commit-SHA tag) |
 | `config.auth.mode` | Authentication mode (open/basic/oauth) | `basic` |

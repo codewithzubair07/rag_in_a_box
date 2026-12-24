@@ -24,6 +24,7 @@ repository's `.env.example` lists them with placeholders.
 |----------|---------|-------------|
 | `SERVER_HOST` | `0.0.0.0` | Host to bind the server to |
 | `SERVER_PORT` | `8080` | Port to listen on |
+| `SERVER_ROLE` | `all` | What this server does: `api`, `worker`, or `all` for both. See [Separate workers](../production-deployment.md#server-roles). Any other value fails startup |
 
 ## Logging
 
@@ -633,7 +634,8 @@ text, not the file, wherever the document comes from, and is checked before anyt
 |----------|---------|-------------|
 | `INDEX_MAX_CONCURRENT_DOCUMENTS` | `4` | How many waiting documents one server indexes at once in the background, at least 1 |
 
-Ingestion runs only store their documents. Every server then indexes what waits, in the background. A document sent through the API is
+Ingestion runs only store their documents. Every server then indexes what waits, in the background, except those with the
+[role `api`](../production-deployment.md#server-roles). A document sent through the API is
 indexed with its request, and only waits if that fails or if the request [asks for it](/api/documents#index-later). Such documents come first, and those of the runs get every fourth turn meanwhile.
 
 - **Raise it** if many documents wait and the embedding provider allows more requests. Several servers add up: each has its own limit.
@@ -813,6 +815,7 @@ mode (e.g. PgBouncer `pool_mode = transaction`).
 They also coordinate their ingestion runs, so schedules and
 `INGEST_ON_STARTUP` can be set on every replica:
 
+- Servers with the [role `api`](../production-deployment.md#server-roles) run no schedules and no `INGEST_ON_STARTUP`; they only do the runs that they are asked for.
 - The due times are in the database. When one comes, the first replica that sees it notes in one step that the source has
   to run, and when it is due next. The source then runs on the first replica with room for it.
 - Each source has a cluster-wide lock, a PostgreSQL session-level advisory lock, that a run holds. So a source is run by one replica at a

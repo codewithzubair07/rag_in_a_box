@@ -72,6 +72,7 @@ behaviour was last reworked.
 - One HikariCP pool for every component; blocking JDBC on the blocking pool; transactional
   writes (#36)
 - Flyway migrations, safe for several replicas starting together (#46)
+- Indexing in the background through a durable queue in PostgreSQL, and optional separate workers (#175, #187)
 - `RAGService` split into focused services; one error-handling layer (no exception text in
   responses, 400 for malformed bodies and query parameters, typed service errors); derived
   codecs; paged `GET /api/v1/sync/documents` (#50)

@@ -228,6 +228,13 @@ class RAGService(
   def indexWaiting(poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds): IO[Nothing] =
     documents.indexWaiting(poll, pause, on => rebuild.fold(IO.pure(false))(_.finish(on)))
 
+  /**
+   * Notice, forever, that another index became the active one, and log if it does not match the configuration. [[indexWaiting]] does
+   * this too. Without either, an idle server would go on with the table of an index that was removed meanwhile.
+   */
+  def followActiveIndex(poll: FiniteDuration = 5.seconds): IO[Nothing] =
+    ((pipelines.active *> pipelines.index.traverse_(_.report)).voidError *> IO.sleep(poll)).foreverM
+
   def upsertSourceDocument(
     sourceId: String,
     documentId: String,

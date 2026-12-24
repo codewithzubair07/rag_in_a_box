@@ -1,18 +1,29 @@
+{{- if and .Values.worker.enabled (eq (.Values.image.tag | default .Chart.AppVersion) "0c8cfdb") }}
+{{- fail "worker.enabled needs a newer image than the chart's default 0c8cfdb, which ignores SERVER_ROLE: its worker would be a full server. Set image.tag to a version with server roles" }}
+{{- end }}
+{{- range $component := ternary (list "api" "worker") (list "api") .Values.worker.enabled }}
+{{- $worker := eq $component "worker" }}
+{{- with $ }}
+{{- if $worker }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "ragbox.fullname" . }}
+  name: {{ include "ragbox.fullname" . }}{{ if $worker }}-worker{{ end }}
   labels:
     {{- include "ragbox.labels" . | nindent 4 }}
-    app.kubernetes.io/component: api
+    app.kubernetes.io/component: {{ $component }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- if $worker }}
+  replicas: {{ .Values.worker.replicaCount }}
+  {{- else if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   selector:
     matchLabels:
       {{- include "ragbox.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: api
+      app.kubernetes.io/component: {{ $component }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -28,7 +39,7 @@ spec:
         {{- end }}
       labels:
         {{- include "ragbox.selectorLabels" . | nindent 8 }}
-        app.kubernetes.io/component: api
+        app.kubernetes.io/component: {{ $component }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -112,6 +123,12 @@ spec:
             # Extra variables (extraEnv)
             {{- toYaml . | nindent 12 }}
             {{- end }}
+            {{- if .Values.worker.enabled }}
+
+            # Last, so that extraEnv cannot make both deployments the same
+            - name: SERVER_ROLE
+              value: {{ $component }}
+            {{- end }}
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           readinessProbe:
@@ -119,7 +136,7 @@ spec:
           startupProbe:
             {{- toYaml .Values.startupProbe | nindent 12 }}
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml (ternary (.Values.worker.resources | default .Values.resources) .Values.resources $worker) | nindent 12 }}
           volumeMounts:
             # Writable scratch space for the JVM (e.g. Netty native libraries);
             # the root filesystem is read-only by default
@@ -153,3 +170,5 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}
+{{- end }}

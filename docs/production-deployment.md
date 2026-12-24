@@ -115,6 +115,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 |----------|---------|-------------|
 | `SERVER_HOST` | `0.0.0.0` | Bind address |
 | `SERVER_PORT` | `8080` | HTTP port |
+| `SERVER_ROLE` | `all` | What this server does: `api`, `worker`, or `all` for both. See [Separate workers](#server-roles). Any other value fails startup |
 
 ### LLM & Embedding
 
@@ -495,7 +496,7 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has never succeeded, which the alert above cannot see
 - `max by (source) (ragbox_ingestion_removals_held_back) > 0` - Removals wait for [an approval](guide/configuration.md#removal-limit)
 - `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
-- `max(ragbox_documents_oldest_waiting_seconds) > 900` - A document is stored but could not be indexed for 15 minutes, for example because the embedding provider is down
+- `max(ragbox_documents_oldest_waiting_seconds) > 900` - A document is stored but could not be indexed for 15 minutes, for example because the embedding provider is down, or because there are only [`api` servers](#server-roles)
 - `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
 - `sum(rate(ragbox_queries_total{outcome="error"}[5m])) / sum(rate(ragbox_queries_total[5m])) > 0.05` - Failing queries
 - `histogram_quantile(0.95, sum by (le) (rate(ragbox_query_stage_duration_seconds_bucket{stage="search"}[5m]))) > 1` - Slow search
@@ -529,6 +530,65 @@ spec:
   replicas: 3
 ```
 
+### Separate workers {#server-roles}
+
+One container does everything, and so does each of several replicas. Leave it like that until one of these is true:
+
+- Indexing a lot of documents slows down searches and answers.
+- You want to scale the two apart, for example two servers for users and four that index over the weekend.
+- The servers that users reach should not run ingestion.
+
+Then run the same image as two deployments on the same database, and set `SERVER_ROLE`:
+
+| What runs | `api` | `worker` | `all` (default) |
+|---|---|---|---|
+| API, admin UI, `/ws`, sign-in | yes | no | yes |
+| `/health`, `/health/ready`, `/health/live`, `/metrics` | yes | yes | yes |
+| Indexing waiting documents, filling and switching a rebuilt index | no | yes | yes |
+| Ingestion schedules, runs that wait to begin, `INGEST_ON_STARTUP` | no | yes | yes |
+| Runs that somebody starts with the admin UI or the API | yes | no | yes |
+| Documents sent through the API, without `indexLater` | yes | no | yes |
+| Receiving the live events of other servers, for the browsers connected to this one | yes | no | yes |
+| Noticing within seconds that another index became active | yes | yes | yes |
+| Migrations at startup, following changed runtime settings, reading what the metrics show | yes | yes | yes |
+| Deleting old query log entries, ingestion history and expired sessions | yes | yes | yes |
+
+Every server deletes old data, so that a retention time you set never depends on a worker.
+
+- **Give all servers the same settings**: database, provider keys, sources, sign-in. The startup checks are the same for every role.
+- **Always run at least one `worker` or `all`.** With only `api` servers, documents of ingestion runs and of uploads with `indexLater` wait forever, schedules never run, and a
+  rebuild does not finish. Nothing is lost: it all goes on when a worker starts. An `api` server says in its log at startup that it needs one.
+- **Do not send users to a worker.** It answers only the health endpoints and `/metrics`; anything else gets `401` or `404`.
+- **A source that reads a local directory** needs that directory on the workers. The `api` servers need it too if somebody starts its runs in the admin UI or with the API, as such a run is done
+  by the server that gets the request. If it is missing there, the run fails and removes nothing. If it is empty or has other files, the run removes the documents that it does not find, up to the
+  [removal limit](guide/configuration.md#removal-limit).
+- **Cancelling, pausing and resuming** work from any `api` server for runs on any other.
+
+**What to watch:** `ragbox_documents_waiting` and `ragbox_documents_oldest_waiting_seconds`, on any server. If they keep growing, there is no worker, or too few, or the embedding provider is
+failing: see [Alerting](#alerting). For more speed add workers, or raise [`INDEX_MAX_CONCURRENT_DOCUMENTS`](guide/configuration.md#background-indexing). A worker is ready when it reaches
+the database and can build its embedding pipeline.
+
+**Upgrade order:** first update all servers to a version with `SERVER_ROLE`, and only then split them. An older version ignores the setting: its "worker" is a full server with the API and the admin UI. To go
+back to such a version, first set all servers to `all` and remove the workers.
+
+With Helm, set [`worker.enabled`](guide/helm-deployment.md#workers). With the Kubernetes manifests, see
+[their README](https://github.com/llm4s/rag_in_a_box/blob/main/deploy/kubernetes/README.md#separate-workers). With Docker Compose, add a `docker-compose.override.yml`:
+
+```yaml
+services:
+  api:
+    environment:
+      SERVER_ROLE: api
+  worker:
+    extends:
+      file: docker-compose.yml
+      service: api
+    container_name: ragbox-worker
+    environment:
+      SERVER_ROLE: worker
+    ports: !reset []
+```
+
 ### Connection Pooling
 
 The service uses one HikariCP pool per instance with these defaults:
@@ -544,7 +604,7 @@ database work rather than request concurrency.
 An ingestion run also holds one dedicated connection, outside the pool, for its cluster-wide
 lock (one for a run of the configured sources, one per concurrent one-shot directory ingest).
 Document writes hold their locks on a second pool of up to `DB_POOL_SIZE` connections.
-One more dedicated connection listens for the events of other servers (`ragbox-events` in `pg_stat_activity`).
+One more dedicated connection listens for the events of other servers (`ragbox-events` in `pg_stat_activity`), except on a [worker](#server-roles).
 Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or more.
 
 ## Backup and Recovery

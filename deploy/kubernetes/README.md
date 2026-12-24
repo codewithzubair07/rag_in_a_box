@@ -86,6 +86,21 @@ spec:
   replicas: 3  # Increase for higher throughput
 ```
 
+### Separate workers
+
+To index documents and run ingestion schedules on [servers of their own](../../docs/production-deployment.md#server-roles):
+
+1. Set `image` in `api.yaml` to a version with server roles, and apply it. **The pinned `0c8cfdb` ignores `SERVER_ROLE`**, so its worker would be a full server.
+2. Copy only the Deployment of `api.yaml` to `worker.yaml`. Change its name to `ragbox-worker`, and `app.kubernetes.io/component: api` to `worker` in all three places,
+   so that the Service and the PDB do not select its pods. Add to `env`:
+
+   ```yaml
+   - name: SERVER_ROLE
+     value: worker
+   ```
+3. Apply `worker.yaml`, and wait until its pods are ready.
+4. Add the same variable with the value `api` to the Deployment in `api.yaml`, and apply it.
+
 ### Resources
 
 Default resource limits:

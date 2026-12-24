@@ -113,6 +113,7 @@ final case class RagboxServer(
       _ <- IO.whenA(ConfigLoader.setsSessionStorage())(logger.warn(
         "OAUTH_SESSION_STORAGE no longer has any effect: sign-in sessions are always in the database. Remove the setting once every server runs this version"
       ))
+      _ <- logger.info(s"Server role: ${config.server.role.toString.toLowerCase}")
       _ <- logger.info(s"Server will listen on ${config.server.host}:${config.server.port}")
       _ <- logger.info(s"Embedding provider: ${config.embedding.provider}/${config.embedding.model}")
       _ <- logger.info(s"LLM model: ${config.llm.model}")
@@ -232,11 +233,13 @@ final case class RagboxServer(
   }
 
   /**
-   * Run ingestion on startup if configured. Never fails: a source that another replica is already
+   * Run ingestion on startup if configured, on a server that works in the background. Never fails: a source that another replica is already
    * running is skipped, and a failed run is logged. A source that comes due meanwhile runs once more afterwards.
    */
   private def runOnStartupIngestion(config: AppConfig, ingestionService: IngestionService): IO[Unit] = {
-    if (config.ingestion.runOnStartup && config.ingestion.activeSources.isEmpty) {
+    if (!config.server.role.works) {
+      IO.unit
+    } else if (config.ingestion.runOnStartup && config.ingestion.activeSources.isEmpty) {
       logger.warn("INGEST_ON_STARTUP / run-on-startup ignored: no ingestion sources are configured and enabled")
     } else if (config.ingestion.runOnStartup) {
       // Skipped (info log) when another replica is already running the sources

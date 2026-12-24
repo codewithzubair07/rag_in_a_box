@@ -284,6 +284,9 @@ curl -H "Authorization: Bearer $API_KEY" http://localhost:8080/api/v1/documents/
 - **`"indexed": true`**: check who asks. The caller must be allowed to query its `collection`, and be in its `readableBy` if
   that names anyone. Otherwise the question does not match it well: raise `topK`, or lower the similarity threshold.
 
+If all documents of runs and of uploads with `indexLater` wait and no server logs a failure, check `SERVER_ROLE`: one server at least must be a
+[`worker` or `all`](/production-deployment#server-roles).
+
 How many documents wait: `ragbox_documents_waiting` in the [metrics](/api/health#metrics).
 
 ### The configured embedding model is not used {#other-embedding-model}
