@@ -1,7 +1,7 @@
 # Weekly version updates. Minor and patch updates come as one pull request per ecosystem, major
-# updates one by one (vitest and Storybook each with their plugins). Dependabot cannot update a
-# version that several dependencies share through a val, so llm4s (llm4sVersion in build.sbt) is
-# updated by hand.
+# updates one by one (vitest and Storybook each with their plugins). Not covered: PostgreSQL in
+# docker-compose.yml. Its tag, pg18, names no version that Dependabot can compare, and a new major
+# version needs the data moved.
 version: 2
 updates:
   - package-ecosystem: sbt
@@ -66,3 +66,10 @@ updates:
     groups:
       pip-minor-patch:
         update-types: [minor, patch]
+
+  # No lock file, so the site is built with the newest versions in the ranges: this only moves the ranges
+  - package-ecosystem: bundler
+    directory: /docs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
