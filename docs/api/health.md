@@ -156,6 +156,7 @@ The response is Prometheus text format (`text/plain`). Names and labels are a st
 | `ragbox_ingestion_last_success_timestamp_seconds{source}` | gauge | When the last run of the source that reached its end did so, on any server (Unix time) |
 | `ragbox_ingestion_last_run_duration_seconds{source}` | gauge | Duration of the last run, successful or not |
 | `ragbox_ingestion_documents_total{source,result}` | counter | Documents of completed runs: `added`, `updated`, `unchanged`, `deleted` or `failed` |
+| `ragbox_ingestion_paused{source}` | gauge | `1` if the source is [paused](/api/ingestion#pause), otherwise `0`, on any server |
 | `ragbox_ingestion_removals_held_back{source}` | gauge | Documents the last run that reached its end kept, on any server, because of the source's removal limit |
 | `ragbox_db_pool_active_connections{pool}` | gauge | Database connections in use |
 | `ragbox_db_pool_idle_connections{pool}` | gauge | Database connections open and not in use |

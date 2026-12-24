@@ -40,7 +40,8 @@ Every ingestion answers with one or more results:
   "durationMs": 5321,
   "error": null,
   "removalsHeldBack": 0,
-  "removalsHeldBackReason": null
+  "removalsHeldBackReason": null,
+  "notStarted": false
 }
 ```
 
@@ -110,11 +111,11 @@ secret out, configure a source with
 POST /api/v1/ingest/run
 ```
 
-Runs every enabled configured source and answers with an array of results. `409 Conflict` when
-an ingestion run is already in progress on this replica, or any of the sources is being run
-by another replica sharing the database (see
-[Several replicas](/guide/configuration#several-replicas)); nothing is run then. Progress is
-broadcast on the [WebSocket](/api/websocket).
+Runs every enabled configured source, also [paused](#pause) ones, and answers with an array of results, one for each. A source that is being run
+already, on this or another replica, is not started: its result has `"notStarted": true`, an `error` that says so, and only zeros. `409 Conflict` when
+that is so for every source. Progress is broadcast on the [WebSocket](/api/websocket).
+
+A server runs [a few sources at once](/guide/configuration#concurrent-runs); the others wait for their turn, and count as running.
 
 ```json
 { "error": "conflict", "message": "Source 'env-directory' is already being ingested by another run (on this or another instance)" }
@@ -124,15 +125,82 @@ broadcast on the [WebSocket](/api/websocket).
 
 ```
 POST /api/v1/ingest/run/{source}?maxRemovals=120
+POST /api/v1/ingest/run/{source}?followUp=true
 ```
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `maxRemovals` | | Approves removals for this run only: it may remove up to this many documents, in place of the source's [limit](/guide/configuration#removal-limit), also when the source lists nothing. If there are more, it removes none. A whole number of at least 0, otherwise `400`. No effect on `url` and `database` sources, which do not remove unlisted documents |
+| `followUp` | `false` | If the source cannot run now, run it [as soon as it can](#follow-up). Not together with `maxRemovals` (`400`) |
 
-One result; `404` for an unknown source name, `409` when a run is in progress on this replica or
-the source is being run by another replica. The source configured from `INGEST_DIR` is named
+One result; `404` for an unknown source name, `409` when the source is being run, by any replica, or this replica already
+runs [as many sources as it may](/guide/configuration#concurrent-runs). A paused source runs too. The source configured from `INGEST_DIR` is named
 `env-directory`.
+
+### Follow-up runs {#follow-up}
+
+With `followUp=true`, a source that is being run, on any replica, is run once more afterwards, so that nothing that changed at the source meanwhile is
+missed. The request then does not wait, but answers `202 Accepted`:
+
+```json
+{ "source": "handbook", "message": "The source runs once more as soon as it can" }
+```
+
+However many such requests arrive, and scheduled runs that come due, there is one run more. It begins within about 5 seconds, on any replica, and uses the
+source's own limit on removals. If the source is free, `followUp` changes nothing: it runs at once, and the request answers with its result.
+
+## Cancel a Run {#cancel}
+
+```
+POST /api/v1/ingest/run/{source}/cancel
+```
+
+Stops the run of a source on whichever replica it is, usually within a few seconds. Answers `202 Accepted` at once, `409` if the source has no run in progress,
+and `404` for an unknown source. The run is `cancelled` in the [history](#runs), and the request that started it gets its result
+with an `error`.
+
+- The run stops after the document it is at. What it stored stays. It removes documents only once it has listed the whole source, so a run cancelled
+  before that removes none.
+- A step that cannot be interrupted is waited for, such as the query of a `database` source.
+- A [follow-up run](#follow-up) that was asked for still begins. The next scheduled one does too: [pause](#pause) the source to prevent that.
+- A run whose start could not be recorded in the history cannot be cancelled, nor can `POST /api/v1/ingest/url` or a run on a replica of an older version.
+
+---
+
+## Schedule of a Source {#schedule}
+
+```
+PUT /api/v1/ingest/sources/{source}/schedule
+```
+
+```json
+{ "schedule": "0 5 * * *", "timeZone": "Europe/London" }
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `schedule` | | As in the [configuration](/guide/configuration#schedules): cron, `daily`, `6h`, `off`... |
+| `timeZone` | the source's configured one | Time zone of a cron schedule |
+
+It applies in place of the configured schedule, on every replica within about 5 seconds, and survives restarts, also if the configuration changes. As with
+[runtime settings](/guide/configuration#runtime-settings), setting the configured schedule again removes the change: the source then follows the configuration. So does
+
+```
+DELETE /api/v1/ingest/sources/{source}/schedule
+```
+
+Both answer with the [source](#sources). `400` for an invalid schedule or time zone, `404` for an unknown source, `409` for one that is disabled in the configuration.
+
+## Pause and Resume a Source {#pause}
+
+```
+POST /api/v1/ingest/sources/{source}/pause
+POST /api/v1/ingest/sources/{source}/resume
+```
+
+A paused source has no scheduled runs, and is left out at startup (`INGEST_ON_STARTUP`), on every replica, until it is resumed. Requests still run it, alone or with all
+sources. Pausing does not stop a run in progress: [cancel](#cancel) it. After resuming, the source runs when it is due next; what came due meanwhile is not made up for.
+Answers and errors are those of a change of the schedule.
 
 ---
 
@@ -159,7 +227,8 @@ Every replica answers the same, also after a restart, as this is read from the d
   cancelled or [interrupted](#runs), `error` says so.
 - `lastRun`: when the latest of these runs ended.
 
-Only `nextScheduledRun` is the answering replica's own.
+- `nextScheduledRun`: when the next source is due.
+- `sources`: what each [source](#sources) does, and when it is due.
 
 An `error` here and in the history can differ from the one that the run itself answered with: it is shortened to 500
 characters, and what could be a secret in it is `****`.
@@ -211,14 +280,14 @@ One entry for each run of one source, newest first. `total` counts all pages.
 | `succeeded` | It reached its end, and no document failed. Removals can be held back |
 | `succeeded_with_failures` | It reached its end, but `documentsFailed` documents could not be ingested |
 | `failed` | It stopped, for example because the source could not be listed. `error` says why |
-| `cancelled` | It was stopped before its end, for example because the replica was shut down |
+| `cancelled` | It was stopped before its end, because an administrator [cancelled](#cancel) it or the replica was shut down |
 | `interrupted` | Nobody runs it any more, and its end is not known: its replica stopped suddenly, or lost its connection to the database |
 
 | `trigger` | Started by |
 |-----------|------------|
-| `schedule`, `startup` | `INGEST_SCHEDULE`, `INGEST_ON_STARTUP` |
+| `schedule`, `startup` | The source's [schedule](/guide/configuration#schedules), `INGEST_ON_STARTUP` |
 | `manual_all` | `POST /api/v1/ingest/run` |
-| `manual` | A request for this source alone, also `POST /api/v1/ingest/directory` and `/url` |
+| `manual` | A request for this source alone, also a [follow-up run](#follow-up), `POST /api/v1/ingest/directory` and `/url` |
 
 - **Counts** are `null` unless the run reached its end: what it did before is not known. `endedAt` is `null` while it runs
   and if it was interrupted. Times are from the database's clock.
@@ -244,10 +313,33 @@ GET /api/v1/ingest/sources
     "name": "env-directory",
     "sourceType": "directory",
     "enabled": true,
-    "config": { "path": "/data", "patterns": "*.md,*.txt,*.pdf", "recursive": "true" }
+    "config": { "path": "/data", "patterns": "*.md,*.txt,*.pdf", "recursive": "true" },
+    "running": false,
+    "lastRun": { ...run... },
+    "schedule": {
+      "schedule": "0 5 * * *",
+      "timeZone": "Europe/London",
+      "origin": "api",
+      "configured": { "schedule": "daily", "timeZone": "Europe/London" },
+      "paused": false,
+      "nextRun": "2026-01-16T05:00:00Z",
+      "waiting": false
+    }
   }
 ]
 ```
+
+| Field | Description |
+|-------|-------------|
+| `running` | Whether the source is being run, on any replica, or waits for its turn in a run of all sources |
+| `lastRun` | Its last [run](#runs) that is not in progress; `null` if there is none |
+| `schedule` | `null` if the source is disabled in the configuration |
+| `schedule.schedule`, `timeZone` | The schedule that applies; `off` if there is none |
+| `schedule.origin` | Where it comes from: `source` (its own configuration), `default` (`INGEST_SCHEDULE`), `api` ([changed](#schedule)), or `null` if there is none |
+| `schedule.configured` | What applies without the change |
+| `schedule.paused` | Whether it is [paused](#pause) |
+| `schedule.nextRun` | When it is due next; `null` if it is paused or `off` |
+| `schedule.waiting` | Whether a run begins as soon as it can: it came due, or a [follow-up run](#follow-up) was asked for |
 
 `sourceType` is `directory`, `url`, `database`, `web` or `s3`.
 

@@ -3,7 +3,6 @@ package org.llm4s.ragbox.integration
 import org.llm4s.ragbox.testkit.TestAuth.*
 
 import cats.effect.{Deferred, IO, Resource}
-import cats.effect.std.Supervisor
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import io.circe.Json
@@ -104,25 +103,28 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
   private def added(results: Seq[IngestionResult]): Seq[(String, Int, Option[String])] =
     results.map(r => (r.sourceName, r.documentsAdded, r.error))
 
-  "Two instances" should "never both run all sources when they start together" in withContainers { pg =>
+  "Two instances" should "run each source once when they run all together" in withContainers { pg =>
     val db = freshDatabase(pg)
     val test = gate.flatMap { g =>
-      (instance(db, g.listener), instance(db, g.listener)).tupled.use { case (a, b) =>
+      val events = List.fill(2)(new ConcurrentLinkedQueue[IngestionEvent]())
+      def listener(own: ConcurrentLinkedQueue[IngestionEvent])(e: IngestionEvent) = IO(own.add(e)) *> g.listener(e)
+      events.traverse(own => instance(db, listener(own))).use { instances =>
         for {
-          fa <- a.runAll().attempt.start
-          fb <- b.runAll().attempt.start
-          _ <- g.started.get.timeout(30.seconds)
-          // The run that lost the race fails at once; the other is held at the gate
-          loser <- IO.race(fa.joinWithNever, fb.joinWithNever).timeout(30.seconds)
+          runs <- instances.traverse(_.runAll().attempt.flatTap(r => IO.whenA(r.isLeft)(IO(events.head.add(IngestionEvent.started("refused"))).void)).start)
+          // Both sources are held at the gate, by one instance or one each. Then the instances have all the locks they will get,
+          // once one was refused or both have a source
+          _ <- eventually(IO(events.map(_.asScala.map(_.source).toSet)))(own =>
+            own.reduce(_ ++ _).intersect(Set("alpha", "beta")).size == 2 && (own.head("refused") || own.forall(_.nonEmpty)))
           _ <- g.release
-          outcomes <- (fa.joinWithNever, fb.joinWithNever).tupled
-        } yield (loser.merge, outcomes)
+          outcomes <- runs.traverse(_.joinWithNever)
+        } yield outcomes
       }
     }
-    val (loser, (ra, rb)) = test.unsafeRunSync()
-    conflict(loser) should include("another run")
-    List(ra, rb).count(_.isLeft) shouldBe 1
-    List(ra, rb).collect { case Right(r) => added(r) } shouldBe List(Seq(("alpha", 1, None), ("beta", 1, None)))
+    val outcomes = test.unsafeRunSync()
+    outcomes.collect { case Left(e) => conflict(Left(e)) should include("another run") }
+    val (notStarted, ran) = outcomes.collect { case Right(r) => r }.flatten.partition(_.notStarted)
+    added(ran).sorted shouldBe List(("alpha", 1, None), ("beta", 1, None))
+    notStarted.flatMap(_.error).foreach(_ should include("another run"))
     lockConnections(db).unsafeRunSync() shouldBe 0
   }
 
@@ -155,7 +157,7 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
     after.map(r => (r.documentsAdded, r.documentsUnchanged)) shouldBe Seq((0, 1), (0, 1))
   }
 
-  they should "run different sources in parallel, but not the same source, nor all of them" in withContainers { pg =>
+  they should "run different sources in parallel, but not the same source, and say which of all sources could not start" in withContainers { pg =>
     val db = freshDatabase(pg)
     val bEvents = new ConcurrentLinkedQueue[IngestionEvent]()
     val test = gate.flatMap { g =>
@@ -165,7 +167,7 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
           _ <- g.started.get.timeout(30.seconds)
           beta <- b.runSource("beta")
           sameSource <- b.runSource("alpha").attempt
-          everything <- b.runAll().attempt
+          everything <- post(b, "/api/v1/ingest/run")
           _ <- g.release
           alphaResult <- alpha.joinWithNever
         } yield (beta, sameSource, everything, alphaResult)
@@ -174,10 +176,14 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
     val (beta, sameSource, everything, alphaResult) = test.unsafeRunSync()
     beta.map(r => (r.documentsAdded, r.error)) shouldBe Some((1, None))
     conflict(sameSource) should include("'alpha'")
-    conflict(everything) should include("'alpha'")
+    everything._1 shouldBe Status.Ok
+    everything._2.asArray.get.map(_.hcursor).map(c => (c.get[String]("sourceName"), c.get[Boolean]("notStarted"), c.get[Int]("documentsUnchanged"), c.get[Option[String]]("error"))) shouldBe Seq(
+      (Right("alpha"), Right(true), Right(0), Right(Some(IngestionAlreadyRunning.elsewhere("alpha").getMessage))),
+      (Right("beta"), Right(false), Right(1), Right(None))
+    )
     alphaResult.map(r => (r.documentsAdded, r.error)) shouldBe Some((1, None))
-    // The refused run of all sources ran none of them (not even beta, which was free)
-    bEvents.asScala.toList.map(e => (e.source, e.status)) shouldBe List("beta" -> "running", "beta" -> "completed")
+    // The run of all sources ran beta, which was free, once more
+    bEvents.asScala.toList.map(e => (e.source, e.status)) shouldBe List.fill(2)(List("beta" -> "running", "beta" -> "completed")).flatten
   }
 
   they should "release the locks when a run is cancelled" in withContainers { pg =>
@@ -268,31 +274,29 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
     deleted shouldBe 1
   }
 
-  "The schedule" should "skip its runs while another instance runs the sources, then run" in withContainers { pg =>
+  they should "keep a source of a run of all free again once it is done, and take turns up to the limit" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val bEvents = new ConcurrentLinkedQueue[IngestionEvent]()
-    def completed = bEvents.asScala.count(_.status == "completed")
-    val test = gate.flatMap { g =>
-      (instance(db, g.listener), instance(db, recording(bEvents)), Supervisor[IO]).tupled.use { case (a, b, supervisor) =>
+    // Beta comes after alpha, and waits at its start
+    val test = (Deferred[IO, Unit], Deferred[IO, Unit]).flatMapN { (betaStarted, release) =>
+      def listener(e: IngestionEvent) = IO.whenA(e == IngestionEvent.started("beta"))(betaStarted.complete(()) *> release.get)
+      (instance(db, listener, config.copy(maxConcurrentRuns = 1)), instance(db)).tupled.use { case (a, b) =>
         for {
           run <- a.runAll().start
-          _ <- g.started.get.timeout(30.seconds)
-          // Startup ingestion on the second instance is skipped, not failed
-          _ <- IngestionScheduler.runLogged("startup", b.runAll())
-          _ <- IngestionScheduler(b, IngestionSchedule.Every(100.millis)).start(supervisor)
-          _ <- IO.sleep(700.millis)
-          whileHeld <- IO(bEvents.size)
-          scheduled <- b.getStatus.map(_.nextScheduledRun)
-          _ <- g.release
+          _ <- betaStarted.get.timeout(30.seconds)
+          full <- a.runSource("alpha").attempt
+          alpha <- eventually(b.runSource("alpha").attempt)(_.isRight)
+          beta <- b.runSource("beta").attempt
+          _ <- release.complete(())
           _ <- run.joinWithNever
-          _ <- (IO.sleep(20.millis) *> IO(completed)).iterateUntil(_ >= 2).timeout(30.seconds)
-          ran <- IO(completed)
-        } yield (whileHeld, scheduled, ran)
+        } yield (full, alpha, beta)
       }
     }
-    val (whileHeld, scheduled, ran) = test.unsafeRunSync()
-    whileHeld shouldBe 0
-    scheduled should not be empty
-    ran should be >= 2
+    val (full, alpha, beta) = test.unsafeRunSync()
+    conflict(full) should include("INGEST_MAX_CONCURRENT_RUNS")
+    alpha.toOption.flatten.map(_.documentsUnchanged) shouldBe Some(1)
+    conflict(beta) should include("'beta'")
   }
+
+  private def eventually[A](io: IO[A])(done: A => Boolean): IO[A] =
+    (io <* IO.sleep(20.millis)).iterateUntil(done).timeout(30.seconds)
 }

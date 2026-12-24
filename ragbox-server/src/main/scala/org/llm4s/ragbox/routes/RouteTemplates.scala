@@ -77,9 +77,13 @@ object RouteTemplates {
     |POST            /api/v1/ingest/url
     |POST            /api/v1/ingest/run
     |POST            /api/v1/ingest/run/{source}
+    |POST            /api/v1/ingest/run/{source}/cancel
     |GET             /api/v1/ingest/runs
     |GET             /api/v1/ingest/status
     |GET             /api/v1/ingest/sources
+    |PUT DELETE      /api/v1/ingest/sources/{source}/schedule
+    |POST            /api/v1/ingest/sources/{source}/pause
+    |POST            /api/v1/ingest/sources/{source}/resume
     |GET             /api/v1/index
     |GET             /api/v1/index/estimate
     |POST            /api/v1/index/rebuild

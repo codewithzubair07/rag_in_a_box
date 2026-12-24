@@ -5,7 +5,7 @@ import com.cronutils.model.definition.CronDefinitionBuilder
 import com.cronutils.model.time.ExecutionTime
 import com.cronutils.parser.CronParser
 
-import java.time.{Instant, ZoneId, ZonedDateTime}
+import java.time.{Duration => JDuration, Instant, ZoneId, ZonedDateTime}
 import scala.concurrent.duration._
 import scala.jdk.OptionConverters._
 import scala.util.Try
@@ -15,12 +15,15 @@ import scala.util.Try
  *
  * Either a calendar schedule - a standard five-field UNIX cron expression (minute, hour,
  * day of month, month, day of week with Sunday = 0 or 7), or `hourly` / `daily` / `weekly` for
- * `0 * * * *` / `0 0 * * *` / `0 0 * * 0` - or a fixed interval between runs (`30m`, `6h`, `1d`).
+ * `0 * * * *` / `0 0 * * *` / `0 0 * * 0` - or a fixed interval between runs (`30m`, `6h`, `1d`), or `off`.
  */
 sealed trait IngestionSchedule {
 
   /** The first run strictly after `after`, or None if the schedule never fires again. */
   def nextRun(after: Instant): Option[Instant]
+
+  /** The first run after `now`, on every server the same, for a source whose last run was due at `countedFrom`. */
+  def nextRun(countedFrom: Instant, now: Instant): Option[Instant] = nextRun(now)
 
   /** Human-readable form for logs. */
   def describe: String
@@ -42,16 +45,31 @@ object IngestionSchedule {
     def describe: String = s"cron '$expression' ($zone)"
   }
 
-  /** A run every `interval`, the first one `interval` after the scheduler starts. */
+  /** A run every `interval`, wherever the source is run. */
   final case class Every(interval: FiniteDuration) extends IngestionSchedule {
     def nextRun(after: Instant): Option[Instant] = Some(after.plusMillis(interval.toMillis))
+    // A whole number of intervals after `countedFrom`, so that a late run does not move the later ones
+    override def nextRun(countedFrom: Instant, now: Instant): Option[Instant] =
+      nextRun(countedFrom.plusMillis(Math.floorDiv(JDuration.between(countedFrom, now).toMillis, interval.toMillis) * interval.toMillis))
     def describe: String = s"every $interval"
+  }
+
+  /** No scheduled runs. */
+  case object Off extends IngestionSchedule {
+    def nextRun(after: Instant): Option[Instant] = None
+    def describe: String = "off"
   }
 
   private lazy val parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX))
 
   private val Aliases = Map("hourly" -> "0 * * * *", "daily" -> "0 0 * * *", "weekly" -> "0 0 * * 0")
   private val IntervalPattern = """(\d+)\s*([smhd])""".r
+
+  /** The time zone `name` (an IANA name such as `Europe/London`, `UTC`, or an offset such as `+02:00`), or why there is none. */
+  def zone(name: String, setting: String = "time zone"): Either[String, ZoneId] =
+    Try(ZoneId.of(name)).toEither.left.map(_ =>
+      s"Invalid $setting '$name': use an IANA time zone such as Europe/London or UTC, or an offset such as +02:00"
+    )
 
   /**
    * Parse a schedule, or say why it is invalid.
@@ -62,23 +80,17 @@ object IngestionSchedule {
     val trimmed = schedule.trim
     def invalid(reason: String) =
       Left(s"Invalid ingestion schedule '$schedule': $reason. Use a five-field cron expression " +
-        "(e.g. '0 2 * * *'), hourly, daily, weekly, or an interval such as 30m, 6h or 1d")
+        "(e.g. '0 2 * * *'), hourly, daily, weekly, an interval such as 30m, 6h or 1d, or off")
 
     trimmed.toLowerCase match {
       case "" => invalid("it is empty")
+      case "off" => Right(Off)
       case alias if Aliases.contains(alias) => Right(Cron(Aliases(alias), zone))
       case IntervalPattern(n, unit) =>
-        Try(n.toLong).toOption.filter(_ > 0) match {
-          case None => invalid("the interval must be positive")
-          case Some(count) =>
-            val interval = unit match {
-              case "s" => count.seconds
-              case "m" => count.minutes
-              case "h" => count.hours
-              case _ => count.days
-            }
-            Right(Every(interval))
-        }
+        val unitOf = Map("s" -> SECONDS, "m" -> MINUTES, "h" -> HOURS, "d" -> DAYS)
+        // It fails for more than 292 years
+        Try(FiniteDuration(n.toLong, unitOf(unit))).toOption.filter(_ > Duration.Zero)
+          .fold(invalid("the interval must be positive, and not longer than 292 years"))(interval => Right(Every(interval)))
       case _ =>
         Try(Cron(trimmed.split("\\s+").mkString(" "), zone)).toEither.left.map(e => Option(e.getMessage).getOrElse(e.toString))
           .flatMap(cron => if (cron.nextRun(Instant.now()).isDefined) Right(cron) else Left("it never fires"))

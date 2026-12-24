@@ -208,7 +208,8 @@ ragbox-core/src/main/scala/org/llm4s/ragbox/     # Library, without HTTP
 │                           # RuntimeSettings (settings changeable at runtime)
 ├── db/                     # ConnectionPool (the shared HikariCP pool), Migrations (Flyway)
 ├── ingestion/              # IngestionConfig (sources), IngestionService (per-source sync),
-│                           # IngestionScheduler, IngestionPolicy (path and URL policy)
+│                           # IngestionScheduler, IngestionSchedules (due times,
+│                           # shared by all servers), IngestionPolicy (path and URL policy)
 ├── metrics/                # AppMetrics (the server's Prometheus registry)
 ├── model/                  # Request/response types and JSON codecs
 ├── registry/               # Document, collection-config, query-log, chat-session and
@@ -321,8 +322,8 @@ single directory) and parsed by `IngestionConfig.parseSource` into a `SourceConf
    (`PathPolicy` for directories, `UrlPolicy` for URLs: allowed hosts, and refusal of private,
    loopback and link-local addresses unless `INGEST_URL_ALLOW_PRIVATE_NETWORKS=true`).
 
-Sources run on the schedule (`IngestionScheduler`), at startup, or on demand with
-`POST /api/v1/ingest/run` and `POST /api/v1/ingest/run/{source}`. Runs are serialised, and
+Sources run on their schedules (`IngestionScheduler`), at startup, or on demand with
+`POST /api/v1/ingest/run` and `POST /api/v1/ingest/run/{source}`. A source never runs twice at once, and
 progress is broadcast to WebSocket clients (`/ws`).
 
 For documents that live in another system, an [external ingester](guide/external-ingesters.md)

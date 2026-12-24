@@ -522,18 +522,48 @@ final case class IngestResponse(
   durationMs: Long,
   error: Option[String] = None,
   removalsHeldBack: Int,
-  removalsHeldBackReason: Option[String] = None
+  removalsHeldBackReason: Option[String] = None,
+  notStarted: Boolean = false // In a run of all sources: `error` says why
 ) derives Codec.AsObject
 
 /**
- * Source configuration info.
+ * Source configuration info, and what the source does.
  */
 final case class SourceInfo(
   name: String,
   sourceType: String,
   enabled: Boolean,
-  config: Map[String, String]
+  config: Map[String, String],
+  running: Boolean = false,
+  lastRun: Option[IngestionRun] = None, // Not one in progress
+  schedule: Option[SourceScheduleInfo] = None // None if the source is disabled
 ) derives Codec.AsObject
+
+/**
+ * When a source runs.
+ *
+ * @param schedule the one that applies, `off` if there is none
+ * @param origin   `source`, `default` or `api`; None if there is no schedule
+ * @param configured what applies without the change through the API
+ * @param paused   whether scheduled runs are stopped
+ * @param nextRun  when the next run is due; None if there is none, or the source is paused
+ * @param waiting  whether a run begins as soon as it can
+ */
+final case class SourceScheduleInfo(
+  schedule: String,
+  timeZone: String,
+  origin: Option[String],
+  configured: ScheduleRequest,
+  paused: Boolean,
+  nextRun: Option[Instant],
+  waiting: Boolean
+) derives Codec.AsObject
+
+/** A schedule for a source: cron, `daily`, an interval, `off`... and the time zone of a cron one (default: the source's configured one). */
+final case class ScheduleRequest(schedule: String, timeZone: Option[String] = None) derives Codec.AsObject
+
+/** What was accepted, to happen soon. */
+final case class IngestionAccepted(source: String, message: String) derives Codec.AsObject
 
 /**
  * Ingestion status response.

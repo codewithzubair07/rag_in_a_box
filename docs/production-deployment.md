@@ -154,8 +154,10 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `INGEST_PATTERNS` | `*.md,*.txt,*.pdf` | File patterns for `INGEST_DIR` |
 | `INGEST_RECURSIVE` | `true` | Recurse into subdirectories |
 | `INGEST_ON_STARTUP` | `false` | Ingest when the server starts |
-| `INGEST_SCHEDULE` | - | Schedule for all ingestion sources: five-field cron (`0 2 * * *`), `daily`, or an interval (`6h`); invalid values fail startup |
+| `INGEST_SCHEDULE` | - | Schedule for the ingestion sources without [their own](guide/configuration.md#schedules): five-field cron (`0 2 * * *`), `daily`, or an interval (`6h`); invalid values fail startup |
 | `INGEST_SCHEDULE_TZ` | server time zone | Time zone of a cron `INGEST_SCHEDULE` (`Europe/London`, `UTC`, `+02:00`); invalid values fail startup |
+| `INGEST_RUN_MISSED` | `false` | Whether a source that came due while no server was running runs once when one is again |
+| `INGEST_MAX_CONCURRENT_RUNS` | `2` | How many configured sources one server may ingest at once |
 | `INGEST_ALLOWED_ROOTS` | the configured directory sources | Directories `POST /api/v1/ingest/directory` may read under; with none, that endpoint is disabled |
 | `INGEST_URL_ALLOWED_HOSTS` | - (any public host) | Only hosts URL/web ingestion may fetch (`*.example.com` allowed) |
 | `INGEST_URL_ALLOW_PRIVATE_NETWORKS` | `false` | Allow URLs resolving to loopback/private/link-local addresses |
@@ -488,7 +490,7 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `ragbox_ready == 0` - Service not ready
 - `ragbox_component_status{component="database"} == 0` - Database unreachable
 - `time() - ragbox_stats_last_refresh_timestamp_seconds > 300` - The counts and the readiness are out of date
-- `time() - max by (source) (ragbox_ingestion_last_success_timestamp_seconds) > 86400` - A source without a recent success; set the time to more than its schedule's interval
+- `time() - max by (source) (ragbox_ingestion_last_success_timestamp_seconds) > 86400` - A source without a recent success; set the time to more than its schedule's interval. Add `unless on (source) max by (source) (ragbox_ingestion_paused) == 1` to leave out paused sources
 - `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has never succeeded, which the alert above cannot see
 - `max by (source) (ragbox_ingestion_removals_held_back) > 0` - Removals wait for [an approval](guide/configuration.md#removal-limit)
 - `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
@@ -510,9 +512,8 @@ RAG in a Box supports horizontal scaling with shared PostgreSQL:
 3. Rate limits and login throttling are kept per instance, so the effective limit is multiplied by the replica count
 4. Schema migrations at startup are safe with several replicas (Flyway serialises them with
    a database lock); or run them once with `--migrate-only` and set `DB_MIGRATE_ON_START=false`
-5. `INGEST_SCHEDULE` and `INGEST_ON_STARTUP` are safe on every replica: replicas take a
-   PostgreSQL advisory lock per source, so each source is synced by one replica at a time and the
-   others skip the run (see [Several replicas](guide/configuration.md#several-replicas))
+5. Schedules and `INGEST_ON_STARTUP` are safe on every replica: each due time is run once, by one
+   of them, and a source never runs twice at the same time (see [Several replicas](guide/configuration.md#several-replicas))
 6. [Runtime settings](guide/configuration.md#runtime-settings) changed on one replica reach the
    others within about 5 seconds
 7. Scale API replicas:
@@ -657,6 +658,31 @@ When you have checked the result, delete the old volume (`$PV`).
 
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
+
+### Each ingestion source has its own schedule {#source-schedules}
+
+A source can now have its [own schedule](guide/configuration.md#schedules). The schedules are kept in the database, so each due time
+is run once, by one of the servers, and administrators can [change and pause them](api/ingestion.md#schedule). Existing configurations work as they are:
+`INGEST_SCHEDULE` applies to every source without its own.
+
+**What you will notice**
+
+- **Intervals (`6h`) count from the last due time**, on all servers together, and no longer from the start of each server. The first run is one
+  interval after the upgrade. A restart no longer begins the interval anew, and a long run no longer delays the next one.
+- **A run that comes due while its source is being run is no longer skipped:** the source runs once more afterwards. So a source that takes longer than its
+  interval runs all the time. Give it a longer interval.
+- **Sources no longer wait for each other.** A server runs up to two at once (`INGEST_MAX_CONCURRENT_RUNS`), which takes more memory, one more database
+  connection, and more requests to the embedding provider. Set it to `1` for one at a time, as before.
+- **`POST /api/v1/ingest/run` answers `409` only if every source is being run.** Otherwise it runs the others, and the result of each source that it could not start
+  has `notStarted: true` and an `error`.
+- **`nextScheduledRun`** is the same on every server.
+- **The log** has one line for each source that ran on schedule, on the server that ran it, and no longer "Skipping scheduled ingestion".
+
+**Rolling updates work**, and you can go back to the previous version. While both versions run, those of the previous version go on with their own
+schedule. So a source can run twice for a due time, but never at the same time. The old servers ignore pausing, changed schedules, sources' own schedules and
+cancelling, and skip a run of all sources while a new one runs any of them. After going back, only the configuration counts.
+
+The migration creates a small table, `ingestion_schedules`, and adds a column to `ingestion_runs`.
 
 ### Ingestion runs have a history {#run-history}
 

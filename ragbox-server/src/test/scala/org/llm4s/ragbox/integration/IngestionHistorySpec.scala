@@ -54,7 +54,9 @@ class IngestionHistorySpec extends AnyFlatSpec with Matchers with PgVectorFixtur
         "SELECT 'a' AS id, 'text' AS content FROM pg_advisory_lock_shared(42), pg_advisory_unlock_shared(42)"
       )
     ),
-    policy = IngestionPolicyConfig(url = UrlPolicyConfig(allowPrivateNetworks = true))
+    policy = IngestionPolicyConfig(url = UrlPolicyConfig(allowPrivateNetworks = true)),
+    // One after the other: the order of the runs is compared
+    maxConcurrentRuns = 1
   )
 
   private val gate: DatabaseConfig => Resource[IO, IO[Unit]] = db => connect(db).evalMap { conn =>

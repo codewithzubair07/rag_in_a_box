@@ -1,7 +1,9 @@
 package org.llm4s.ragbox.ingestion
 
-import cats.effect.{IO, Ref, Resource}
+import cats.effect.{IO, Ref, Resource, SyncIO}
+import cats.effect.std.Semaphore
 import cats.syntax.all._
+import fs2.Stream
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.s3.S3Loader
@@ -31,7 +33,9 @@ final case class IngestionResult(
   endTime: Instant,
   error: Option[String] = None,
   removalsHeldBack: Int = 0, // documents kept by the removal limit, and why
-  removalsHeldBackReason: Option[String] = None
+  removalsHeldBackReason: Option[String] = None,
+  cancelled: Boolean = false, // through the API; `error` says so
+  notStarted: Boolean = false // `error` says why
 ) {
   def duration: Long = endTime.toEpochMilli - startTime.toEpochMilli
   def totalProcessed: Int = documentsAdded + documentsUpdated + documentsUnchanged + documentsFailed
@@ -45,8 +49,17 @@ final case class IngestionStatus(
   running: Boolean,
   lastRun: Option[Instant],
   lastResults: Seq[IngestionResult],
-  nextScheduledRun: Option[Instant]
+  nextScheduledRun: Option[Instant],
+  sources: Map[String, SourceStatus] = Map.empty // by name
 )
+
+/**
+ * The status of one configured source.
+ *
+ * @param lastRun  the last run that is not in progress
+ * @param schedule None if the source is disabled
+ */
+final case class SourceStatus(running: Boolean, lastRun: Option[IngestionRun], schedule: Option[SourceSchedule], scheduleOrigin: Option[String])
 
 /**
  * Progress notification for one source run, published to [[IngestionService]]'s listener
@@ -84,18 +97,22 @@ object IngestionEvent {
 /**
  * Raised when an ingestion run is requested while another is still in progress, on this instance
  * or (for a source another instance is syncing) on another one. The ingestion routes map it to
- * 409 Conflict, with this message; the schedule and startup ingestion skip the run.
+ * 409 Conflict, with this message; startup ingestion skips the run, and the schedule tries again.
  */
-final case class IngestionAlreadyRunning(message: String = IngestionAlreadyRunning.Message)
-    extends RuntimeException(message)
+final case class IngestionAlreadyRunning(message: String) extends RuntimeException(message)
 
 object IngestionAlreadyRunning {
-  val Message: String = "An ingestion run is already in progress"
-
   /** The failure for a run refused because another run holds `sourceId`'s cluster-wide lock. */
   def elsewhere(sourceId: String): IngestionAlreadyRunning =
     IngestionAlreadyRunning(s"Source '$sourceId' is already being ingested by another run (on this or another instance)")
+
+  /** The failure for a run refused because this instance has no more room for one. */
+  def full(limit: Int): IngestionAlreadyRunning =
+    IngestionAlreadyRunning(s"This instance is already ingesting as many sources at once as it may ($limit, see INGEST_MAX_CONCURRENT_RUNS)")
 }
+
+/** A change that a source does not take, because the configuration disables it. The routes map it to 409 Conflict. */
+final case class SourceDisabled(source: String) extends RuntimeException(s"Source '$source' is disabled in the configuration")
 
 /**
  * Service for managing document ingestion from configured sources.
@@ -113,14 +130,17 @@ object IngestionAlreadyRunning {
  *  - '''Collections.''' Documents go into a collection - the default one unless the
  *    source's metadata names another - so permission-filtered queries can retrieve them.
  *
- * Only one run of the configured sources happens at a time on an instance: [[runAll]] and
- * [[runSource]] fail with [[IngestionAlreadyRunning]] while a run is in progress.
+ * '''One run of a source at a time,''' on all instances together: a run holds `lock`'s cluster-wide
+ * lock of its source ([[IngestionLock]]). [[runAll]] takes those that are free before it starts, and
+ * reports the other sources as not started. [[runSource]] and [[ingestDirectory]] fail with
+ * [[IngestionAlreadyRunning]] if theirs is not. The locks are released however the run ends, and
+ * with the session if the instance dies.
  *
- * '''Several instances.''' Runs also take `lock`'s cluster-wide lock of each source they sync
- * ([[IngestionLock]]): [[runAll]] takes every enabled source's before it starts, [[runSource]]
- * its source's, and [[ingestDirectory]] that of the directory it syncs. A run that finds a lock
- * held by another run, on any instance, fails with [[IngestionAlreadyRunning]] and syncs nothing.
- * The locks are released however the run ends, and with the session if the instance dies.
+ * Different sources run at the same time, up to [[IngestionConfig.maxConcurrentRuns]] on an instance:
+ * more sources of [[runAll]] wait for their turn, [[runSource]] fails. One-shot requests do not count.
+ *
+ * '''Schedules.''' `schedules` has when each source is due and which run waits to begin. [[IngestionScheduler]]
+ * starts those, through [[runWaiting]].
  *
  * '''Ingestion policy.''' Directories are read only under the allowed roots
  * ([[IngestionConfig.allowedRoots]]), and the walk never follows a symlink out of the directory.
@@ -134,9 +154,10 @@ class IngestionService(
   ragService: RAGService,
   config: IngestionConfig,
   listener: IngestionEvent => IO[Unit] = _ => IO.unit,
-  lock: IngestionLock = IngestionLock.none,
+  lock: IngestionLock = IngestionLock.inProcess,
   metrics: Option[AppMetrics] = None,
-  history: Option[IngestionHistory] = None
+  history: Option[IngestionHistory] = None,
+  schedules: Option[IngestionSchedules] = None
 ) {
 
   import IngestionService.{ApiDirectoryLabel, ApiUrlSource}
@@ -157,77 +178,117 @@ class IngestionService(
     )
   )
 
-  /** Record when the schedule ([[IngestionScheduler]]) will next run, for the status endpoint. */
-  def recordNextRun(next: Option[Instant]): IO[Unit] =
-    status.update(_.copy(nextScheduledRun = next))
+  // Configured sources this instance is running
+  private val active: Ref[IO, Set[String]] = Ref.unsafe(Set.empty)
 
-  /**
-   * Run `run` while holding the "running" flag and the cluster-wide locks of `sourceIds`, or fail
-   * with [[IngestionAlreadyRunning]] if the flag or any of the locks is held. Both are released
-   * however `run` ends: success, error or cancellation.
-   */
-  private def exclusively[A](sourceIds: Seq[String])(run: IO[A]): IO[A] =
-    Resource.make(
-      status
-        .modify(s => if (s.running) (s, false) else (s.copy(running = true), true))
-        .flatMap(acquired => IO.raiseUnless(acquired)(IngestionAlreadyRunning()))
-    )(_ => status.update(_.copy(running = false))).surround(clusterExclusively(sourceIds)(run))
+  private val slots: Semaphore[IO] = Semaphore.in[SyncIO, IO](config.maxConcurrentRuns.toLong).unsafeRunSync()
 
-  /** Run `run` holding the cluster-wide locks of `sourceIds`, or fail with [[IngestionAlreadyRunning]]. */
-  private def clusterExclusively[A](sourceIds: Seq[String])(run: IO[A]): IO[A] =
-    lock.tryLock(sourceIds).use {
-      case Right(()) => run
-      case Left(held) =>
-        IO(logger.info(s"Not running ingestion: source '$held' is being ingested by another run")) *>
-          IO.raiseError(IngestionAlreadyRunning.elsewhere(held))
+  /** Run `run` holding the lock of `sourceId`, or fail with [[IngestionAlreadyRunning]]. */
+  private def exclusively[A](sourceId: String)(run: IO[A]): IO[A] =
+    lock.tryLock(Seq(sourceId)).use { held =>
+      if (held.nonEmpty) run
+      else
+        IO(logger.info(s"Not running ingestion: source '$sourceId' is being ingested by another run")) *>
+          IO.raiseError(IngestionAlreadyRunning.elsewhere(sourceId))
     }
 
+  /** Run `run` as one of the runs this instance may do at once, or fail with [[IngestionAlreadyRunning]]. */
+  private def inSlot[A](run: IO[A]): IO[A] =
+    Resource.make(slots.tryAcquire)(IO.whenA(_)(slots.release))
+      .use(acquired => IO.raiseUnless(acquired)(IngestionAlreadyRunning.full(config.maxConcurrentRuns)) *> run)
+
   /**
-   * Run ingestion from all configured sources.
+   * Run ingestion from all configured sources that no other run is ingesting. At startup, not from those that are paused.
    *
-   * @return the result of each enabled source; fails with [[IngestionAlreadyRunning]] if a run
-   *         is already in progress
+   * @return the result of each enabled source, also of those not started; fails with
+   *         [[IngestionAlreadyRunning]] if none could be
    */
-  def runAll(trigger: IngestionTrigger = IngestionTrigger.ManualAll): IO[Seq[IngestionResult]] =
-    if (!config.enabled) IO.pure(Seq.empty)
-    else {
-      val sources = config.sources.filter(_.enabled)
-      exclusively(sources.map(_.name)) {
-        sources.traverse(runSourceConfig(_, trigger)).flatTap { results =>
-          IO.realTimeInstant.flatMap { now =>
-            status.update(_.copy(lastRun = Some(now), lastResults = results))
-          }
-        }
+  def runAll(trigger: IngestionTrigger = IngestionTrigger.ManualAll): IO[Seq[IngestionResult]] = {
+    val paused = schedules.filter(_ => trigger == IngestionTrigger.Startup)
+      .fold(IO.pure(Set.empty[String]))(_.read(config.activeSources.map(_.name)).map(_._2.filter(_.paused).map(_.source).toSet))
+    paused.map(p => config.activeSources.filterNot(s => p(s.name))).flatMap { sources =>
+      if (sources.isEmpty) IO.pure(Seq.empty)
+      else lock.tryLock(sources.map(_.name)).use { held =>
+        IO.raiseWhen(held.isEmpty)(IngestionAlreadyRunning.elsewhere(sources.head.name)) *>
+          // Started in their order
+          Stream.emits(sources).covary[IO].parEvalMap(config.maxConcurrentRuns) { source =>
+            held.get(source.name) match {
+              case Some(release) => slots.permit.surround(runSourceConfig(source, trigger)).guarantee(release)
+              case None => IO.realTimeInstant.map(now =>
+                failedResult(source.name, sourceTypeOf(source), now)(IngestionAlreadyRunning.elsewhere(source.name)).copy(notStarted = true))
+            }
+          }.compile.toList
       }
     }
+  }
 
   /**
    * Run ingestion from a single source by name. Its result replaces the source's previous one in the status.
    *
    * @param maxRemovals an administrator's approval for this run: it may remove up to this many documents,
    *                    in place of the source's removal limit; if there are more, it removes none
-   * @return None if there is no such source; fails with [[IngestionAlreadyRunning]] if a run is
-   *         already in progress
+   * @return None if there is no such source; fails with [[IngestionAlreadyRunning]] if a run of the source is
+   *         already in progress, or this instance has no room for one more
    */
   def runSource(sourceName: String, maxRemovals: Option[Int] = None): IO[Option[IngestionResult]] =
-    config.sources.find(_.name == sourceName) match {
-      case Some(source) =>
-        exclusively(Seq(source.name)) {
-          runSourceConfig(source, IngestionTrigger.Manual, maxRemovals).flatTap { result =>
-            IO.realTimeInstant.flatMap { now =>
-              status.update(s => s.copy(lastRun = Some(now), lastResults = config.sources.flatMap { other =>
-                if (other.name == source.name) Some(result) else s.lastResults.find(_.sourceName == other.name)
-              }))
-            }
-          }
-        }.map(Some(_))
-      case None => IO.pure(None)
+    config.sources.find(_.name == sourceName).traverse { source =>
+      inSlot(exclusively(source.name)(runSourceConfig(source, IngestionTrigger.Manual, maxRemovals)))
     }
+
+  /**
+   * Begin the run of `sourceName` that waits. None if none does any more, or it cannot begin here now: it goes on waiting.
+   */
+  def runWaiting(sourceName: String, trigger: IngestionTrigger): IO[Option[IngestionResult]] =
+    (config.activeSources.find(_.name == sourceName), history).tupled.fold(IO.none[IngestionResult]) { case (source, h) =>
+      val run = inSlot(lock.tryLock(Seq(source.name)).use { held =>
+        IO.uncancelable { poll =>
+          (if (held.isEmpty) IO.none else h.startedWaiting(source.name, sourceTypeOf(source), trigger)).flatMap(_.traverse { id =>
+            // Cancelled before the run could see to its own end
+            poll(runSourceConfig(source, trigger, begun = Some(id))).onCancel(h.ended(id, IngestionHistory.RunEnd.cancelled).attempt.void)
+          })
+        }
+      }).recover { case _: IngestionAlreadyRunning => None }
+      active.get.map(_(source.name)).ifM(IO.none, run)
+    }
+
+  /** The time zone of a schedule for `sourceName` that names none. */
+  def configuredTimeZone(sourceName: String): String = config.scheduleOf(sourceName).timeZone
+
+  /** Have the source run once more as soon as it can. Many requests before that run begins lead to one. */
+  def requestRun(sourceName: String): IO[Unit] = changeSchedule(sourceName)((s, _) => s.requested).void
+
+  /**
+   * Change the schedule of a source, on every instance. Fails with [[SourceDisabled]] if the source is not enabled.
+   * None if there is no such source.
+   */
+  def changeSchedule(sourceName: String)(f: (SourceSchedule, Instant) => SourceSchedule): IO[Option[SourceSchedule]] =
+    (config.sources.find(_.name == sourceName), schedules).tupled.traverse { case (source, s) =>
+      IO.raiseUnless(config.activeSources.contains(source))(SourceDisabled(sourceName)) *> s.change(sourceName)(f)
+    }
+
+  /** Take over the schedules of the configuration. A source whose schedule has not changed keeps its next due time. */
+  def registerSchedules: IO[Unit] = schedules.traverse_ { s =>
+    config.activeSources.traverse_ { source =>
+      s.change(source.name)(_.configuredAs(config.scheduleOf(source.name), _)).flatMap { state =>
+        val notes = Option.when(state.changed.isDefined)(", set through the API") ++ Option.when(state.paused)(", paused")
+        IO(logger.info(s"Ingestion schedule of '${source.name}': ${state.effective.parsed.fold(identity, _.describe)}${notes.mkString}, " +
+          s"next run: ${state.nextDue.getOrElse("none")}"))
+      }
+    }
+  }
+
+  /** Stop the run of a source, configured or not, on whichever instance it is. False if there is none. */
+  def cancelRun(sourceName: String): IO[Boolean] = history.fold(IO.pure(false))(_.requestCancel(sourceName))
 
   /**
    * Run ingestion from a specific source configuration.
    */
-  private def runSourceConfig(source: SourceConfig, trigger: IngestionTrigger, maxRemovals: Option[Int] = None): IO[IngestionResult] =
+  private def runSourceConfig(
+    source: SourceConfig,
+    trigger: IngestionTrigger,
+    maxRemovals: Option[Int] = None,
+    begun: Option[Long] = None
+  ): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
       val run = source match {
         case dir: DirectorySourceConfig =>
@@ -254,16 +315,24 @@ class IngestionService(
             removalLimit = s3.removalLimit, maxRemovals = maxRemovals
           )
       }
-      reporting(source.name, source.name)(recorded(source.name, sourceTypeOf(source), trigger)(
-        run.handleError(failedResult(source.name, sourceTypeOf(source), startTime))
-      ))
+      Resource.make(active.update(_ + source.name))(_ => active.update(_ - source.name)).surround(
+        reporting(source.name, source.name)(recorded(source.name, sourceTypeOf(source), trigger, begun = begun)(
+          run.handleError(failedResult(source.name, sourceTypeOf(source), startTime))
+        ))
+      ).flatTap(result => IO.realTimeInstant.flatMap(now => status.update(s => s.copy(
+        lastRun = Some(now),
+        lastResults = config.sources.flatMap(other => if (other.name == source.name) Some(result) else s.lastResults.find(_.sourceName == other.name))
+      ))))
     }
 
   /**
    * Record `run` in the history: its start, if its lock is held, and how it ended. What cannot be written is logged.
    * If that was the start, the whole run is written at its end. If it was the end, the run is shown as interrupted.
+   * A run whose start is recorded stops when [[cancelRun]] asks for it.
+   *
+   * @param begun the run's id, if its start is recorded already
    */
-  private def recorded(sourceId: String, sourceType: String, trigger: IngestionTrigger, locked: Boolean = true)(
+  private def recorded(sourceId: String, sourceType: String, trigger: IngestionTrigger, locked: Boolean = true, begun: Option[Long] = None)(
     run: IO[IngestionResult]
   ): IO[IngestionResult] =
     history.fold(run) { h =>
@@ -273,8 +342,10 @@ class IngestionService(
       IO.uncancelable { poll =>
         for {
           began <- IO.monotonic
-          id <- if (locked) h.started(sourceId, sourceType, trigger).map(Some(_)).handleErrorWith(warn("started")(_).as(None)) else IO.none
-          result <- poll(run).guaranteeCase { outcome =>
+          id <-
+            if (begun.isDefined || !locked) IO.pure(begun)
+            else h.started(sourceId, sourceType, trigger).map(Some(_)).handleErrorWith(warn("started")(_).as(None))
+          result <- poll(id.fold(run)(cancellable(h, _, sourceId, sourceType)(run))).guaranteeCase { outcome =>
             for {
               end <- outcome match {
                 case cats.effect.Outcome.Succeeded(result) => result.map(IngestionHistory.RunEnd.of(sourceId, _))
@@ -291,6 +362,14 @@ class IngestionService(
       }
     }
 
+  /** `run`, stopped once the history has a request for it; its result then says so. */
+  private def cancellable(h: IngestionHistory, id: Long, sourceId: String, sourceType: String)(run: IO[IngestionResult]): IO[IngestionResult] = {
+    val requested = (IO.sleep(IngestionService.CancelCheckEvery) *> h.cancelRequested(id).handleError(_ => false)).iterateUntil(identity)
+    IO.realTimeInstant.flatMap(startTime => IO.race(requested, run).map(_.left.map(_ =>
+      failedResult(sourceId, sourceType, startTime)(new RuntimeException("The run was cancelled by an administrator")).copy(cancelled = true)
+    ).merge))
+  }
+
   /**
    * Publish start/finish events around a source run, and record it in the metrics as `label`: the
    * configured source's name or a fixed one, never what a request names. Neither a failing listener
@@ -304,7 +383,7 @@ class IngestionService(
         IO.monotonic.flatMap(now => metrics.traverse_(_.ingestionEnded(label, outcome, now - started, result)))
       run.guaranteeCase {
         case cats.effect.Outcome.Succeeded(result) => result.flatMap { r =>
-          ended(if (r.isSuccess) AppMetrics.Outcome.Ok else AppMetrics.Outcome.Error, Some(r)) *> publish(IngestionEvent.finished(r))
+          ended(if (r.isSuccess) AppMetrics.Outcome.Ok else if (r.cancelled) AppMetrics.Outcome.Cancelled else AppMetrics.Outcome.Error, Some(r)) *> publish(IngestionEvent.finished(r))
         }
         case cats.effect.Outcome.Errored(e) =>
           // A request the policy refuses is not a run
@@ -632,7 +711,7 @@ class IngestionService(
         case Left(error) => reporting(path, ApiDirectoryLabel)(IO.raiseError(error))
         case Right(loader) =>
           val sourceId = s"api:directory:${loader.path.toAbsolutePath.normalize}"
-          clusterExclusively(Seq(sourceId)) {
+          exclusively(sourceId) {
             reporting(path, ApiDirectoryLabel) {
               recorded(sourceId, "directory", IngestionTrigger.Manual)(
                 syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
@@ -717,18 +796,34 @@ class IngestionService(
   }
 
   /**
-   * Whether a configured source is being run, and the last result of each: on any instance, from the history.
-   * The next scheduled run is this instance's.
+   * What each configured source does and did, and when it is due: on any instance, from the history and the schedules.
+   * Without a history, what this instance ran.
    */
-  def getStatus: IO[IngestionStatus] = status.get.flatMap { own =>
-    history.fold(IO.pure(own)) { h =>
-      val names = config.sources.map(_.name)
+  def getStatus: IO[IngestionStatus] = {
+    val names = config.sources.map(_.name)
+    for {
+      planned <- schedules.fold(IO.pure(Seq.empty[SourceSchedule]))(_.read(config.activeSources.map(_.name)).map(_._2))
+      own <- status.get
       // In this order, a run that is no longer in progress has its result
-      (h.running(names), h.latest(names)).mapN { (running, runs) =>
-        own.copy(running = running, lastRun = runs.flatMap(_.endedAt).maxOption, lastResults = runs.map(toResult))
-      }
-    }
+      running <- history.fold(active.get)(_.running(names))
+      runs <- history.traverse(_.latest(names))
+    } yield IngestionStatus(
+      running = running.nonEmpty,
+      lastRun = runs.fold(own.lastRun)(_.flatMap(_.endedAt).maxOption),
+      lastResults = runs.fold(own.lastResults)(_.map(toResult)),
+      nextScheduledRun = planned.flatMap(_.nextDue).minOption,
+      sources = names.map { name =>
+        val schedule = planned.find(_.source == name)
+        name -> SourceStatus(running(name), runs.flatMap(_.find(_.source == name)), schedule, schedule.flatMap(originOf))
+      }.toMap
+    )
   }
+
+  /** Where the schedule that applies comes from; None if the source has none. */
+  private def originOf(schedule: SourceSchedule): Option[String] =
+    if (schedule.changed.isDefined) Some("api")
+    else if (config.sourceSchedules.get(schedule.source).exists(_.schedule.isDefined)) Some("source")
+    else config.schedule.map(_ => "default")
 
   private def toResult(run: IngestionRun): IngestionResult = IngestionResult(
     sourceName = run.source,
@@ -749,9 +844,12 @@ class IngestionService(
   def listRuns(source: Option[String], limit: Int, offset: Int): IO[(Seq[IngestionRun], Int)] =
     history.fold(IO.pure((Seq.empty[IngestionRun], 0)))(_.list(source, limit, offset))
 
-  /** Read from the history what the metrics show of the last success of each source, whichever instance ran it. */
+  /** Read what the metrics show of the last success of each source, whichever instance ran it, and whether it is paused. */
   def refreshMetrics: IO[Unit] =
-    (metrics, history).tupled.traverse_ { case (m, h) =>
+    (metrics, schedules).tupled.traverse_ { case (m, s) =>
+      s.read(config.activeSources.map(_.name)).flatMap(_._2.traverse_(p => m.ingestionPaused(p.source, p.paused)))
+        .handleErrorWith(e => IO(logger.warn(s"Could not read the ingestion schedules for the metrics, keeping the last values: ${e.getMessage}")))
+    } *> (metrics, history).tupled.traverse_ { case (m, h) =>
       h.latest(config.sources.map(_.name), succeeded = true).flatMap(_.traverse_ { run =>
         m.ingestionSucceeded(run.source, run.endedAt.getOrElse(run.startedAt), run.removalsHeldBack.getOrElse(0))
       }).handleErrorWith(e => IO(logger.warn(s"Could not read the ingestion history for the metrics, keeping the last values: ${e.getMessage}")))
@@ -772,6 +870,9 @@ object IngestionService {
   /** Failed documents one run of a source logs: a dead embedding service fails every document of it. */
   private[ingestion] val MaxLoggedFailures = 100
 
+  /** How soon a run notices that it is to be cancelled. */
+  private val CancelCheckEvery = 2.seconds
+
   /** Rows of a database source held in memory at a time. */
   private val DatabaseFetchSize = 500
 
@@ -779,11 +880,12 @@ object IngestionService {
     ragService: RAGService,
     config: IngestionConfig,
     listener: IngestionEvent => IO[Unit] = _ => IO.unit,
-    lock: IngestionLock = IngestionLock.none,
+    lock: IngestionLock = IngestionLock.inProcess,
     metrics: Option[AppMetrics] = None,
-    history: Option[IngestionHistory] = None
+    history: Option[IngestionHistory] = None,
+    schedules: Option[IngestionSchedules] = None
   ): IngestionService =
-    new IngestionService(ragService, config, listener, lock, metrics, history)
+    new IngestionService(ragService, config, listener, lock, metrics, history, schedules)
 
   /**
    * The S3 loader for a source. Static credentials, when configured, are passed to the same

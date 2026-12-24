@@ -165,7 +165,8 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
       "jdbc:postgres://db/kb?password=vk99kv" -> "No suitable driver found for jdbc:postgres://db/kb?password=****",
       "jdbc:postgresql://127.0.0.1:1/kb?password=vk99kv&sslmode=bogus" -> "Invalid sslmode value: bogus"
     )
-    val config = IngestionConfig(enabled = true, sources = failures.zipWithIndex.map { case ((url, _), i) =>
+    // One at a time: the order of the events matters below
+    val config = IngestionConfig(enabled = true, maxConcurrentRuns = 1, sources = failures.zipWithIndex.map { case ((url, _), i) =>
       DatabaseSourceConfig(name = s"db-$i", url = url, user = "u", password = "p", query = "SELECT 1")
     })
     val expected = failures.map(_._2)
@@ -402,7 +403,7 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {
     val requested = new java.util.concurrent.ConcurrentLinkedQueue[Seq[String]]()
     val heldElsewhere: IngestionLock = ids =>
-      cats.effect.Resource.eval(IO(requested.add(ids)).as(Left(ids.last)))
+      cats.effect.Resource.eval(IO(requested.add(ids)).as(Map.empty))
     val events = new java.util.concurrent.ConcurrentLinkedQueue[IngestionEvent]()
     val config = oneFileSource()
     val service = IngestionService(new MockRAGService(), config, e => IO(events.add(e)).void, heldElsewhere)

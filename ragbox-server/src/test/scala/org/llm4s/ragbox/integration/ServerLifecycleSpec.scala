@@ -94,7 +94,7 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private def awaitClosed(server: Server): IO[Unit] =
     eventually(IO.blocking(Using.resource(new ServerSocket())(_.bind(server.address))).attempt)(_.isRight).void
 
-  "Startup ingestion" should "not hold up the server or the schedule, whose runs are skipped meanwhile" in withContainers { pg =>
+  "Startup ingestion" should "not hold up the server or the schedule, whose runs wait meanwhile" in withContainers { pg =>
     val (during, later, done) = withGate(pg) { (db, gate) =>
       RagboxServer().server(config(db, gatedIngestion(db).copy(runOnStartup = true, schedule = Some("1s"))))
         .use { server =>

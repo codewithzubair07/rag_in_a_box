@@ -680,20 +680,24 @@ INGEST_ALLOWED_ROOTS=/data/docs
 | `INGEST_PATTERNS` | `*.md,*.txt,*.pdf` | Comma-separated file patterns |
 | `INGEST_RECURSIVE` | `true` | Descend into subdirectories |
 | `INGEST_ON_STARTUP` | `false` | Run every configured source once at startup |
-| `INGEST_SCHEDULE` | - | When to run every configured source (see [Schedules](#schedules)) |
+| `INGEST_SCHEDULE` | - | When to run the configured sources without their own schedule (see [Schedules](#schedules)) |
 | `INGEST_SCHEDULE_TZ` | server time zone | Time zone of a cron schedule: an IANA name (`Europe/London`, `UTC`) or an offset (`+02:00`) |
+| `INGEST_RUN_MISSED` | `false` | Whether a run that was [missed](#missed-runs) is made up for |
+| `INGEST_MAX_CONCURRENT_RUNS` | `2` | How many configured sources one server may [run at once](#concurrent-runs) |
 | `INGEST_HISTORY_RETENTION_DAYS` | `90` | How long runs stay in the [history](#ingestion-history) |
 
 `INGEST_DIR` adds a directory source named `env-directory` to the sources configured in HOCON
 (and enables ingestion). `INGEST_ON_STARTUP` and `INGEST_SCHEDULE` set `run-on-startup` and
-`schedule`, which apply to **every** configured source, with or without `INGEST_DIR`.
+`schedule`, which apply to **every** configured source, with or without `INGEST_DIR`; a source can have its
+own schedule instead.
 
 Source names must be unique: each source's documents are tracked by its name, so startup
 fails when two configured sources share one (including a HOCON source named `env-directory`
 while `INGEST_DIR` is set, and two unnamed sources of the same `type`, which are named after it).
 
 Startup ingestion runs in the background: the server answers requests, and `/health/ready` can
-report ready, before it has finished. A scheduled run that comes due meanwhile is skipped, and a
+report ready, before it has finished. A source that comes due meanwhile runs once more afterwards, and a
+paused one is left out. A
 failed startup run is logged without stopping the server. `GET /api/v1/ingest/status` shows its
 progress and result.
 
@@ -706,11 +710,49 @@ progress and result.
   the server's time zone), e.g.
   `0 2 * * *` (02:00 every day), `*/30 * * * *`, `0 6,18 * * 1-5`
 - `hourly`, `daily`, `weekly`: `0 * * * *`, `0 0 * * *` (midnight), `0 0 * * 0` (Sunday midnight)
-- an **interval** between runs, counted from server start: `30m`, `6h`, `1d` (units `s`, `m`, `h`, `d`)
+- an **interval** between runs: `30m`, `6h`, `1d` (units `s`, `m`, `h`, `d`)
+- `off`: no scheduled runs
 
-An invalid schedule or time zone fails startup. A run that is still going when the next one is due delays
-nothing: the missed slot is skipped. `GET /api/v1/ingest/status` reports `nextScheduledRun`.
-Runs can always be started with `POST /api/v1/ingest/run`.
+It applies to every source without its own. In HOCON, a source can have one:
+
+```hocon
+sources = [
+  { type = "directory", name = "handbook", path = "/data/handbook", schedule = "30m" }
+  { type = "s3", name = "archive", bucket = "archive", schedule = "0 3 * * 0", schedule-time-zone = "UTC" }
+  { type = "url", name = "partner-docs", urls = ["https://docs.example.com/"], schedule = "off" }
+]
+```
+
+An invalid schedule or time zone fails startup. `GET /api/v1/ingest/status` has the schedule and the next run of each source.
+Runs can always be started with `POST /api/v1/ingest/run`, and administrators can pause a source or change its schedule
+[through the API](/api/ingestion#schedule) without a restart.
+
+- **Each due time is run once**, by one of the servers. They keep the due times in the database and go by its clock, not their own.
+- **Intervals count from the last due time**, also across restarts and however long the runs take. For a new source they count from when a server first
+  had it.
+- **A source never runs twice at once.** If it comes due while it is being run, it runs once more afterwards, however often it came due. So a source that takes longer than its
+  interval runs all the time.
+- **After a change of the schedule**, a cron schedule runs at its next time, and an interval at most one interval later. If servers
+  have different configurations, the one that started last decides.
+- **When the clocks change**, a cron time that is skipped has no run that day, and one that comes twice has one run, unless the hour is `*`.
+
+### Missed runs {#missed-runs}
+
+If a source comes due while no server is running, or none can reach the database, for more than a minute, that run is missed. By default it is skipped, with a
+warning in the log, and the source runs when it is due next. With `INGEST_RUN_MISSED=true` (`ingestion.run-missed`), it runs once as soon
+as a server is there, however many runs were missed. Runs that were due while the source was paused do not count.
+
+A run that a server was about to start when it died is not missed: another server starts it, or the first one that starts again. If the server
+dies during the run, the run is shown as interrupted, and the source runs when it is due next.
+
+### Several sources at once {#concurrent-runs}
+
+A server runs up to `INGEST_MAX_CONCURRENT_RUNS` (`ingestion.max-concurrent-runs`, default `2`) of the configured sources at once. Each run has the documents it
+reads in memory, sends their chunks to the embedding provider, and takes one database connection of its own. With two, one long crawl does not
+hold up the others. Raise it if you have many long runs, enough memory, and a provider whose rate limit allows it. Set it to `1` to run one after the other.
+
+Scheduled runs beyond the limit wait, and begin on any server that has room. `POST /api/v1/ingest/run/{source}` answers `409`.
+One-shot requests (`/ingest/directory`, `/ingest/url`) do not count.
 
 ### Run history {#ingestion-history}
 
@@ -737,19 +779,17 @@ version without this, during a rolling upgrade, do not: delete all documents onc
 upgraded. Session locks do not work through a connection pooler in transaction
 mode (e.g. PgBouncer `pool_mode = transaction`).
 
-They also coordinate their ingestion runs, so `INGEST_SCHEDULE` and
+They also coordinate their ingestion runs, so schedules and
 `INGEST_ON_STARTUP` can be set on every replica:
 
-- Each source has a cluster-wide lock, a PostgreSQL session-level advisory lock. A run takes
-  the locks of every source it will sync before it starts, all or nothing: a run of all
-  sources (scheduled, at startup, or `POST /api/v1/ingest/run`) takes every enabled source's,
-  a run of one source (`POST /api/v1/ingest/run/{source}`) only that source's, and a one-shot
-  `POST /api/v1/ingest/directory` that of its path.
-- A run that finds a lock held, by another replica or another run on the same one, does
-  nothing: a scheduled or startup run is skipped with an info log; an API call answers
-  `409 Conflict`. So replicas whose schedules fire together run each source once, single sources
-  run in parallel on different replicas, and a run of all sources is refused while any of them
-  is running elsewhere. One-shot `POST /api/v1/ingest/url` runs are not coordinated (they only
+- The due times are in the database. When one comes, the first replica that sees it notes in one step that the source has
+  to run, and when it is due next. The source then runs on the first replica with room for it.
+- Each source has a cluster-wide lock, a PostgreSQL session-level advisory lock, that a run holds. So a source is run by one replica at a
+  time, and different sources run in parallel, on one replica or several. A one-shot
+  `POST /api/v1/ingest/directory` holds the lock of its path.
+- A run of all sources (at startup, or `POST /api/v1/ingest/run`) takes every lock that is free before it starts, and
+  releases each when its source is done. So replicas that start together run each source once.
+- A run that finds the lock held waits if it is scheduled. An API call answers `409 Conflict`; a run of all sources does so only if none is free. One-shot `POST /api/v1/ingest/url` runs are not coordinated (they only
   upsert).
 - Locks are released when a run ends, however it ends (success, failure, cancellation). They
   live in the database session, so a replica that crashes or loses its connection loses its
@@ -757,7 +797,7 @@ They also coordinate their ingestion runs, so `INGEST_SCHEDULE` and
 - Each running run holds its lock on a **dedicated connection**, opened when the run starts and
   closed when it ends, outside the `DB_POOL_SIZE` pool (so a long run never ties up a pooled
   connection). Allow for them in PostgreSQL's `max_connections`: per replica, twice `DB_POOL_SIZE`
-  (the pool and the document locks) plus one for a run of the configured sources plus one per concurrent one-shot directory
+  (the pool and the document locks) plus one per concurrent run of the configured sources (`INGEST_MAX_CONCURRENT_RUNS`, and one more for requests that are refused) plus one per concurrent one-shot directory
   ingest. Connection poolers in transaction mode (e.g. PgBouncer `pool_mode = transaction`) do
   not keep session-level locks; connect ragbox to PostgreSQL directly or in session mode.
 - `GET /api/v1/ingest/status` and the [run history](#ingestion-history) are the same on every replica.
@@ -781,6 +821,7 @@ ingestion {
       path = "/data/docs"
       patterns = ["*.md", "*.txt", "*.pdf"]
       recursive = true
+      # schedule = "30m"            # its own, in place of the one above; see "Schedules"
       # removal-limit-percent = 20  # see "Limit on removals" below
     }
 
@@ -978,9 +1019,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   a source, its previously ingested documents are no longer removed automatically.
 - **Hidden and build directories are skipped** by directory sources: names starting with `.`,
   `node_modules`, `bower_components`, `target` and `__pycache__`.
-- **One run at a time.** While a run is in progress, `POST /api/v1/ingest/run` and
-  `POST /api/v1/ingest/run/{source}` return `409 Conflict`, and a scheduled run that comes due
-  is skipped.
+- **One run of a source at a time.** While it is in progress, `POST /api/v1/ingest/run/{source}` returns `409 Conflict`, unless you
+  ask for a [follow-up run](/api/ingestion#follow-up). A source that comes due runs once more afterwards.
 
 ---
 

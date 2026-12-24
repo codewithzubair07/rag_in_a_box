@@ -110,7 +110,8 @@ data:
   {{- $_ := set $lists $key (ternary (join "," ($value | default list)) (toString ($value | default "")) (kindIs "slice" $value)) }}
   {{- end }}
   {{- $hasRetention := not (has (toString .historyRetentionDays) (list "" "<nil>")) }}
-  {{- if or .dir $lists.patterns .onStartup .schedule .scheduleTimeZone $hasRetention $lists.allowedRoots $lists.allowedHosts .url.allowPrivateNetworks }}
+  {{- $hasLimit := not (has (toString .maxConcurrentRuns) (list "" "<nil>")) }}
+  {{- if or .dir $lists.patterns .onStartup .schedule .scheduleTimeZone $hasRetention .runMissed $hasLimit $lists.allowedRoots $lists.allowedHosts .url.allowPrivateNetworks }}
 
   # Ingestion
   {{- end }}
@@ -134,6 +135,12 @@ data:
   {{- end }}
   {{- if $hasRetention }}
   INGEST_HISTORY_RETENTION_DAYS: {{ .historyRetentionDays | quote }}
+  {{- end }}
+  {{- if .runMissed }}
+  INGEST_RUN_MISSED: "true"
+  {{- end }}
+  {{- if $hasLimit }}
+  INGEST_MAX_CONCURRENT_RUNS: {{ .maxConcurrentRuns | quote }}
   {{- end }}
   {{- with $lists.allowedRoots }}
   INGEST_ALLOWED_ROOTS: {{ . | quote }}

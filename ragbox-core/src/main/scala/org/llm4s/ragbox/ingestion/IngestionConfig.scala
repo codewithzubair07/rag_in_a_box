@@ -182,6 +182,9 @@ final case class S3SourceConfig(
     patterns.map(_.stripPrefix("*.").stripPrefix("."))
 }
 
+/** The schedule and time zone of one source; the default ones apply where they are None. */
+final case class SourceScheduleConfig(schedule: Option[String] = None, timeZone: Option[String] = None)
+
 /**
  * Overall ingestion configuration.
  */
@@ -192,7 +195,10 @@ final case class IngestionConfig(
   sources: Seq[SourceConfig] = Seq.empty,
   policy: IngestionPolicyConfig = IngestionPolicyConfig(),
   scheduleTimeZone: Option[String] = None, // INGEST_SCHEDULE_TZ; the server's time zone when None
-  historyRetentionDays: Int = 90 // INGEST_HISTORY_RETENTION_DAYS
+  historyRetentionDays: Int = 90, // INGEST_HISTORY_RETENTION_DAYS
+  sourceSchedules: Map[String, SourceScheduleConfig] = Map.empty, // by the name of the source
+  runMissed: Boolean = false, // INGEST_RUN_MISSED
+  maxConcurrentRuns: Int = 2 // INGEST_MAX_CONCURRENT_RUNS
 ) {
 
   /**
@@ -201,15 +207,23 @@ final case class IngestionConfig(
    * not set. Left(reason) when it is not a valid time zone.
    */
   def scheduleZone: Either[String, ZoneId] =
-    scheduleTimeZone.fold[Either[String, ZoneId]](Right(ZoneId.systemDefault())) { tz =>
-      Try(ZoneId.of(tz)).toEither.left.map(_ =>
-        s"Invalid INGEST_SCHEDULE_TZ '$tz': use an IANA time zone such as Europe/London or UTC, or an offset such as +02:00"
-      )
-    }
+    scheduleTimeZone.fold[Either[String, ZoneId]](Right(ZoneId.systemDefault()))(IngestionSchedule.zone(_, "INGEST_SCHEDULE_TZ"))
 
-  /** What is wrong with the schedule settings (the time zone, then the schedule); empty when valid. */
-  def scheduleErrors: Seq[String] =
-    scheduleZone.left.toSeq ++ scheduleZone.toOption.flatMap(_ => parsedSchedule.flatMap(_.left.toOption))
+  /** The schedule of `source`, its own or the default one; `off` without either. */
+  def scheduleOf(source: String): ScheduleSetting = {
+    val own = sourceSchedules.get(source)
+    ScheduleSetting(
+      own.flatMap(_.schedule).orElse(schedule).getOrElse(ScheduleSetting.Off.schedule),
+      own.flatMap(_.timeZone).orElse(scheduleTimeZone).getOrElse(ZoneId.systemDefault().getId)
+    )
+  }
+
+  /** What is wrong with the schedule settings (the time zone, then the schedule, then those of the sources); empty when valid. */
+  def scheduleErrors: Seq[String] = {
+    val default = scheduleZone.left.toSeq ++ scheduleZone.toOption.flatMap(_ => parsedSchedule.flatMap(_.left.toOption))
+    if (default.nonEmpty) default
+    else sourceSchedules.keys.toSeq.sorted.flatMap(name => scheduleOf(name).parsed.left.toOption.map(e => s"Ingestion source '$name': $e"))
+  }
 
   /**
    * The directories directory ingestion may read under: `policy.allowedRoots` when configured,
@@ -303,11 +317,16 @@ object IngestionConfig {
     val schedule = Try(ingestion.getString("schedule")).toOption.map(_.trim).filter(_.nonEmpty)
     val scheduleTimeZone = Try(ingestion.getString("schedule-time-zone")).toOption.map(_.trim).filter(_.nonEmpty)
 
-    val sources = if (ingestion.hasPath("sources")) {
-      ingestion.getConfigList("sources").asScala.toSeq.flatMap(parseSource)
-    } else {
-      Seq.empty
-    }
+    val sourceConfigs = if (ingestion.hasPath("sources")) ingestion.getConfigList("sources").asScala.toSeq else Seq.empty
+    val sources = sourceConfigs.flatMap(parseSource)
+    // A value of the wrong type fails startup
+    def text(source: Config, path: String): Option[String] =
+      Option.when(source.hasPath(path))(source.getString(path).trim).filter(_.nonEmpty)
+    val sourceSchedules = sourceConfigs.map(s =>
+      sourceName(s) -> SourceScheduleConfig(text(s, "schedule"), text(s, "schedule-time-zone"))
+    ).filter(_._2 != SourceScheduleConfig()).toMap
+    def setting[A](path: String, default: A)(read: String => A): A =
+      if (Try(ingestion.getString(path)).toOption.forall(_.isBlank)) default else read(path)
 
     IngestionConfig(
       enabled = enabled,
@@ -316,10 +335,11 @@ object IngestionConfig {
       sources = sources,
       policy = policyFromConfig(config),
       scheduleTimeZone = scheduleTimeZone,
-      // A value that is not a number fails startup
-      historyRetentionDays =
-        if (Try(ingestion.getString("history-retention-days")).toOption.forall(_.isBlank)) IngestionConfig().historyRetentionDays
-        else ingestion.getInt("history-retention-days")
+      // A value that is not a number, or not a boolean, fails startup
+      historyRetentionDays = setting("history-retention-days", IngestionConfig().historyRetentionDays)(ingestion.getInt),
+      sourceSchedules = sourceSchedules,
+      runMissed = setting("run-missed", IngestionConfig().runMissed)(ingestion.getBoolean),
+      maxConcurrentRuns = setting("max-concurrent-runs", IngestionConfig().maxConcurrentRuns)(ingestion.getInt)
     )
   }
 
@@ -353,8 +373,8 @@ object IngestionConfig {
    *
    *  - `INGEST_DIR` adds a directory source named `env-directory` (with `INGEST_PATTERNS` and
    *    `INGEST_RECURSIVE`) to the configured sources and enables ingestion;
-   *  - `INGEST_ON_STARTUP` and `INGEST_SCHEDULE` set `run-on-startup` and `schedule`, which apply
-   *    to every configured source, whether or not `INGEST_DIR` is set;
+   *  - `INGEST_ON_STARTUP` and `INGEST_SCHEDULE` set `run-on-startup`, which applies to every
+   *    configured source, and `schedule`, for those without their own, whether or not `INGEST_DIR` is set;
    *  - `INGEST_SCHEDULE_TZ` sets `schedule-time-zone`, the time zone of a cron schedule.
    */
   def withEnv(base: IngestionConfig, env: Map[String, String] = sys.env): IngestionConfig = {
@@ -387,9 +407,12 @@ object IngestionConfig {
   /** Name of the directory source `INGEST_DIR` adds. */
   val EnvDirectorySourceName: String = "env-directory"
 
+  private def sourceType(config: Config): String = Try(config.getString("type")).getOrElse("directory")
+
+  private def sourceName(config: Config): String = Try(config.getString("name")).getOrElse(sourceType(config))
+
   private def parseSource(config: Config): Option[SourceConfig] = {
-    val sourceType = Try(config.getString("type")).getOrElse("directory")
-    val name = Try(config.getString("name")).getOrElse(sourceType)
+    val name = sourceName(config)
     val enabled = Try(config.getBoolean("enabled")).getOrElse(true)
     val metadata = Try {
       config.getConfig("metadata").entrySet().asScala.map { entry =>
@@ -412,7 +435,7 @@ object IngestionConfig {
       ))
     }
 
-    sourceType match {
+    sourceType(config) match {
       case "directory" =>
         val path = config.getString("path")
         val patterns = Try(config.getStringList("patterns").asScala.toSet)

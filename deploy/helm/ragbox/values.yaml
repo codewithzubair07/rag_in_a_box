@@ -297,7 +297,7 @@ ingestion:
   recursive: true
   # -- Run every configured source once at startup (INGEST_ON_STARTUP)
   onStartup: false
-  # -- When to run every configured source (INGEST_SCHEDULE): five-field cron, hourly / daily /
+  # -- When to run every configured source without its own schedule (INGEST_SCHEDULE): five-field cron, hourly / daily /
   # weekly, or an interval such as "6h". An invalid schedule fails startup.
   schedule: ""
   # -- Time zone of a cron schedule (INGEST_SCHEDULE_TZ), e.g. "Europe/London" (empty: the
@@ -306,6 +306,10 @@ ingestion:
   # -- Delete runs older than this many days from the ingestion history (INGEST_HISTORY_RETENTION_DAYS;
   # empty: 90)
   historyRetentionDays: ""
+  # -- Run a source once if it came due while no replica was running (INGEST_RUN_MISSED)
+  runMissed: false
+  # -- How many configured sources one replica may ingest at once (INGEST_MAX_CONCURRENT_RUNS; empty: 2)
+  maxConcurrentRuns: ""
   # -- Directories directory ingestion may read under (INGEST_ALLOWED_ROOTS; empty: the
   # configured directory sources, i.e. `dir`)
   allowedRoots: []

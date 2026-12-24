@@ -2051,7 +2051,7 @@ paths:
     post:
       tags: [Ingestion]
       summary: Run every configured ingestion source
-      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index, up to the source's removal limit (`removalsHeldBack`)."
+      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index, up to the source's removal limit (`removalsHeldBack`). A source that is being run already is not started, and its result says so (`notStarted`); 409 if that is so for every source."
       responses:
         '200':
           description: One result per source
@@ -2072,7 +2072,7 @@ paths:
     post:
       tags: [Ingestion]
       summary: Run one configured ingestion source
-      description: "Auth: admin."
+      description: "Auth: admin. 409 if the source is being run already, or this server runs as many sources as it may."
       parameters:
         - name: source
           in: path
@@ -2088,6 +2088,14 @@ paths:
             type: integer
             format: int32
             minimum: 0
+        - name: followUp
+          in: query
+          description: |
+            Instead of 409: run the source once more as soon as it can, however many requests ask for it.
+            Not together with `maxRemovals`.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Ingestion result
@@ -2095,6 +2103,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IngestResult'
+        '202':
+          description: With `followUp`, the source runs later
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestionAccepted'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2111,6 +2125,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IngestResult'
+
+  /api/v1/ingest/run/{source}/cancel:
+    post:
+      tags: [Ingestion]
+      summary: Stop the run of a source
+      description: "Auth: admin. On whichever server it is, within a few seconds. 409 if the source has no run in progress."
+      parameters:
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '202':
+          description: The run stops soon
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestionAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/ingest/runs:
     get:
@@ -2154,7 +2195,7 @@ paths:
     get:
       tags: [Ingestion]
       summary: Ingestion status
-      description: "Auth: admin. The same on every server, except for `nextScheduledRun`."
+      description: "Auth: admin. The same on every server."
       responses:
         '200':
           description: Status, last results and configured sources
@@ -2185,6 +2226,120 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /api/v1/ingest/sources/{source}/schedule:
+    put:
+      tags: [Ingestion]
+      summary: Set the schedule of a source
+      description: "Auth: admin. In place of the configured one, on every server, also after a restart. Setting the configured one again removes the change. 409 if the source is disabled."
+      parameters:
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleRequest'
+      responses:
+        '200':
+          description: The source as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceInfo'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Ingestion]
+      summary: Go back to the configured schedule of a source
+      description: "Auth: admin. 409 if the source is disabled."
+      parameters:
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The source as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/ingest/sources/{source}/pause:
+    post:
+      tags: [Ingestion]
+      summary: Stop the scheduled runs of a source
+      description: "Auth: admin. On every server, until it is resumed. Requests still run it, and a run in progress goes on. 409 if the source is disabled."
+      parameters:
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The source as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/ingest/sources/{source}/resume:
+    post:
+      tags: [Ingestion]
+      summary: Go on with the scheduled runs of a source
+      description: "Auth: admin. From the next due time on. 409 if the source is disabled."
+      parameters:
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The source as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   # ============================================================
   # Index
@@ -4612,6 +4767,9 @@ components:
         removalsHeldBackReason:
           type: string
           description: Why removals were held back
+        notStarted:
+          type: boolean
+          description: In a run of all sources, whether this one was being run already; `error` says so
     SourceInfo:
       type: object
       properties:
@@ -4625,6 +4783,66 @@ components:
           type: object
           additionalProperties:
             type: string
+        running:
+          type: boolean
+          description: Whether it is being run, on any server
+        lastRun:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/IngestionRun'
+          description: The last run that is not in progress
+        schedule:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SourceSchedule'
+          description: null if the source is disabled
+    SourceSchedule:
+      type: object
+      required: [schedule, timeZone, configured, paused, waiting]
+      properties:
+        schedule:
+          type: string
+          description: The schedule that applies, `off` if there is none
+        timeZone:
+          type: string
+        origin:
+          type: string
+          nullable: true
+          enum: [source, default, api, null]
+          description: The source's own configuration, `INGEST_SCHEDULE`, or set through the API; null if there is none
+        configured:
+          $ref: '#/components/schemas/ScheduleRequest'
+        paused:
+          type: boolean
+        nextRun:
+          type: string
+          format: date-time
+          nullable: true
+          description: When it is due next; null if it is paused or `off`
+        waiting:
+          type: boolean
+          description: Whether a run begins as soon as it can
+    ScheduleRequest:
+      type: object
+      required: [schedule]
+      properties:
+        schedule:
+          type: string
+          description: Five-field cron, `hourly`, `daily`, `weekly`, an interval such as `6h`, or `off`
+          example: 0 2 * * *
+        timeZone:
+          type: string
+          nullable: true
+          description: Time zone of a cron schedule. By default the source's configured one
+          example: Europe/London
+    IngestionAccepted:
+      type: object
+      required: [source, message]
+      properties:
+        source:
+          type: string
+        message:
+          type: string
     IngestionRun:
       type: object
       required: [id, source, sourceType, trigger, state, startedAt]
@@ -4706,6 +4924,7 @@ components:
         nextScheduledRun:
           type: string
           format: date-time
+          description: When the next source is due
         sources:
           type: array
           items:
