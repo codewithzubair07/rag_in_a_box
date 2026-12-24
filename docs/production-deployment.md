@@ -38,7 +38,7 @@ curl http://localhost:8080/health
 
 ## Environment Variables Reference
 
-The authoritative list, with defaults, is `src/main/resources/application.conf`.
+The authoritative list, with defaults, is `ragbox-server/src/main/resources/application.conf`.
 
 ### Provider API keys
 

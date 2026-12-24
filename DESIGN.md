@@ -324,7 +324,7 @@ retires the old pipeline in the pool.
 - **One HikariCP pool** (`db/ConnectionPool`) is shared by every component, including the llm4s
   search index (`PgSearchIndex.fromDataSource`). Nothing holds a connection between operations;
   `withConnection` / `withTransaction` run on the blocking pool.
-- **Flyway** (`db/Migrations`, `src/main/resources/db/migration`) owns ragbox's schema.
+- **Flyway** (`db/Migrations`, `ragbox-core/src/main/resources/db/migration`) owns ragbox's schema.
   Databases created before Flyway are baselined at version 0 and brought up to date by the
   idempotent `V1__baseline`. Replicas starting together are serialised by Flyway's lock.
 - **llm4s owns** its tables: the vector tables (the first is `PG_TABLE_NAME`, default `rag_embeddings`), the
@@ -424,7 +424,7 @@ server.
 
 ## API contract
 
-- Routes live in `routes/*.scala`; request and response types in `model/` (circe codecs).
+- Routes live in `routes/*.scala` of `ragbox-server`; request and response types in `model/` of `ragbox-core` (circe codecs).
 - `admin-ui/public/openapi.yaml` documents every route; `OpenApiCoverageSpec` scans the route
   patterns in `routes/` and fails when a route is missing from the spec or the spec lists one
   that does not exist.
@@ -436,25 +436,36 @@ server.
 ## Project layout
 
 ```
-src/main/scala/org/llm4s/ragbox/
-  Main.scala, RagboxApp.scala   startup, wiring and the HTTP stack
-  auth/                         principals, password/JWT auth, access tokens, OIDC, sessions
-  config/                       AppConfig, DATABASE_URL parsing, runtime settings
-  db/                           connection pool, Flyway migrations
-  ingestion/                    sources, scheduler, ingestion policy
-  middleware/                   authenticator, rate limit, request size, request logger
-  model/                        API models (with derived codecs)
-  registry/                     PostgreSQL registries (documents, query log, chat, experiments, ...)
-  routes/                       HTTP routes, Authz, ErrorHandling, Params
-  service/                      RAGService facade and its services (RagPipelines,
+ragbox-core/                    library, without HTTP
+  src/main/scala/org/llm4s/ragbox/
+    auth/                       principals, passwords and JWT, access tokens, OIDC settings, sessions
+    config/                     AppConfig, DATABASE_URL parsing, runtime settings
+    db/                         connection pool, Flyway migrations
+    ingestion/                  sources, scheduler, ingestion policy
+    metrics/                    AppMetrics, the server's Prometheus registry
+    model/                      API models (with derived codecs)
+    registry/                   PostgreSQL registries (documents, query log, chat, experiments, ...)
+    service/                    RAGService facade and its services (RagPipelines,
                                 DocumentIngestion, QueryService, StatsService,
                                 SystemInfoService), ServiceError, Llm4sPipeline, PipelinePool,
                                 tracing, chunking, experiments, suggestions, statistics
-  store/                        chunk store
-  validation/                   input validation
-src/main/resources/             application.conf, logback.xml, db/migration
+    store/                      chunk store
+  src/main/resources/           db/migration
+ragbox-server/                  the program; the fat JAR and the image are built from it
+  src/main/scala/org/llm4s/ragbox/
+    Main.scala, RagboxApp.scala startup, wiring and the HTTP stack
+    ConfigLoader.scala          reads AppConfig from application.conf and the environment
+    auth/                       OIDC sign-in: OidcService, token validator, claim mapper
+    middleware/                 authenticator, rate limit, request size, request logger
+    routes/                     HTTP routes, Authz, ErrorHandling, Params
+    validation/                 input validation
+  src/main/resources/           application.conf, logback.xml
 admin-ui/                       Vue admin UI (and public/openapi.yaml)
 sdk/python/                     Python SDK
 deploy/                         Helm chart, Kubernetes manifests
 docs/                           documentation site
 ```
+
+`ragbox-server` depends on `ragbox-core`, never the other way round: core has neither http4s nor a
+logging backend nor a model provider, and `CoreClasspathSpec` fails if http4s gets on its classpath. The OIDC sign-in is
+in the server because it is an HTTP client. Its package is `auth` all the same, as log lines show it.

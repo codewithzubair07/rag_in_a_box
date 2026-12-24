@@ -1,6 +1,6 @@
 """Tests for the RAG in a Box client, with the HTTP API mocked by ``responses``.
 
-The mocked bodies follow the server's JSON (src/main/scala/org/llm4s/ragbox/model/ApiModels.scala).
+The mocked bodies follow the server's JSON (ragbox-core/src/main/scala/org/llm4s/ragbox/model/ApiModels.scala).
 """
 
 from datetime import datetime, timedelta, timezone

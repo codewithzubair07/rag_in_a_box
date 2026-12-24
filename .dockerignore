@@ -3,9 +3,8 @@ node_modules/
 admin-ui/node_modules/
 
 # Build outputs (will be built in Docker)
-target/
+**/target/
 admin-ui/dist/
-project/target/
 project/project/
 
 # IDE and editor
