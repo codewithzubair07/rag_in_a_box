@@ -974,8 +974,10 @@ The server does not start with an invalid value. There are no environment variab
 source has the defaults. To change them, unset `INGEST_DIR` and configure a directory source named
 `env-directory` with the same path; it keeps its documents.
 
-The limit does not apply to `POST /api/v1/ingest/directory`, nor to the documents a client prunes with
-`POST /api/v1/sync`.
+`POST /api/v1/ingest/directory` always has the default limit. Approve its removals with `maxRemovals` in
+[the request](/api/ingestion#directory).
+
+The limit does not apply to the documents a client prunes with `POST /api/v1/sync`.
 
 ### Ingestion policy (allowed directories and URLs)
 

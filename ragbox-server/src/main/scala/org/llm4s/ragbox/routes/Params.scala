@@ -72,6 +72,11 @@ object Params {
       f
     )
 
+  /** Run `f`, or answer 400 if the `maxRemovals` of a request body is negative. */
+  def withMaxRemovals(maxRemovals: Option[Int])(f: => IO[Response[IO]]): IO[Response[IO]] =
+    if (maxRemovals.exists(_ < 0)) BadRequest(ErrorResponse.badRequest(s"Invalid 'maxRemovals': ${maxRemovals.mkString}", Some("Expected 0 or more")).asJson)
+    else f
+
   /**
    * A page: `page` from 1, `pageSize` from 1 to a route's maximum. Out-of-range values are
    * clamped rather than rejected.

@@ -677,8 +677,7 @@ class IngestionService(
     if (unlisted == 0) None
     else
       maxRemovals match {
-        case Some(max) =>
-          Option.when(unlisted > max)(s"Removed nothing: the source no longer lists $unlisted document(s), and this run may remove $max")
+        case Some(max) => RemovalLimit.overApproved(unlisted, max)
         case None =>
           limit.flatMap { l =>
             if (emptyListing) Some(s"Removed nothing: the source listed no documents, and has $unlisted in the index")
@@ -718,8 +717,8 @@ class IngestionService(
    * Ingest a single directory (one-shot, not using config).
    *
    * The source ID is `api:directory:` followed by the normalised absolute path. Equivalent
-   * paths share a sync history, so each run removes missing files owned by that source, without
-   * a removal limit: only a run of a configured source can be approved.
+   * paths share a sync history, so each run removes missing files owned by that source, up to the
+   * default removal limit or `maxRemovals` (see [[runSource]]).
    * Fails with [[IngestionAlreadyRunning]] while another instance or this one is ingesting
    * the same source. Configured sources can run concurrently.
    */
@@ -727,7 +726,8 @@ class IngestionService(
     path: String,
     patterns: Set[String] = Set("*.md", "*.txt", "*.pdf"),
     recursive: Boolean = true,
-    metadata: Map[String, String] = Map.empty
+    metadata: Map[String, String] = Map.empty,
+    maxRemovals: Option[Int] = None
   ): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
       confinedDirectoryLoader(path, patterns, recursive, metadata + ("source" -> "api"), maxDepth = 10).attempt.flatMap {
@@ -737,7 +737,10 @@ class IngestionService(
           exclusively(sourceId) {
             reporting(path, ApiDirectoryLabel) {
               recorded(sourceId, "directory", IngestionTrigger.Manual)(
-                syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+                syncSource(
+                  sourceId, path, "directory", loader, removeUnlisted = true, startTime,
+                  removalLimit = Some(RemovalLimit()), maxRemovals = maxRemovals
+                )
               )
             }
           }

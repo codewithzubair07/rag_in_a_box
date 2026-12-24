@@ -386,7 +386,7 @@ curl -X POST http://localhost:8080/api/v1/documents \
 The run may have held back the removals because the source listed nothing, or far fewer documents than
 before. The result has `removalsHeldBack` and `removalsHeldBackReason`, and the log a warning. If the
 source is wrong (a volume that is not mounted, a wrong S3 prefix), fix it and run it again. If the
-documents are really gone, approve the removal: see
+documents are really gone, approve the removal (for `POST /api/v1/ingest/directory` with `maxRemovals` in the request): see
 [Limit on removals](guide/configuration.md#removal-limit).
 
 ### Duplicate documents

@@ -492,12 +492,15 @@ final case class CollectionStats(
 
 /**
  * Request to ingest from a directory.
+ *
+ * @param maxRemovals how many documents this request may remove, in place of the default removal limit
  */
 final case class DirectoryIngestRequest(
   path: String,
   patterns: Option[Seq[String]] = None, // Default: ["*.md", "*.txt", "*.pdf"]
   recursive: Option[Boolean] = None, // Default: true
-  metadata: Option[Map[String, String]] = None
+  metadata: Option[Map[String, String]] = None,
+  maxRemovals: Option[Int] = None
 ) derives Codec.AsObject
 
 /**

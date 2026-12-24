@@ -1993,7 +1993,8 @@ paths:
       description: |
         Auth: admin. The path must be under an allowed root (`INGEST_ALLOWED_ROOTS`; by default the configured directory sources, i.e. `INGEST_DIR`). Files are
         matched by `patterns` (default `*.md`, `*.txt`, `*.pdf`). The answer comes once the files are stored. They are found once the
-        server has indexed them in the background.
+        server has indexed them in the background. Documents whose files are gone are removed, unless there are none left or more than 20%
+        (and at least 10) are gone: then none is removed (`removalsHeldBack`), until `maxRemovals` approves it.
       requestBody:
         required: true
         content:
@@ -4785,6 +4786,13 @@ components:
           default: true
         metadata:
           $ref: '#/components/schemas/Metadata'
+        maxRemovals:
+          type: integer
+          format: int32
+          minimum: 0
+          description: |
+            Approves removals for this request only: it may remove up to this many documents whose files are
+            gone, in place of the default removal limit. If there are more, it removes none.
     UrlIngestRequest:
       type: object
       required: [urls]

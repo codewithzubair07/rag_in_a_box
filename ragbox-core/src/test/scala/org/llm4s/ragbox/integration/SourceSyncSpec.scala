@@ -201,6 +201,42 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
+  it should "limit the removals of a one-shot directory request too, until it approves them" in withContainers { pg =>
+    val dir = sourceDir((1 to 50).map(n => s"a$n.txt" -> s"Alpha document $n about glaciers.")*)
+    ragService(freshDatabase(pg)).use { service =>
+      IO {
+        val ingestion = IngestionService(service, IngestionConfig(policy = IngestionPolicyConfig(allowedRoots = Some(Seq(dir.toString)))))
+        def run(maxRemovals: Option[Int] = None) = {
+          val result = ingestion.ingestDirectory(dir.toString, Set("*.txt"), maxRemovals = maxRemovals).unsafeRunSync()
+          (counts(result), result.removalsHeldBack, result.removalsHeldBackReason)
+        }
+        def left = service.getDocumentRegistry.listIds().unsafeRunSync().size
+        run() shouldBe ((50, 0, 0, 0, None), 0, None)
+
+        // Exactly 20% of 50, then more than that of the 40 left
+        (1 to 10).foreach(n => Files.delete(dir.resolve(s"a$n.txt")))
+        run() shouldBe ((0, 0, 40, 10, None), 0, None)
+        (11 to 20).foreach(n => Files.delete(dir.resolve(s"a$n.txt")))
+        Files.writeString(dir.resolve("a21.txt"), alphaText)
+        Files.writeString(dir.resolve("new.txt"), alphaText2)
+        run() shouldBe ((1, 1, 29, 0, None), 10,
+          Some("Removed nothing: the source no longer lists 10 of its 40 documents, more than its limit of 20%"))
+        left shouldBe 41
+
+        run(Some(9)) shouldBe ((0, 0, 31, 0, None), 10,
+          Some("Removed nothing: 10 document(s) are no longer listed, and this request may remove 9"))
+        run(Some(10)) shouldBe ((0, 0, 31, 10, None), 0, None)
+        left shouldBe 31
+
+        Using.resource(Files.list(dir))(_.iterator.asScala.toList).foreach(Files.delete)
+        run() shouldBe ((0, 0, 0, 0, None), 31, Some("Removed nothing: the source listed no documents, and has 31 in the index"))
+        left shouldBe 31
+        run(Some(31)) shouldBe ((0, 0, 0, 31, None), 0, None)
+        left shouldBe 0
+      }
+    }.unsafeRunSync()
+  }
+
   it should "keep a changed document's indexed version until the new one is indexed" in withContainers { pg =>
     val alpha = sourceDir("a1.txt" -> alphaText)
     ragService(freshDatabase(pg)).use { service =>

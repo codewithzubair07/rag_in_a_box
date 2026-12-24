@@ -264,6 +264,8 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
   they should "prune files across equivalent one-shot directory paths" in withContainers { pg =>
     val dir = sourceDir("prune", "A document removed between directory syncs.")
+    // An empty directory holds back its removals
+    Files.writeString(dir.resolve("kept.txt"), "A document that stays.")
     val deleted = instance(freshDatabase(pg)).use { service =>
       for {
         _ <- service.ingestDirectory(s"$dir/")
