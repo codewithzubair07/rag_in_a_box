@@ -13,7 +13,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.api.GroupLookup
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
-import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionLock, IngestionScheduler, IngestionService}
+import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionHistory, IngestionLock, IngestionScheduler, IngestionService}
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
 import org.llm4s.ragbox.model.ExtensionInfo
@@ -49,6 +49,7 @@ final class RagboxApp private (
   val oidc: Option[RagboxApp.Oidc],
   val metrics: Option[AppMetrics],
   queryLogRegistry: QueryLogRegistry,
+  ingestionHistory: IngestionHistory,
   routes: RagboxApp.Routes,
   limiters: RateLimitMiddleware.Limiters,
   logger: Logger[IO]
@@ -101,8 +102,8 @@ final class RagboxApp private (
 
   /**
    * Background work: the ingestion schedule, expired OAuth session/state cleanup, reading what the
-   * metrics need from the database and, when a retention age is configured, the deletion of old
-   * query log entries.
+   * metrics need from the database, the deletion of old ingestion runs from the history and, when a
+   * retention age is configured, of old query log entries.
    * Runs until `supervisor` is released. (The rate limiters bound and expire their own entries.)
    */
   def startBackgroundTasks(supervisor: Supervisor[IO]): IO[Unit] = {
@@ -130,18 +131,24 @@ final class RagboxApp private (
         logger.info(s"Query log entries older than $days day(s) are deleted daily")
     }
 
-    startScheduler *> sessionCleanup *> queryLogCleanup *> supervisor.supervise(ragService.indexWaiting()) *>
-      metrics.traverse_(m => supervisor.supervise(m.refreshPeriodically(ragService)))
+    val historyDays = config.ingestion.historyRetentionDays
+    val historyCleanup = supervisor.supervise(
+      RagboxApp.deleteDaily(ingestionHistory.deleteOlderThan(historyDays), historyDays, logger, "ingestion history entries")
+    )
+
+    startScheduler *> sessionCleanup *> queryLogCleanup *> historyCleanup *> supervisor.supervise(ragService.indexWaiting()) *>
+      metrics.traverse_(m => supervisor.supervise(m.refreshPeriodically(ragService)) *>
+        supervisor.supervise((ingestionService.refreshMetrics *> IO.sleep(AppMetrics.RefreshInterval)).foreverM))
   }
 }
 
 object RagboxApp {
 
   /** Run `delete` now, so servers restarted daily clean up too, and then every day, whether or not it fails. */
-  private[ragbox] def deleteDaily(delete: IO[Int], days: Int, logger: Logger[IO]): IO[Nothing] =
+  private[ragbox] def deleteDaily(delete: IO[Int], days: Int, logger: Logger[IO], what: String = "query log entries"): IO[Nothing] =
     (delete
-      .flatMap(n => IO.whenA(n > 0)(logger.info(s"Deleted $n query log entries older than $days day(s)")))
-      .handleErrorWith(e => logger.error(e)("Deleting old query log entries failed; trying again in a day")) *>
+      .flatMap(n => IO.whenA(n > 0)(logger.info(s"Deleted $n $what older than $days day(s)")))
+      .handleErrorWith(e => logger.error(e)(s"Deleting old $what failed; trying again in a day")) *>
       IO.sleep(1.day)).foreverM
 
   /**
@@ -208,9 +215,10 @@ object RagboxApp {
       authService <- Resource.eval(AuthService(userRegistry, config.security.auth))
       hub <- Resource.eval(BroadcastHub.create)
       appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
+      ingestionHistory = new IngestionHistory(pool)
       // Runs are coordinated with other replicas through advisory locks on dedicated connections
       ingestionService = IngestionService(
-        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics
+        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics, Some(ingestionHistory)
       )
       chunkingService = ChunkingService(config, runtimeConfigManager)
       suggestionService = SuggestionService(queryLogRegistry, config, runtimeConfigManager, ragService.indexInfo)
@@ -252,7 +260,7 @@ object RagboxApp {
 
       new RagboxApp(
         config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc, appMetrics,
-        queryLogRegistry, Routes(public, groupLookup.fold(authed)(withGroups(_)(authed))), limiters, logger
+        queryLogRegistry, ingestionHistory, Routes(public, groupLookup.fold(authed)(withGroups(_)(authed))), limiters, logger
       )
     }
 

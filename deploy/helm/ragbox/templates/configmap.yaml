@@ -109,7 +109,8 @@ data:
   {{- range $key, $value := dict "patterns" .patterns "allowedRoots" .allowedRoots "allowedHosts" .url.allowedHosts }}
   {{- $_ := set $lists $key (ternary (join "," ($value | default list)) (toString ($value | default "")) (kindIs "slice" $value)) }}
   {{- end }}
-  {{- if or .dir $lists.patterns .onStartup .schedule .scheduleTimeZone $lists.allowedRoots $lists.allowedHosts .url.allowPrivateNetworks }}
+  {{- $hasRetention := not (has (toString .historyRetentionDays) (list "" "<nil>")) }}
+  {{- if or .dir $lists.patterns .onStartup .schedule .scheduleTimeZone $hasRetention $lists.allowedRoots $lists.allowedHosts .url.allowPrivateNetworks }}
 
   # Ingestion
   {{- end }}
@@ -130,6 +131,9 @@ data:
   {{- end }}
   {{- with .scheduleTimeZone }}
   INGEST_SCHEDULE_TZ: {{ . | quote }}
+  {{- end }}
+  {{- if $hasRetention }}
+  INGEST_HISTORY_RETENTION_DAYS: {{ .historyRetentionDays | quote }}
   {{- end }}
   {{- with $lists.allowedRoots }}
   INGEST_ALLOWED_ROOTS: {{ . | quote }}

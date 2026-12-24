@@ -489,7 +489,8 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `ragbox_component_status{component="database"} == 0` - Database unreachable
 - `time() - ragbox_stats_last_refresh_timestamp_seconds > 300` - The counts and the readiness are out of date
 - `time() - max by (source) (ragbox_ingestion_last_success_timestamp_seconds) > 86400` - A source without a recent success; set the time to more than its schedule's interval
-- `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has not succeeded since the start, which the alert above cannot see
+- `sum by (source) (increase(ragbox_ingestion_runs_total{outcome="error"}[1h])) > 0` - A failed run, also of a source that has never succeeded, which the alert above cannot see
+- `max by (source) (ragbox_ingestion_removals_held_back) > 0` - Removals wait for [an approval](guide/configuration.md#removal-limit)
 - `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
 - `max(ragbox_documents_oldest_waiting_seconds) > 900` - A document is stored but could not be indexed for 15 minutes, for example because the embedding provider is down
 - `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
@@ -656,6 +657,17 @@ When you have checked the result, delete the old volume (`$PV`).
 
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
+
+### Ingestion runs have a history {#run-history}
+
+The server now records each run of an ingestion source, and [shows them](api/ingestion.md#runs). The ingestion status and the last-success metric come
+from there, so they are the same on every server and survive a restart.
+
+- **The history starts empty.** Until a source's next run, the status has no result for it, and there is no last success.
+- **The migration** creates one small table, `ingestion_runs`, and touches no other.
+- **Rolling updates work**, and you can go back to the previous version. Older servers write no history, so their runs are missing. The status of
+  the new servers still says `running` during them.
+- **Runs are kept for 90 days.** See [`INGEST_HISTORY_RETENTION_DAYS`](guide/configuration.md#ingestion-history).
 
 ### The index can be rebuilt without downtime {#index-rebuild}
 

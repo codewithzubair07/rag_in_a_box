@@ -221,6 +221,7 @@ ingestion:
   schedule: "0 2 * * *"           # INGEST_SCHEDULE: cron, hourly/daily/weekly, or e.g. "6h"
   scheduleTimeZone: Europe/London # INGEST_SCHEDULE_TZ
   onStartup: false                # INGEST_ON_STARTUP
+  historyRetentionDays: 90        # INGEST_HISTORY_RETENTION_DAYS
   allowedRoots: []                # INGEST_ALLOWED_ROOTS (default: the directory sources)
   url:
     allowedHosts: ["docs.example.com", "*.example.org"]  # INGEST_URL_ALLOWED_HOSTS

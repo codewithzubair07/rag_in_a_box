@@ -153,10 +153,10 @@ The response is Prometheus text format (`text/plain`). Names and labels are a st
 | `ragbox_search_chunks_dropped_total` | counter | Chunks that a search found and left out, because the stored document no longer admits them |
 | `ragbox_query_stage_duration_seconds{stage}` | histogram | Time an answered query or a search spent in each stage |
 | `ragbox_ingestion_runs_total{source,outcome}` | counter | Ingestion runs, by how they ended |
-| `ragbox_ingestion_last_success_timestamp_seconds{source}` | gauge | When this server last completed a run of the source (Unix time) |
+| `ragbox_ingestion_last_success_timestamp_seconds{source}` | gauge | When the last run of the source that reached its end did so, on any server (Unix time) |
 | `ragbox_ingestion_last_run_duration_seconds{source}` | gauge | Duration of the last run, successful or not |
 | `ragbox_ingestion_documents_total{source,result}` | counter | Documents of completed runs: `added`, `updated`, `unchanged`, `deleted` or `failed` |
-| `ragbox_ingestion_removals_held_back{source}` | gauge | Documents the last completed run kept because of the source's removal limit |
+| `ragbox_ingestion_removals_held_back{source}` | gauge | Documents the last run that reached its end kept, on any server, because of the source's removal limit |
 | `ragbox_db_pool_active_connections{pool}` | gauge | Database connections in use |
 | `ragbox_db_pool_idle_connections{pool}` | gauge | Database connections open and not in use |
 | `ragbox_db_pool_max_connections{pool}` | gauge | Most connections the pool opens |
@@ -213,9 +213,11 @@ A series with labels appears when there is something to report: `llm4s_*` with t
   `cancelled`. As in the API, a run is `ok` when it reached its end, even if documents failed: watch
   `result="failed"` too. The documents of a run that did not reach its end are not counted.
   Documents sent with `/api/v1/documents` and `/api/v1/sync` are not runs.
-- **Each server reports only the runs it made itself since it started.** After a restart the
-  counters of a configured source are 0, and its last success is missing until its first successful run.
-  With several servers, take the latest: `max by (source) (ragbox_ingestion_last_success_timestamp_seconds)`.
+- **The last success and the removals held back** of the configured sources are the same on every server, also after a
+  restart: each server reads them from the [run history](/api/ingestion#runs) shortly after its start and then every 30
+  seconds. With several servers use `max by (source) (...)`, do not add them up. A source without a success has none.
+- **The other ingestion metrics cover only the runs that the server made itself since it started.** After a restart the
+  counters of a configured source are 0. A run whose server died is in no counter: watch the last success too.
 - **`pool`** is `ragbox-pool`, which everything shares, or `ragbox-document-lock`, whose connections each
   hold the lock of a document being written. The gauges can be a second old.
 - **`credential`** is `api_key` (or an unknown kind of token), `access_token`, `login_token` (from the

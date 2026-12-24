@@ -205,6 +205,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       post("/api/v1/ingest/run", Json.obj()),
       post("/api/v1/ingest/directory", Json.obj("path" -> "/etc".asJson)),
       get("/api/v1/ingest/status"),
+      get("/api/v1/ingest/runs"),
       req(Method.DELETE, "/api/v1/documents?all=true"),
       post("/api/v1/sync", Json.obj("keepDocumentIds" -> List.empty[String].asJson)),
       get("/api/v1/sync/status"),
@@ -229,7 +230,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       _ <- seed(f)
       bob <- adminOnly.traverse(r => f.status(as(f.bob)(r)).map(r.method.name + " " + r.uri.renderString -> _))
       adminReads <- List("/api/v1/principals/users", "/api/v1/visibility/stats", "/api/v1/analytics/queries",
-        "/api/v1/ingest/status", "/api/v1/config/runtime/history", "/api/v1/experiments", "/api/v1/users")
+        "/api/v1/ingest/status", "/api/v1/ingest/runs", "/api/v1/config/runtime/history", "/api/v1/experiments", "/api/v1/users")
         .traverse(p => f.status(asAdmin(get(p))).map(p -> _))
       bobReadsRuntime <- f.status(as(f.bob)(get("/api/v1/config/runtime")))
     } yield {

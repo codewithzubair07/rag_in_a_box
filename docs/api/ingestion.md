@@ -152,8 +152,85 @@ GET /api/v1/ingest/status
 }
 ```
 
-`running`, `lastRun` and `lastResults` describe the replica that answers. `lastResults` has the last
-result of each source, from a run of all sources or of that one.
+Every replica answers the same, also after a restart, as this is read from the database:
+
+- `running`: a configured source is being run, on any replica.
+- `lastResults`: for each configured source, the result of its last run that is not in progress. If that run was
+  cancelled or [interrupted](#runs), `error` says so.
+- `lastRun`: when the latest of these runs ended.
+
+Only `nextScheduledRun` is the answering replica's own.
+
+An `error` here and in the history can differ from the one that the run itself answered with: it is shortened to 500
+characters, and what could be a secret in it is `****`.
+
+## Run History {#runs}
+
+```
+GET /api/v1/ingest/runs?source=handbook&page=1&pageSize=50
+```
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `source` | all | Only the runs of this source. It need not be configured any more |
+| `page` | `1` | Page, from 1 |
+| `pageSize` | `50` | Runs on a page, at most 100 |
+
+One entry for each run of one source, newest first. `total` counts all pages.
+
+```json
+{
+  "runs": [
+    {
+      "id": 42,
+      "source": "handbook",
+      "sourceType": "directory",
+      "trigger": "schedule",
+      "state": "succeeded",
+      "startedAt": "2026-01-15T10:30:00.120Z",
+      "endedAt": "2026-01-15T10:30:05.441Z",
+      "documentsAdded": 12,
+      "documentsUpdated": 3,
+      "documentsDeleted": 1,
+      "documentsUnchanged": 140,
+      "documentsFailed": 0,
+      "removalsHeldBack": 0,
+      "removalsHeldBackReason": null,
+      "error": null
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "pageSize": 50
+}
+```
+
+| `state` | Meaning |
+|---------|---------|
+| `running` | In progress, on any replica |
+| `succeeded` | It reached its end, and no document failed. Removals can be held back |
+| `succeeded_with_failures` | It reached its end, but `documentsFailed` documents could not be ingested |
+| `failed` | It stopped, for example because the source could not be listed. `error` says why |
+| `cancelled` | It was stopped before its end, for example because the replica was shut down |
+| `interrupted` | Nobody runs it any more, and its end is not known: its replica stopped suddenly, or lost its connection to the database |
+
+| `trigger` | Started by |
+|-----------|------------|
+| `schedule`, `startup` | `INGEST_SCHEDULE`, `INGEST_ON_STARTUP` |
+| `manual_all` | `POST /api/v1/ingest/run` |
+| `manual` | A request for this source alone, also `POST /api/v1/ingest/directory` and `/url` |
+
+- **Counts** are `null` unless the run reached its end: what it did before is not known. `endedAt` is `null` while it runs
+  and if it was interrupted. Times are from the database's clock.
+- **One-shot requests** have the source `api:directory:<path>` or `api:url`. Those for URLs are there only once they ended,
+  so one whose replica died is missing. Requests that are refused (`400`, `409`) are not runs.
+- **An interrupted run** is noticed when the database notices that the replica's connection is gone. That is at once if the
+  process died, but if its machine or network failed it can take
+  [as long as TCP needs](/guide/configuration#ingestion-history). A replica that lost only its connection may still
+  finish: the run then shows its result.
+- **Old runs** are deleted after [`INGEST_HISTORY_RETENTION_DAYS`](/guide/configuration#ingestion-history).
+- **If the history cannot be written**, the run goes on and answers as usual, and the log has a warning. A run without
+  a recorded start is added at its end. One without a recorded end is shown as `interrupted`.
 
 ## Sources {#sources}
 

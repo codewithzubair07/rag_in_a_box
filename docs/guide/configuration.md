@@ -682,6 +682,7 @@ INGEST_ALLOWED_ROOTS=/data/docs
 | `INGEST_ON_STARTUP` | `false` | Run every configured source once at startup |
 | `INGEST_SCHEDULE` | - | When to run every configured source (see [Schedules](#schedules)) |
 | `INGEST_SCHEDULE_TZ` | server time zone | Time zone of a cron schedule: an IANA name (`Europe/London`, `UTC`) or an offset (`+02:00`) |
+| `INGEST_HISTORY_RETENTION_DAYS` | `90` | How long runs stay in the [history](#ingestion-history) |
 
 `INGEST_DIR` adds a directory source named `env-directory` to the sources configured in HOCON
 (and enables ingestion). `INGEST_ON_STARTUP` and `INGEST_SCHEDULE` set `run-on-startup` and
@@ -710,6 +711,21 @@ progress and result.
 An invalid schedule or time zone fails startup. A run that is still going when the next one is due delays
 nothing: the missed slot is skipped. `GET /api/v1/ingest/status` reports `nextScheduledRun`.
 Runs can always be started with `POST /api/v1/ingest/run`.
+
+### Run history {#ingestion-history}
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INGEST_HISTORY_RETENTION_DAYS` | `90` | Delete runs older than this many days from the history, at least 1 (`ingestion.history-retention-days`) |
+
+The server records each run of a source in the database (see [Run History](../api/ingestion.md#runs)). It deletes older runs
+soon after it starts and then once a day, but keeps the last run and the last successful run of each source, also of
+sources that are no longer configured.
+
+A run whose server died is shown as interrupted once PostgreSQL has ended that server's session, which is also when another server can
+run the source again. If the process died, that is at once. If its machine or the network failed, PostgreSQL waits until TCP gives up,
+which takes about two hours with the usual defaults of the operating system. To shorten this, set `tcp_keepalives_idle` (for example to
+`60`), `tcp_keepalives_interval` and `tcp_keepalives_count` in PostgreSQL.
 
 ### Several replicas
 
@@ -744,7 +760,7 @@ They also coordinate their ingestion runs, so `INGEST_SCHEDULE` and
   (the pool and the document locks) plus one for a run of the configured sources plus one per concurrent one-shot directory
   ingest. Connection poolers in transaction mode (e.g. PgBouncer `pool_mode = transaction`) do
   not keep session-level locks; connect ragbox to PostgreSQL directly or in session mode.
-- `GET /api/v1/ingest/status` reports `running` for the replica that answers.
+- `GET /api/v1/ingest/status` and the [run history](#ingestion-history) are the same on every replica.
 
 ### Advanced Configuration (HOCON)
 

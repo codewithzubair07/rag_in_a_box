@@ -191,7 +191,8 @@ final case class IngestionConfig(
   schedule: Option[String] = None, // see IngestionSchedule.parse
   sources: Seq[SourceConfig] = Seq.empty,
   policy: IngestionPolicyConfig = IngestionPolicyConfig(),
-  scheduleTimeZone: Option[String] = None // INGEST_SCHEDULE_TZ; the server's time zone when None
+  scheduleTimeZone: Option[String] = None, // INGEST_SCHEDULE_TZ; the server's time zone when None
+  historyRetentionDays: Int = 90 // INGEST_HISTORY_RETENTION_DAYS
 ) {
 
   /**
@@ -314,7 +315,11 @@ object IngestionConfig {
       schedule = schedule,
       sources = sources,
       policy = policyFromConfig(config),
-      scheduleTimeZone = scheduleTimeZone
+      scheduleTimeZone = scheduleTimeZone,
+      // A value that is not a number fails startup
+      historyRetentionDays =
+        if (Try(ingestion.getString("history-retention-days")).toOption.forall(_.isBlank)) IngestionConfig().historyRetentionDays
+        else ingestion.getInt("history-retention-days")
     )
   }
 

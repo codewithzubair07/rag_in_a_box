@@ -142,7 +142,7 @@ In a server with both roles, answers come first: indexing has its own small limi
 calls to the embedding provider.
 
 State that still lives in one server's memory moves to the database
-([#187](https://github.com/llm4s/rag_in_a_box/issues/187)): sign-in sessions, ingestion status and live events.
+([#187](https://github.com/llm4s/rag_in_a_box/issues/187)): sign-in sessions and live events. The ingestion status is there already (`ingestion_runs`).
 
 **The limit of this design is one PostgreSQL primary.** It serves searches, indexing and the queue. Read replicas for
 searches are a possible next step, but a replica lags, and withdrawn access must not. Measure before going there.
@@ -200,7 +200,8 @@ Each step is released and useful by itself.
    `ragbox-api`, `ragbox-core` and `ragbox-server` are modules, and a server can be started from another `main` with its own
    group lookup and model providers (`examples/custom-server`). What is left: Maven Central.
 5. Connector contract, Git, Confluence (llm4s/llm4s#4290, #172, #188, #189).
-6. Schedules for each source and run history (#174).
+6. Schedules for each source and run history (#174). **Run history done:** `ingestion_runs` has each run, and status and metrics are read from it. What is
+   left: schedules for each source, one run for each due time, follow-up runs, pausing and cancelling, and the pages in the admin UI.
 7. Worker role, limits and the failed list (#175, #187).
 
 **Upgrading existing installations:** documents indexed by an older version have no stored text. Configured sources bring

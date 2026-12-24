@@ -6,6 +6,7 @@ import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawlerLoader, DocumentLoader, LoadResult}
 import org.llm4s.rag.loader.s3.S3Loader
 import org.llm4s.ragbox.metrics.AppMetrics
+import org.llm4s.ragbox.model.IngestionRun
 import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
@@ -125,13 +126,17 @@ object IngestionAlreadyRunning {
  * ([[IngestionConfig.allowedRoots]]), and the walk never follows a symlink out of the directory.
  * URLs must be http(s), on an allowed host, and resolve to public addresses ([[UrlPolicy]]).
  * The one-shot methods fail with [[IngestionRequestRejected]] when a request breaks the policy.
+ *
+ * '''History.''' Each run is recorded in `history`, which needs a cluster-wide `lock` to tell which runs are in progress.
+ * A failure to write it is logged and changes nothing about the run. Without a history, the status is this instance's own.
  */
 class IngestionService(
   ragService: RAGService,
   config: IngestionConfig,
   listener: IngestionEvent => IO[Unit] = _ => IO.unit,
   lock: IngestionLock = IngestionLock.none,
-  metrics: Option[AppMetrics] = None
+  metrics: Option[AppMetrics] = None,
+  history: Option[IngestionHistory] = None
 ) {
 
   import IngestionService.{ApiDirectoryLabel, ApiUrlSource}
@@ -183,12 +188,12 @@ class IngestionService(
    * @return the result of each enabled source; fails with [[IngestionAlreadyRunning]] if a run
    *         is already in progress
    */
-  def runAll(): IO[Seq[IngestionResult]] =
+  def runAll(trigger: IngestionTrigger = IngestionTrigger.ManualAll): IO[Seq[IngestionResult]] =
     if (!config.enabled) IO.pure(Seq.empty)
     else {
       val sources = config.sources.filter(_.enabled)
       exclusively(sources.map(_.name)) {
-        sources.traverse(runSourceConfig(_)).flatTap { results =>
+        sources.traverse(runSourceConfig(_, trigger)).flatTap { results =>
           IO.realTimeInstant.flatMap { now =>
             status.update(_.copy(lastRun = Some(now), lastResults = results))
           }
@@ -208,7 +213,7 @@ class IngestionService(
     config.sources.find(_.name == sourceName) match {
       case Some(source) =>
         exclusively(Seq(source.name)) {
-          runSourceConfig(source, maxRemovals).flatTap { result =>
+          runSourceConfig(source, IngestionTrigger.Manual, maxRemovals).flatTap { result =>
             IO.realTimeInstant.flatMap { now =>
               status.update(s => s.copy(lastRun = Some(now), lastResults = config.sources.flatMap { other =>
                 if (other.name == source.name) Some(result) else s.lastResults.find(_.sourceName == other.name)
@@ -222,7 +227,7 @@ class IngestionService(
   /**
    * Run ingestion from a specific source configuration.
    */
-  private def runSourceConfig(source: SourceConfig, maxRemovals: Option[Int] = None): IO[IngestionResult] =
+  private def runSourceConfig(source: SourceConfig, trigger: IngestionTrigger, maxRemovals: Option[Int] = None): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
       val run = source match {
         case dir: DirectorySourceConfig =>
@@ -249,7 +254,41 @@ class IngestionService(
             removalLimit = s3.removalLimit, maxRemovals = maxRemovals
           )
       }
-      reporting(source.name, source.name)(run.handleError(failedResult(source.name, sourceTypeOf(source), startTime)))
+      reporting(source.name, source.name)(recorded(source.name, sourceTypeOf(source), trigger)(
+        run.handleError(failedResult(source.name, sourceTypeOf(source), startTime))
+      ))
+    }
+
+  /**
+   * Record `run` in the history: its start, if its lock is held, and how it ended. What cannot be written is logged.
+   * If that was the start, the whole run is written at its end. If it was the end, the run is shown as interrupted.
+   */
+  private def recorded(sourceId: String, sourceType: String, trigger: IngestionTrigger, locked: Boolean = true)(
+    run: IO[IngestionResult]
+  ): IO[IngestionResult] =
+    history.fold(run) { h =>
+      def warn(what: String)(e: Throwable): IO[Unit] =
+        IO(logger.warn(s"Could not write to the ingestion history that the run of '$sourceId' $what: ${e.getMessage}"))
+      // The end must follow the start, also when the run is cancelled in between
+      IO.uncancelable { poll =>
+        for {
+          began <- IO.monotonic
+          id <- if (locked) h.started(sourceId, sourceType, trigger).map(Some(_)).handleErrorWith(warn("started")(_).as(None)) else IO.none
+          result <- poll(run).guaranteeCase { outcome =>
+            for {
+              end <- outcome match {
+                case cats.effect.Outcome.Succeeded(result) => result.map(IngestionHistory.RunEnd.of(sourceId, _))
+                case cats.effect.Outcome.Errored(e) => IO.pure(IngestionHistory.RunEnd.failed(sourceId, e.getMessage))
+                case cats.effect.Outcome.Canceled() => IO.pure(IngestionHistory.RunEnd.cancelled)
+              }
+              now <- IO.monotonic
+              write = id.fold(h.add(sourceId, sourceType, trigger, now - began, end))(h.ended(_, end))
+              // Once more, as the first can fail on a connection that broke during the run
+              _ <- write.handleErrorWith(_ => IO.sleep(1.second) *> write).handleErrorWith(warn(s"ended (${end.state})"))
+            } yield ()
+          }
+        } yield result
+      }
     }
 
   /**
@@ -595,7 +634,9 @@ class IngestionService(
           val sourceId = s"api:directory:${loader.path.toAbsolutePath.normalize}"
           clusterExclusively(Seq(sourceId)) {
             reporting(path, ApiDirectoryLabel) {
-              syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+              recorded(sourceId, "directory", IngestionTrigger.Manual)(
+                syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+              )
             }
           }
       }
@@ -603,7 +644,8 @@ class IngestionService(
 
   /**
    * Ingest URLs (one-shot). Unchanged pages are not re-embedded; nothing is removed. Not
-   * coordinated with other runs: it only upserts, so overlapping URL ingests are harmless.
+   * coordinated with other runs: it only upserts, so overlapping URL ingests are harmless. Without a
+   * lock nobody could tell whether it is still running, so the history has it only once it ended.
    */
   def ingestUrls(
     urls: Seq[String],
@@ -617,7 +659,9 @@ class IngestionService(
           IO.raiseError(IngestionRequestRejected(s"URL '${UrlPolicy.maskSecrets(url).take(UrlPolicy.MaxUrlLength)}' refused: $reason"))
         }
         loader = UrlLoader(urls = urls, metadata = metadata + ("source" -> "api"), urlPolicy = urlPolicy)
-        result <- reporting("url-ingest", ApiUrlSource)(syncSource(ApiUrlSource, "url-ingest", "url", loader, removeUnlisted = false, startTime))
+        result <- reporting("url-ingest", ApiUrlSource)(recorded(ApiUrlSource, "url", IngestionTrigger.Manual, locked = false)(
+          syncSource(ApiUrlSource, "url-ingest", "url", loader, removeUnlisted = false, startTime)
+        ))
       } yield result
     }
 
@@ -673,9 +717,45 @@ class IngestionService(
   }
 
   /**
-   * Get current ingestion status.
+   * Whether a configured source is being run, and the last result of each: on any instance, from the history.
+   * The next scheduled run is this instance's.
    */
-  def getStatus: IO[IngestionStatus] = status.get
+  def getStatus: IO[IngestionStatus] = status.get.flatMap { own =>
+    history.fold(IO.pure(own)) { h =>
+      val names = config.sources.map(_.name)
+      // In this order, a run that is no longer in progress has its result
+      (h.running(names), h.latest(names)).mapN { (running, runs) =>
+        own.copy(running = running, lastRun = runs.flatMap(_.endedAt).maxOption, lastResults = runs.map(toResult))
+      }
+    }
+  }
+
+  private def toResult(run: IngestionRun): IngestionResult = IngestionResult(
+    sourceName = run.source,
+    sourceType = run.sourceType,
+    documentsAdded = run.documentsAdded.getOrElse(0),
+    documentsUpdated = run.documentsUpdated.getOrElse(0),
+    documentsDeleted = run.documentsDeleted.getOrElse(0),
+    documentsUnchanged = run.documentsUnchanged.getOrElse(0),
+    documentsFailed = run.documentsFailed.getOrElse(0),
+    startTime = run.startedAt,
+    endTime = run.endedAt.getOrElse(run.startedAt),
+    error = run.error,
+    removalsHeldBack = run.removalsHeldBack.getOrElse(0),
+    removalsHeldBackReason = run.removalsHeldBackReason
+  )
+
+  /** A page of the history, of one source (configured or not) or all, newest first, and how many runs there are. */
+  def listRuns(source: Option[String], limit: Int, offset: Int): IO[(Seq[IngestionRun], Int)] =
+    history.fold(IO.pure((Seq.empty[IngestionRun], 0)))(_.list(source, limit, offset))
+
+  /** Read from the history what the metrics show of the last success of each source, whichever instance ran it. */
+  def refreshMetrics: IO[Unit] =
+    (metrics, history).tupled.traverse_ { case (m, h) =>
+      h.latest(config.sources.map(_.name), succeeded = true).flatMap(_.traverse_ { run =>
+        m.ingestionSucceeded(run.source, run.endedAt.getOrElse(run.startedAt), run.removalsHeldBack.getOrElse(0))
+      }).handleErrorWith(e => IO(logger.warn(s"Could not read the ingestion history for the metrics, keeping the last values: ${e.getMessage}")))
+    }
 
   /**
    * List configured sources.
@@ -700,9 +780,10 @@ object IngestionService {
     config: IngestionConfig,
     listener: IngestionEvent => IO[Unit] = _ => IO.unit,
     lock: IngestionLock = IngestionLock.none,
-    metrics: Option[AppMetrics] = None
+    metrics: Option[AppMetrics] = None,
+    history: Option[IngestionHistory] = None
   ): IngestionService =
-    new IngestionService(ragService, config, listener, lock, metrics)
+    new IngestionService(ragService, config, listener, lock, metrics, history)
 
   /**
    * The S3 loader for a source. Static credentials, when configured, are passed to the same

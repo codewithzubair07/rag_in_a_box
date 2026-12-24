@@ -79,5 +79,5 @@ object IngestionScheduler {
 
   /** Run `ingestionService`'s sources on `schedule`. */
   def apply(ingestionService: IngestionService, schedule: IngestionSchedule): IngestionScheduler =
-    new IngestionScheduler(ingestionService.runAll(), ingestionService.recordNextRun, schedule)
+    new IngestionScheduler(ingestionService.runAll(IngestionTrigger.Schedule), ingestionService.recordNextRun, schedule)
 }
