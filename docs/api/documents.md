@@ -89,7 +89,9 @@ embedding provider is down, the document is accepted all the same: the status is
 
 - Until then, a search can still find the **previous version**, for callers who may read both that version and the new one.
   After a move to another collection, or if readers were taken away, it finds neither version.
-- Sending the same document again tries at once. It answers `200` with the action `unchanged` if that works, and else `202`.
+- Sending the same document again tries at once. It answers `200` with the action `unchanged` if that works, and else `202`. It is also `202` if the server is
+  indexing the document in the background at this moment.
+- If the provider limits the rate, the document waits without an `indexingError`, as it has not failed.
 - What is wrong with the request (invalid fields, an unknown collection, a text that is too long) is refused with
   `400` before anything is stored.
 - A document that the embedding provider refuses every time is kept too, and tried a few times a day.

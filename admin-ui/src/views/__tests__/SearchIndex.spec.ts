@@ -11,7 +11,8 @@ vi.mock('@/api/searchIndex', () => ({
   pauseRebuild: vi.fn(),
   resumeRebuild: vi.fn(),
   activateIndex: vi.fn(),
-  removeIndex: vi.fn()
+  removeIndex: vi.fn(),
+  retryFailed: vi.fn()
 }))
 
 import * as indexApi from '@/api/searchIndex'
@@ -138,6 +139,19 @@ describe('Search Index view', () => {
       await flushPromises()
       expect(button('Send the documents and rebuild')).toBeUndefined()
     })
+  })
+
+  it('tries one failed document or all again, and shows why it could not', async () => {
+    await mountWith(index(1, 'active', { waiting: 2, failed: 2, failures: ['a', 'b'].map((documentId) => ({ documentId, error: 'EmbeddingError (400)' })) }))
+    await wrapper.get('[aria-label="Try b again"]').trigger('click')
+    await flushPromises()
+    expect(api.retryFailed).toHaveBeenLastCalledWith(1, 'b')
+    expect(api.getIndexes).toHaveBeenCalledTimes(2)
+
+    api.retryFailed.mockRejectedValue(conflict('is being indexed now'))
+    await click('Try all again now')
+    expect(api.retryFailed).toHaveBeenLastCalledWith(1, undefined)
+    expect(wrapper.text()).toContain('is being indexed now')
   })
 
   describe('while an index is built', () => {

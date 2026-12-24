@@ -280,7 +280,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
     )
     ragService(db).use { service =>
       IO {
-        val results = IngestionService(service, ingestion).runAll().unsafeRunSync()
+        val results = (IngestionService(service, ingestion).runAll() <* finishWaiting(service)).unsafeRunSync()
         results.map(r => (r.error, r.documentsAdded)) shouldBe Seq((None, 1))
 
         val found = service.searchWithPermissions(solarQuery, anonymous, "*", Some(5)).unsafeRunSync().results

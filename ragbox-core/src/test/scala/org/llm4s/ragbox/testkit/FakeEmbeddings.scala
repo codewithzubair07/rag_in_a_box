@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.testkit
 
-import org.llm4s.error.{ConfigurationError, EmbeddingError}
+import org.llm4s.error.{ConfigurationError, EmbeddingError, LLMError}
 import org.llm4s.llmconnect.config.EmbeddingProviderConfig
 import org.llm4s.llmconnect.model.{EmbeddingRequest, EmbeddingResponse, EmbeddingUsage}
 import org.llm4s.llmconnect.provider.EmbeddingProvider
@@ -46,6 +46,9 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   /** The HTTP status failing calls report; None as when the provider is not reached. */
   @volatile var failingStatus: Option[String] = None
 
+  /** What failing calls answer instead of the [[failingStatus]], such as a rate limit with the delay the provider asks for. */
+  @volatile var failingWith: Option[LLMError] = None
+
   /** Where texts were sent, as provider id and base URL. */
   val sentTo: scala.collection.concurrent.TrieMap[(String, String), Unit] = scala.collection.concurrent.TrieMap.empty
 
@@ -54,7 +57,7 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
 
   private final class Provider(config: EmbeddingProviderConfig) extends EmbeddingProvider {
     override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing || failingModel(request.model.name.asString) || request.input.exists(failingOn)) {
-      Left(EmbeddingError(failingStatus, "fake embedding provider down", Descriptor.id))
+      Left(failingWith.getOrElse(EmbeddingError(failingStatus, "fake embedding provider down", Descriptor.id)))
     } else {
       embedded.addAndGet(request.input.size)
       sentTo.update((config.providerId.asString, config.baseUrl.asUrl), ())

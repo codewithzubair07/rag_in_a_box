@@ -17,6 +17,7 @@ async function lastRunId(request: APIRequestContext): Promise<number> {
 
 test.describe('Ingestion', () => {
   test('sets a schedule, pauses, resumes, runs a source, and shows the run in the history', async ({ page, request }) => {
+    test.setTimeout(90_000)
     await asConfigured(request)
     const before = await lastRunId(request)
 
@@ -49,6 +50,9 @@ test.describe('Ingestion', () => {
       const run = page.getByTestId(`run-${id}`)
       await expect(run).toContainText('Succeeded')
       await expect(run).toContainText('On request')
+
+      // What the run stored is indexed after it. Another test's outage can hold that up for some seconds
+      await expect(source).not.toContainText('To be indexed', { timeout: 60_000 })
 
       await source.getByRole('button', { name: `Schedule of ${SOURCE}` }).click()
       await dialog.getByRole('button', { name: 'Use the configured one' }).click()

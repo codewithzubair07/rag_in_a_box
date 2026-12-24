@@ -139,7 +139,7 @@ object VectorIndex {
 
     /**
      * shortcut: a search that loses chunks here returns fewer than `topK`, though others may match; search for more
-     * when indexing runs later than the write and this is no longer rare.
+     * when this is no longer rare. It is, as a write that is not indexed at once deletes the vectors that would be left out.
      */
     private def checked[A](auth: UserAuthorization, found: Seq[A])(id: A => String, metadata: A => Map[String, String]): Seq[A] =
       if (found.isEmpty) found

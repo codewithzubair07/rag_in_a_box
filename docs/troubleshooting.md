@@ -272,8 +272,10 @@ curl -H "Authorization: Bearer $API_KEY" http://localhost:8080/api/v1/documents/
 - **`404`**: it was never accepted, or it was deleted. Send it again.
 - **`"indexed": false`**: it is stored, but not searchable yet. `waitingSince` says since when, and `indexingError` why the last
   attempt failed. The server tries again by itself, at least every 10 minutes (every 6 hours if the provider refused this
-  document). To try at once, send the same document again. Typical reasons:
-  - `EmbeddingError (401)` or `(429)`: the embedding provider's key or its limits
+  document). To try at once, send the same document again, or use *Try again* on the admin UI's *Search Index* page. Without an `indexingError` it
+  has not failed: it waits for its turn after an ingestion run, or because the provider limits the rate (429). The log then says
+  `Indexing the waiting documents pauses`, and why. A used-up quota can look the same. Typical errors:
+  - `EmbeddingError (401)`: the embedding provider's key
   - `NetworkError`, `TimeoutError`: the provider cannot be reached
   - `EmbeddingError (400)`: the provider refuses the text. Often another chunk size helps; then send the document again
   - `the index needs …, which cannot be used` or `it is not known which embedding model …`: see [below](#other-embedding-model)

@@ -477,6 +477,10 @@ export interface IngestionSource {
   lastRun: IngestionRun | null
   /** null if the source is disabled */
   schedule: SourceSchedule | null
+  /** Stored, but not indexed yet */
+  documentsWaiting: number
+  /** Those of the waiting ones that could not be indexed so far */
+  documentsFailed: number
 }
 
 export interface IngestionStatus {

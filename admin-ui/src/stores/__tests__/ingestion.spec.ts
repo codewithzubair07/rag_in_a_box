@@ -33,6 +33,7 @@ describe('ingestion store', () => {
   it.each([
     ['runs', source(true), 3],
     ['waits', source(false, { waiting: true }), 3],
+    ['has documents to index', { ...source(false), documentsWaiting: 1 }, 3],
     ['is idle', source(false, { waiting: false }), 1]
   ])('when a source %s, it refreshes as often as that needs', async (_, state, refreshes) => {
     getStatus.mockResolvedValue(status(state))

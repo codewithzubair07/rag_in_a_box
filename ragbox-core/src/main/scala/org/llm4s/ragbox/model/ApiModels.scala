@@ -509,7 +509,7 @@ final case class UrlIngestRequest(
 ) derives Codec.AsObject
 
 /**
- * Response from an ingestion operation.
+ * Response from an ingestion operation. The documents added and updated are stored; they are indexed in the background.
  */
 final case class IngestResponse(
   sourceName: String,
@@ -536,7 +536,9 @@ final case class SourceInfo(
   config: Map[String, String],
   running: Boolean = false,
   lastRun: Option[IngestionRun] = None, // Not one in progress
-  schedule: Option[SourceScheduleInfo] = None // None if the source is disabled
+  schedule: Option[SourceScheduleInfo] = None, // None if the source is disabled
+  documentsWaiting: Long = 0, // Stored, but not indexed yet
+  documentsFailed: Long = 0 // Those of them that could not be indexed so far
 ) derives Codec.AsObject
 
 /**
@@ -583,7 +585,8 @@ final case class IngestionStatusResponse(
  * @param trigger `schedule`, `startup`, `manual` or `manual_all`
  * @param state   one of the states in the companion
  * @param endedAt None while it runs, and if it was interrupted
- * @param documentsAdded this and the other counts are None unless the run reached its end
+ * @param documentsAdded this and the other counts are None unless the run reached its end. They count what was stored: whether that is
+ *                       indexed yet is in [[SourceInfo]]
  */
 final case class IngestionRun(
   id: Long,

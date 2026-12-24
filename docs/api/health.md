@@ -188,9 +188,12 @@ A series with labels appears when there is something to report: `llm4s_*` with t
 - **Read in the background.** A scrape runs no count queries. Each server reads the index's size and
   its readiness every 30 seconds; until the first time, shortly after the start, those metrics are
   missing. If they stop being read, `ragbox_stats_last_refresh_timestamp_seconds` stops too.
-- **Waiting documents.** One that waits for a few seconds is normal. If the oldest waits longer, the embedding provider or the
-  database is failing: `GET /api/v1/documents/{id}` tells administrators why (`indexingError`), and the log has it too.
-  Suggested alert: `max(ragbox_documents_oldest_waiting_seconds) > 900`. Every server counts the same documents, so do not add them up.
+- **Waiting documents.** After a run of an ingestion source, all that it stored waits until the server has indexed it. That can take
+  long after a large run, and is normal while `ragbox_documents_waiting` goes down. If it does not, or
+  `ragbox_index_documents{state="active",status="failed"}` is not 0, the embedding provider or the database is failing or limits the rate:
+  `GET /api/v1/index` tells administrators which documents failed and why, and the log has it too.
+  Suggested alert: `max(ragbox_documents_oldest_waiting_seconds) > 900`, or longer than your largest run takes to be indexed. Every server counts the
+  same documents, so do not add them up.
 - **`collection`** has the 100 collections with the most documents. The others are added up as
   `(other)`, which cannot be a collection's name.
 - **`route`** is the route's template, such as `/api/v1/documents/{id}`, never the path itself. A

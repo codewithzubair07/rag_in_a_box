@@ -208,7 +208,9 @@ object IngestionRoutes {
         paused = s.paused,
         nextRun = s.nextDue,
         waiting = s.waiting.isDefined
-      )
+      ),
+      documentsWaiting = state.fold(0L)(_.backlog.waiting),
+      documentsFailed = state.fold(0L)(_.backlog.failed)
     )
   }
 

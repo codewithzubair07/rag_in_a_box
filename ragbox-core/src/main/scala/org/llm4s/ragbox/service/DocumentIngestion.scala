@@ -1,10 +1,10 @@
 package org.llm4s.ragbox.service
 
-import cats.effect.IO
-import cats.effect.std.Supervisor
+import cats.effect.{IO, Poll, Ref}
+import cats.effect.std.{Semaphore, Supervisor}
 import cats.syntax.all._
 import org.llm4s.chunking.{ChunkMetadata, DocumentChunk}
-import org.llm4s.error.{ContentFilteredError, ContextLengthError, InvalidInputError, ValidationError}
+import org.llm4s.error.{ContentFilteredError, ContextLengthError, InvalidInputError, RateLimitError, ValidationError}
 import org.llm4s.extract.TikaDocumentExtractor
 import org.llm4s.rag.permissions._
 import org.llm4s.rag.permissions.pg.PgSchemaManager
@@ -42,15 +42,16 @@ import scala.util.Using
  * '''Stored first, then indexed.''' A write stores the document in the registry, in one transaction: its text,
  * metadata, collection, readers, hash and a new revision. From then on that is the document. The request goes on to
  * index it, from what was stored: the vectors, the chunk store, and last the record that this revision is indexed. If
- * that fails or stops anywhere, the document waits, and [[indexWaiting]] indexes it later, on any server. Deleting is
- * the same the other way round: the entry and the text go first, then the vectors and chunks.
+ * that fails or stops anywhere, the document waits, and [[indexWaiting]] indexes it later, on any server. A source's run
+ * only stores its documents, and leaves all of them to [[indexWaiting]]. Deleting is the same the other way round: the entry and
+ * the text go first, then the vectors and chunks, at once also in a run.
  *
  * '''Several indexes.''' While an index is rebuilt ([[IndexRebuild]]), and after the switch, there is more than one. A request only
  * writes to the active one. In the others the document waits, whichever server wrote or deleted it (a trigger on
  * `document_registry`), until [[indexWaiting]] has caught up. They get their recorded default chunking, the active one the current.
  *
  * '''Access while a document waits.''' Its vectors can be those of an older version, which searches return only to who
- * may read both that version and the stored one ([[org.llm4s.ragbox.db.VectorIndex.forSearches]]). If indexing fails,
+ * may read both that version and the stored one ([[org.llm4s.ragbox.db.VectorIndex.forSearches]]). If indexing fails, or is left for later,
  * vectors that admit anyone whom the document does not are deleted (see [[withdrawVectors]]). A document whose id was deleted before is
  * found only once it is indexed, as the vectors can still be the deleted one's.
  *
@@ -68,6 +69,10 @@ import scala.util.Using
  * point, and the private steps it calls take none (the lock is not reentrant). What a caller decided
  * before the lock was taken, such as that the document may be written, is checked again under it
  * (see [[DocumentCheck]]). [[clearAll]] runs while no document is written at all.
+ *
+ * [[indexWaiting]] embeds without this lock, so that no write waits for the provider. Its claim on the document
+ * (`DocumentRegistry.claim`) keeps others from embedding the same revision, and a write in the meantime changes the
+ * revision, so that it finds out before it writes the vectors.
  */
 final class DocumentIngestion(
   config: AppConfig,
@@ -135,7 +140,7 @@ final class DocumentIngestion(
 
   /** Do `work` on the active index. If it fails, the document waits. */
   private def inActive[A](documentId: String)(work: IndexRecord => IO[A]): IO[Option[A]] =
-    pipelines.active.flatMap(on => work(on).map(Option(_)).handleErrorWith(indexingFailed(on, documentId, _).as(None)))
+    pipelines.active.flatMap(on => work(on).map(Option(_)).handleErrorWith(retryLater(on, documentId, _).as(None)))
       // Not even the index could be read. It waits already, and is due
       .handleErrorWith(warn(documentId, "waits, but the failure could not be recorded")(_).as(None))
 
@@ -174,6 +179,8 @@ final class DocumentIngestion(
    * not re-embedded - also after a restart. The owner is what lets a source's sync remove only
    * its own documents (see [[listSourceDocumentIds]]).
    *
+   * The document is only stored, and [[indexWaiting]] indexes it.
+   *
    * @param outdated whether the stored metadata must be replaced: the document is then indexed again
    *                 even if its content is unchanged
    */
@@ -185,7 +192,7 @@ final class DocumentIngestion(
     outdated: Map[String, String] => Boolean = _ => false
   ): IO[DocumentUpsertResponse] =
     upsertWithPermissions(
-      metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata, sourceId = Some(sourceId), outdated = outdated
+      metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata, sourceId = Some(sourceId), outdated = outdated, fromRun = true
     )
 
   /** IDs of the documents an ingestion source owns. */
@@ -195,7 +202,7 @@ final class DocumentIngestion(
   /**
    * Chunk a document once, with the chunking its collection and file name resolve to (see
    * [[effectiveChunking]]), on the blocking pool (the semantic chunker calls the embedding
-   * provider).
+   * provider, for which a shutdown does not wait).
    */
   private def chunkContent(
     documentId: String,
@@ -207,7 +214,7 @@ final class DocumentIngestion(
     for {
       effective <- effectiveChunking(collection, RAGService.sourceName(documentId, metadata), on.chunking.filterNot(_ => on.isActive))
       chunker <- pipelines.chunkerFor(on, effective.strategy)
-      chunks <- IO.blocking {
+      chunks <- IO.interruptible {
         val chunks = chunker.chunk(content, RAGService.chunkingConfig(effective))
         metadata.get("filename").fold(chunks)(f => chunks.map(ch => ch.copy(metadata = ch.metadata.withSource(f))))
       }
@@ -263,7 +270,7 @@ final class DocumentIngestion(
   ): IO[DocumentUploadResponse] =
     checkTextSize(content) *> documentLock.withLock(documentId) {
       DocumentIngestion.parsePath(collectionPath).flatMap { path =>
-        storeAndIndex(path, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None).map { indexed =>
+        storeAndIndex(path, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None, fromRun = false).map { indexed =>
           DocumentUploadResponse(documentId, indexed.getOrElse(0), ingested(path, indexed), indexed.isDefined)
         }
       }
@@ -273,9 +280,9 @@ final class DocumentIngestion(
     indexed.fold(DocumentIngestion.NotIndexed)(chunks => s"Successfully indexed $chunks chunks in ${path.value}")
 
   /**
-   * Store a document in the collection `path`, and index it.
+   * Store a document in the collection `path`, and index it, unless a source's run stores it.
    *
-   * @return how many chunks were indexed, or `None` if that failed: then the document waits
+   * @return how many chunks were indexed, or `None` if the document waits
    */
   private def storeAndIndex(
     path: CollectionPath,
@@ -284,7 +291,8 @@ final class DocumentIngestion(
     metadata: Map[String, String],
     readableBy: Set[PrincipalId],
     contentHash: String,
-    sourceId: Option[String]
+    sourceId: Option[String],
+    fromRun: Boolean
   ): IO[Option[Int]] = {
     // The registry records documents in the default collection with no collection, which is
     // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
@@ -297,10 +305,15 @@ final class DocumentIngestion(
       }
       stored <- documentRegistry.store(DocumentEntry(
         documentId, contentHash, chunkCount = 0, metadata ++ collection.map("collection" -> _), collection, now, now, readableBy.map(_.value), sourceId
-      ), content)
-      indexed <- indexOrWait(stored)
+      ), content, fromRun = fromRun)
+      indexed <- if (fromRun) leaveForLater(documentId).as(None) else indexOrWait(stored)
     } yield indexed
   }
+
+  /** A stored document waits, without the vectors that nobody may find any more: a search would find them instead of others, and leave them out. */
+  private def leaveForLater(documentId: String): IO[Unit] = inActive(documentId)(on =>
+    withdrawVectors(on, documentId).flatMap(IO.whenA(_)(documentRegistry.retryLater(on.id, documentId, None, Duration.Zero, nothingIndexed = true)))
+  ).void
 
   private def indexOrWait(document: StoredDocument): IO[Option[Int]] =
     inActive(document.entry.documentId)(on => embedded(on, document).flatMap(write(on, document, _)))
@@ -332,8 +345,8 @@ final class DocumentIngestion(
     val documentId = entry.documentId
     for {
       path <- DocumentIngestion.parsePath(entry.collection.getOrElse(DefaultCollection))
+      _ <- pipelines.requireSameModel(on)
       _ <- pipelines.index.filter(_ => on.isActive).traverse_(_.followChunking(on))
-      // Of the active index, only if the lock was lost
       _ <- documentRegistry.get(documentId).flatMap(now => IO.raiseUnless(now.exists(_.revision == entry.revision))(changed(documentId)))
       ids <- blockingResult(pipelines.searchIndex(on).moveDocument(path, documentId, chunks.map(_._2), entry.metadata, entry.readableBy.map(PrincipalId(_))))
       _ <- chunkStore.store(on.id, documentId, chunkInfos(documentId, entry.collection, chunks.map(_._1), ids))
@@ -345,14 +358,17 @@ final class DocumentIngestion(
   private def warn(documentId: String, what: String)(e: Throwable): IO[Unit] =
     IO(DocumentIngestion.failures.warn(s"Document '${UrlPolicy.maskDocumentId(documentId)}' $what: ${DocumentIngestion.forLog(documentId, e)}")).void
 
-  /** What could not be indexed, or deleted, waits for the next attempt. */
-  private def indexingFailed(on: IndexRecord, documentId: String, error: Throwable): IO[Unit] = {
-    val reason = DocumentIngestion.describe(error)
-    val maxDelay = if (DocumentIngestion.isOwnFault(error)) DocumentIngestion.MaxDelayOfDocument else DocumentIngestion.MaxDelay
+  /** What could not be indexed, or deleted, waits for the next attempt. The provider's rate limit is no failure of the document. */
+  private def retryLater(on: IndexRecord, documentId: String, error: Throwable): IO[Unit] = {
+    val limited = DocumentIngestion.isRateLimit(error)
+    val delay =
+      if (limited) DocumentIngestion.retryAfter(error).getOrElse(DocumentIngestion.RateLimitDelay)
+      else if (DocumentIngestion.isOwnFault(error)) DocumentIngestion.MaxDelayOfDocument
+      else DocumentIngestion.MaxDelay
     val where = if (on.isActive) "" else s" in the ${on.state} index ${on.id}"
     warn(documentId, s"could not be indexed$where, and will be tried again")(error) *>
       withdrawVectors(on, documentId).handleErrorWith(warn(documentId, s"may have outdated vectors$where, which could not be deleted")(_).as(false))
-        .flatMap(documentRegistry.indexingFailed(on.id, documentId, reason, maxDelay, _))
+        .flatMap(documentRegistry.retryLater(on.id, documentId, Option.unless(limited)(DocumentIngestion.describe(error)), delay, _))
         // It waits already, and is due
         .handleErrorWith(warn(documentId, "waits, but the failure could not be recorded"))
   }
@@ -384,100 +400,121 @@ final class DocumentIngestion(
       ))
     }
 
-  // Whether the last round on the active index met an outage. Otherwise the other indexes wait while anything is due in it
+  // Whether the active index's work pauses for an outage. Otherwise the other indexes wait while anything is due in it
   @volatile private var activeInOutage = false
 
+  /** How many documents are indexed at once in an index. Writing one takes a connection to the database, so not more than there are. */
+  private val parallel: Int = math.min(config.documents.maxConcurrentIndexing, config.database.poolSize)
+
   /**
-   * Index what waits, forever, in every index: documents whose indexing failed or was interrupted, or that were written
-   * while the index was not the active one, and the vectors of deleted ones. Every server does this. They share the work, as
-   * each document is skipped by those that do not get its lock, or its claim.
+   * Index what waits, forever, in every index: what a source's run stored, documents whose indexing failed or was
+   * interrupted, or that were written while the index was not the active one, and the vectors of deleted ones. Every server does this.
+   * They share the work, as each document is skipped by those that do not get its claim.
    *
-   * One document at a time in each index. A failure that is not due to the document itself ends the round, so that an outage
-   * of the provider costs one call each time, after a pause that doubles. Each index has its own pause.
+   * Up to [[parallel]] documents at a time in each index. After a failure that is not due to the document itself, the index's work pauses, and
+   * then goes on with a single document, so that an outage or a rate limit of the provider costs few calls: the pause doubles each time, or is
+   * what the provider asked for. Each index has its own pause.
    *
    * @param switched makes an index that is being built and has nothing due the active one, if nothing waits in it
    */
   def indexWaiting(poll: FiniteDuration, pause: FiniteDuration, switched: IndexRecord => IO[Boolean]): IO[Nothing] = {
     /** Until the index is removed. */
-    def keepUp(id: Int, outages: Int): IO[Unit] = {
-      val round: IO[Option[Boolean]] = pipelines.indexes.map(_.find(_.id == id)).flatMap(_.traverse { on =>
-        if (on.isActive) pipelines.index.traverse_(_.report) *>
-          documentRegistry.due(id, DocumentIngestion.BatchSize).flatMap(ids => attemptEach(on, ids.toList, progress = false)) <*
-          IO { activeInOutage = false }
-        else pipelines.index.fold(IO.pure(false))(attemptNext(on, _, switched))
-      })
-      round.attempt.flatMap {
-        case Right(None) => IO.unit
-        case Right(Some(progress)) => IO.unlessA(progress)(IO.sleep(poll)) *> keepUp(id, 0)
-        case Left(e) =>
-          pipelines.indexes.map(_.find(_.id == id)).handleError(_ => None).flatMap(on => IO.whenA(on.exists(_.isActive))(IO { activeInOutage = true })) *>
-            IO(DocumentIngestion.failures.warn(s"Indexing the waiting documents pauses: ${DocumentIngestion.forLog("", e)}")) *>
-            IO.sleep((pause * (1L << math.min(outages, 10))).min(DocumentIngestion.MaxPause)) *> keepUp(id, outages + 1)
+    def keepUp(id: Int): IO[Unit] = (Semaphore[IO](parallel.toLong), Ref[IO].of(Option.empty[Throwable])).flatMapN { (free, failure) =>
+      val othersEnd = free.acquireN(parallel.toLong) *> free.releaseN(parallel.toLong)
+      Supervisor[IO].use { workers =>
+        def alone(work: IO[Unit], poll: Poll[IO]): IO[Unit] = poll(work)
+        // The permit is there, as only this takes any
+        def besideOthers(work: IO[Unit], poll: Poll[IO]): IO[Unit] = free.acquire *> workers.supervise(
+          work.handleErrorWith(e => failure.set(Some(e))).guarantee(free.release)
+        ).void
+        def rounds(outages: Int, turn: Int): IO[Unit] = {
+          def next(start: (IO[Unit], Poll[IO]) => IO[Unit]) = pipelines.indexes.map(_.find(_.id == id)).flatMap(_.traverse { on =>
+            startNext(on, turn, switched)(start) <* IO.whenA(on.isActive)(IO { activeInOutage = false })
+          })
+          val round =
+            if (outages > 0) next(alone)
+            else free.permit.surround(failure.get).flatMap(_.traverse_(IO.raiseError)) *> next(besideOthers)
+          round.attempt.flatMap {
+            case Right(None) => othersEnd
+            case Right(Some(started)) => IO.unlessA(started)(IO.sleep(poll)) *> rounds(0, turn + 1)
+            case Left(e) =>
+              pipelines.indexes.map(_.find(_.id == id)).handleError(_ => None).flatMap(on => IO.whenA(on.exists(_.isActive))(IO { activeInOutage = true })) *>
+                IO(DocumentIngestion.failures.warn(s"Indexing the waiting documents pauses: ${DocumentIngestion.forLog("", e)}")) *>
+                othersEnd *> failure.set(None) *>
+                IO.sleep(DocumentIngestion.retryAfter(e).fold((pause * (1L << math.min(outages, 10))).min(DocumentIngestion.MaxPause))(_.max(pause))) *>
+                rounds(outages + 1, turn)
+          }
+        }
+        rounds(0, 0)
       }
     }
     Supervisor[IO].use { supervisor =>
       def start(running: Set[Int]): IO[Nothing] = pipelines.indexes.map(_.map(_.id).toSet).handleError(_ => running).flatMap { now =>
-        (now -- running).toList.traverse_(id => supervisor.supervise(keepUp(id, 0))) *> IO.sleep(poll) *> start(now)
+        (now -- running).toList.traverse_(id => supervisor.supervise(keepUp(id))) *> IO.sleep(poll) *> start(now)
       }
       start(Set.empty)
     }
   }
 
-  /** @return whether anything was indexed or deleted; fails with an error that others would meet too */
-  private def attemptEach(on: IndexRecord, documentIds: List[String], progress: Boolean): IO[Boolean] = documentIds match {
-    case Nil => IO.pure(progress)
-    case id :: rest => documentLock.tryLock(id)(finish(on, id)).flatMap {
-      case Some(Left(e)) if !DocumentIngestion.isOwnFault(e) => if (progress) IO.pure(false) else IO.raiseError(e)
-      case done => attemptEach(on, rest, progress || done.exists(_.contains(true)))
-    }
+  /**
+   * Take the next document of an index, and `start` to bring it up to date.
+   *
+   * @return whether there was one, or the index became the active one
+   */
+  private def startNext(on: IndexRecord, turn: Int, switched: IndexRecord => IO[Boolean])(start: (IO[Unit], Poll[IO]) => IO[Unit]): IO[Boolean] = {
+    // It has no text of a document, and is all that is needed to delete
+    val onlyDeleted = !on.isActive && pipelines.index.exists(_.embedding(on).isLeft)
+    // What the runs stored waits for the others, but gets every fourth turn, so that it is never held up for good
+    val due = documentRegistry.due(on.id, DocumentIngestion.BatchSize, changesFirst = turn % 4 != 3, onlyDeleted)
+    // A request that writes the document holds its lock until it is indexed, as do servers of earlier versions that index what waits
+    def take(ids: List[String]): IO[Option[(String, Instant)]] =
+      ids.collectFirstSomeM(id => documentLock.tryLock(id)(documentRegistry.claim(on.id, id)).map(_.flatten.map(id -> _)))
+    val activeFirst = if (on.isActive || activeInOutage) IO.pure(false) else pipelines.index.existsM(_.records.activeIsBehind)
+    IO.whenA(on.isActive)(pipelines.index.traverse_(_.report)) *>
+      (if (on.paused) IO.pure(true) else activeFirst).ifM(IO.pure(false), IO.uncancelable { poll =>
+        due.flatMap(ids => take(ids.toList)).flatMap {
+          case Some((id, claim)) => Ref[IO].of(claim).flatMap(held => start(bringUpToDate(on, id, held), poll)).as(true)
+          case None => if (on.state == IndexRecord.Building) poll(switched(on)) else IO.pure(false)
+        }
+      })
   }
 
-  /** Under the document's lock: index it, or delete what is left of it, if that is still due. */
-  private def finish(on: IndexRecord, documentId: String): IO[Either[Throwable, Boolean]] = {
+  /**
+   * Index a claimed document, or delete what is left of it. Fails with an error that others would meet too.
+   *
+   * It is embedded without its lock, so that no request ever waits for the provider here. What was written meanwhile is found by its
+   * revision, and is due again.
+   */
+  private def bringUpToDate(on: IndexRecord, documentId: String, held: Ref[IO, Instant]): IO[Unit] = {
+    // Registered again by a server of an earlier version whose write then stopped
+    def isLeftover(entry: DocumentEntry) = entry.contentHash == DocumentIngestion.IncompleteHash && entry.revision.isEmpty
     val work = documentRegistry.get(documentId).flatMap {
-      case None => deleteIndexed(on, documentId)
-      // Registered again by a server of an earlier version whose write then stopped
-      case Some(entry) if entry.contentHash == DocumentIngestion.IncompleteHash && entry.revision.isEmpty =>
-        documentRegistry.remove(documentId) *> deleteIndexed(on, documentId)
-      case Some(_) => stored(documentId).flatMap(document => embedded(on, document).flatMap(write(on, document, _)).void)
+      case Some(entry) if !isLeftover(entry) => stored(documentId).flatMap(document =>
+        embedded(on, document).flatMap(chunks => documentLock.withLock(documentId)(write(on, document, chunks))).void)
+      case _ => documentLock.withLock(documentId)(documentRegistry.get(documentId).flatMap {
+        case Some(entry) if !isLeftover(entry) => IO.unit
+        case left => left.traverse_(_ => documentRegistry.remove(documentId)) *> deleteIndexed(on, documentId)
+      })
     }
-    documentRegistry.due(on.id, 1, Some(documentId)).flatMap { due =>
-      if (due.isEmpty) IO.pure(Right(false))
-      else work.as(true).attempt.flatTap(_.left.toOption.traverse_(indexingFailed(on, documentId, _)))
+    val extend = held.get.flatMap(claim => documentRegistry.claim(on.id, documentId, Some(claim))).flatMap(_.traverse_(held.set)).uncancelable
+      .handleErrorWith(warn(documentId, "may be indexed by another server too"))
+    val release = held.get.flatMap(documentRegistry.release(on.id, documentId, _))
+    def failed(e: Throwable): IO[Unit] = pipelines.indexes.map(_.exists(_.id == on.id)).flatMap {
+      // The index was removed, perhaps before these chunks were written
+      case false => chunkStore.clear(on.id)
+      // Written again meanwhile
+      case true if e.isInstanceOf[ConflictError] => release.void
+      case true =>
+        // Not if it was written again: then this says nothing about it
+        documentLock.withLock(documentId)(release.flatMap(IO.whenA(_)(retryLater(on, documentId, e)))) *> IO.raiseUnless(DocumentIngestion.isOwnFault(e))(e)
     }
+    (IO.sleep(DocumentIngestion.ExtendEvery) *> extend).foreverM.background.surround(work)
+      .handleErrorWith(failed)
+      .onCancel(release.void.handleError(_ => ()))
   }
 
   private def stored(documentId: String): IO[StoredDocument] =
     documentRegistry.stored(documentId).flatMap(_.fold(IO.raiseError(DocumentIngestion.NoText))(IO.pure))
-
-  /**
-   * Bring the next document up to date in an index that is not active. Its text is embedded without its lock, so that no request
-   * ever waits for the provider of this index: a claim keeps other servers from doing the same, and what
-   * was written meanwhile is found by its revision, and embedded again.
-   */
-  private def attemptNext(on: IndexRecord, indexes: ActiveIndex, switched: IndexRecord => IO[Boolean]): IO[Boolean] = {
-    def attempt(documentId: String): IO[Unit] = documentRegistry.get(documentId).flatMap {
-      case None => documentLock.withLock(documentId)(documentRegistry.contains(documentId).flatMap(IO.unlessA(_)(deleteIndexed(on, documentId))))
-      case Some(_) => stored(documentId).flatMap(document =>
-        embedded(on, document).flatMap(chunks => documentLock.withLock(documentId)(write(on, document, chunks))).void)
-    }
-    def failed(documentId: String)(e: Throwable): IO[Unit] = indexes.records.get(on.id).flatMap {
-      case Some(_) if !e.isInstanceOf[ConflictError] =>
-        documentLock.withLock(documentId)(indexingFailed(on, documentId, e)) *> IO.raiseUnless(DocumentIngestion.isOwnFault(e))(e)
-      // Written again meanwhile, and so due again
-      case Some(_) => IO.unit
-      // The index was removed, perhaps before these chunks were written
-      case None => chunkStore.clear(on.id)
-    }
-    // It has no text of a document, and is all that is needed to delete
-    val onlyDeleted = indexes.embedding(on).isLeft
-    val first = if (activeInOutage) IO.pure(false) else indexes.records.activeIsBehind
-    if (on.paused) IO.pure(false)
-    else first.ifM(IO.pure(false), indexes.records.claim(on.id, onlyDeleted).flatMap {
-      case Some(id) => attempt(id).handleErrorWith(failed(id)).onCancel(indexes.records.release(on.id, id).handleError(_ => ())).as(true)
-      case None => if (on.state == IndexRecord.Building) switched(on) else IO.pure(false)
-    })
-  }
 
   /**
    * Upsert a document with permission controls (idempotent create/update).
@@ -485,10 +522,12 @@ final class DocumentIngestion(
    * The document is unchanged - and not re-indexed - only when its content hash, collection and
    * access list all match the registry. Otherwise it is re-ingested, which replaces it in
    * whichever collection holds it (see [[index]]). A client that provides the hash
-   * vouches that it changes with the content. An unchanged document that waits is indexed now.
+   * vouches that it changes with the content. An unchanged document that waits is indexed now, unless a server
+   * does so already.
    *
    * @param sourceId the ingestion source upserting the document, recorded as its owner
    * @param outdated see [[upsertSourceDocument]]
+   * @param fromRun  whether a source's run writes it: then it is only stored, and [[indexWaiting]] indexes it
    */
   def upsertWithPermissions(
     collectionPath: String,
@@ -499,7 +538,8 @@ final class DocumentIngestion(
     providedHash: Option[String] = None,
     sourceId: Option[String] = None,
     check: DocumentCheck = DocumentCheck.none,
-    outdated: Map[String, String] => Boolean = _ => false
+    outdated: Map[String, String] => Boolean = _ => false,
+    fromRun: Boolean = false
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
 
@@ -511,11 +551,15 @@ final class DocumentIngestion(
       for {
         // One that an earlier version wrote may have no text yet
         _ <- if (existing.textStored) IO.unlessA(owned == existing)(documentRegistry.put(owned))
-          else documentRegistry.store(owned, content, indexed = !waits)
-        indexed <- if (waits) documentRegistry.stored(documentId).flatMap(_.flatTraverse(indexOrWait)) else IO.pure(Some(existing.chunkCount))
+          else documentRegistry.store(owned, content, indexed = !waits, fromRun = fromRun)
+        later <- if (!waits || fromRun) IO.pure(waits) else pipelines.active.flatMap(on => documentRegistry.claimed(on.id, documentId))
+        indexed <- if (!waits) IO.pure(Some(existing.chunkCount)) else if (later) IO.none
+          else documentRegistry.stored(documentId).flatMap(_.flatTraverse(indexOrWait))
       } yield DocumentUpsertResponse(
         documentId, indexed.getOrElse(0), "unchanged",
-        if (indexed.isDefined) s"Document unchanged (hash: ${contentHash.take(8)}...)" else DocumentIngestion.NotIndexed, indexed.isDefined
+        if (indexed.isDefined) s"Document unchanged (hash: ${contentHash.take(8)}...)"
+          else if (later) DocumentIngestion.IndexedLater else DocumentIngestion.NotIndexed,
+        indexed.isDefined
       )
     }
 
@@ -530,9 +574,10 @@ final class DocumentIngestion(
 
         case (path, existing) =>
           // Register the caller's hash, so the next upsert with the same hash is unchanged
-          storeAndIndex(path, documentId, content, metadata, readableBy, contentHash, sourceId).map { indexed =>
+          storeAndIndex(path, documentId, content, metadata, readableBy, contentHash, sourceId, fromRun).map { indexed =>
             DocumentUpsertResponse(
-              documentId, indexed.getOrElse(0), if (existing.isDefined) "updated" else "created", ingested(path, indexed), indexed.isDefined
+              documentId, indexed.getOrElse(0), if (existing.isDefined) "updated" else "created",
+              if (fromRun) DocumentIngestion.IndexedLater else ingested(path, indexed), indexed.isDefined
             )
           }
       }
@@ -785,8 +830,14 @@ object DocumentIngestion {
   /** What a client is told whose document is stored and waits. */
   val NotIndexed: String = "Stored, but not searchable yet: it could not be indexed now, and will be tried again"
 
-  /** How many waiting documents are read at once. */
+  /** What is said of a document that is stored, and that no request indexes. */
+  val IndexedLater: String = "Stored, but not searchable yet: it is indexed in the background"
+
+  /** How many waiting documents are read to find one that nobody else has. */
   private val BatchSize = 20
+
+  /** Several times before another server may take the document. */
+  private val ExtendEvery = DocumentRegistry.ClaimedFor / 5
 
   /** The longest time until the next attempt, and between the rounds of [[DocumentIngestion.indexWaiting]] in an outage. */
   private val MaxDelay = 10.minutes
@@ -794,6 +845,12 @@ object DocumentIngestion {
 
   /** The longest time until the next attempt if the document itself is refused: only another configuration can help. */
   private val MaxDelayOfDocument = 6.hours
+
+  /** Until a document that met a rate limit is due again, if the provider does not say when. */
+  private val RateLimitDelay = 30.seconds
+
+  /** However long the provider asks to wait. */
+  private val MaxRetryAfter = 1.hour
 
   private val NoText = InvalidRequestError("the text of this version is not stored: send the document again")
 
@@ -808,6 +865,18 @@ object DocumentIngestion {
     })
     case _: ServiceError => true
     case _ => false
+  }
+
+  /** Whether the provider refused the call only because there were too many. */
+  private def isRateLimit(error: Throwable): Boolean = error match {
+    case e: Llm4sFailure => e.error.httpStatus.contains(429) || e.error.isInstanceOf[RateLimitError]
+    case _ => false
+  }
+
+  /** The delay the provider asked for. llm4s's embedding providers do not pass it on yet: `EmbeddingError` has none. */
+  private def retryAfter(error: Throwable): Option[FiniteDuration] = error match {
+    case e: Llm4sFailure if isRateLimit(e) => e.error.retryAfter.map(_.min(MaxRetryAfter))
+    case _ => None
   }
 
   /** The error in a few words. Not its message, which can quote the document or a credential. */

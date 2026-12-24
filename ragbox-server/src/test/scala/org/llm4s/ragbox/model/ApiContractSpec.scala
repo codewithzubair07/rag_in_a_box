@@ -172,7 +172,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
   )
   private val sourceInfo = SourceInfo(
     name = "handbook", sourceType = "directory", enabled = true, config = Map("path" -> "/data"), running = false,
-    lastRun = Some(ingestionRun), schedule = Some(sourceSchedule)
+    lastRun = Some(ingestionRun), schedule = Some(sourceSchedule), documentsWaiting = 12, documentsFailed = 2
   )
 
   // --- Analytics --------------------------------------------------------------

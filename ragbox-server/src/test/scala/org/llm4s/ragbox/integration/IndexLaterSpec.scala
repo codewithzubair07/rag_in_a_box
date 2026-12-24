@@ -11,7 +11,6 @@ import org.http4s.implicits._
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.auth.Principal
 import org.llm4s.ragbox.config.DatabaseConfig
-import org.llm4s.ragbox.ingestion.{DirectorySourceConfig, IngestionConfig, IngestionService}
 import org.llm4s.ragbox.registry.DocumentEntry
 import org.llm4s.ragbox.routes.{CollectionPermissionRoutes, DocumentRoutes, VisibilityRoutes}
 import org.llm4s.ragbox.service.{DocumentIngestion, RAGService}
@@ -20,9 +19,7 @@ import org.llm4s.ragbox.testkit.TestAuth.*
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.nio.file.Files
 import java.sql.Connection
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration._
 import scala.util.Using
@@ -59,12 +56,6 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   private def user(service: RAGService, name: String): IO[PrincipalId] =
     IO.blocking(service.principals.getOrCreate(ExternalPrincipal.User(name)).fold(e => fail(e.message), identity))
-
-  /** Index what waits as a server does, until nothing does. */
-  private def finishWaiting(service: RAGService): IO[Unit] =
-    service.indexWaiting(poll = 50.millis, pause = 50.millis).background.surround(
-      (IO.sleep(20.millis) *> service.getDocumentRegistry.backlog()).iterateUntil(_.waiting == 0).timeout(30.seconds)
-    ).void
 
   private def timePasses(db: DatabaseConfig): IO[Unit] = execute(db, "UPDATE document_index SET next_attempt_at = now() WHERE waiting_since IS NOT NULL")
 
@@ -329,7 +320,8 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       _ <- IO { f.embeddings.failing = false; f.embeddings.failingOn = _ => { calls.incrementAndGet(); true } }
       // Pauses of 0.2, 0.4, 0.8, ... seconds
       _ <- f.service.indexWaiting(poll = 10.millis, pause = 200.millis).background.surround(IO.sleep(3.seconds))
-    } yield calls.get should (be >= 2 and be <= 5)
+      // Several at once at first, and then one after each pause
+    } yield calls.get should (be >= 5 and be <= 8)
   }
 
   they should "not be held up by one that the provider refuses" in withFixture { f =>
@@ -346,38 +338,6 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     } yield refused.flatMap(_.indexingError) shouldBe Some("EmbeddingError (400)")
   }
 
-  "A newer write" should "win over an attempt to index an older version that lost its lock" in withFixture { f =>
-    val (embedding, goOn) = (new CountDownLatch(1), new CountDownLatch(1))
-    for {
-      id <- user(f.service, "alice")
-      _ <- IO { f.embeddings.failing = true }
-      _ <- f.service.upsertWithPermissions("team", "doc", oldText)
-      _ <- IO { f.embeddings.failing = false; f.embeddings.failingOn = text => { if (text == oldText) { embedding.countDown(); goOn.await() }; false } }
-      _ <- timePasses(f.db)
-      _ <- f.service.indexWaiting(poll = 50.millis, pause = 50.millis).background.surround {
-        for {
-          _ <- IO.blocking(embedding.await())
-          waits <- f.service.upsertWithPermissions("other", "doc", newText, readableBy = Set(id)).start
-          held <- waits.join.as(false).timeoutTo(500.millis, IO.pure(true))
-          _ <- IO(held shouldBe true)
-          _ <- strings(f.db, "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND pid <> pg_backend_pid()")
-          newer <- waits.joinWithNever
-          _ <- IO((newer.action, newer.indexed) shouldBe ("updated", true))
-          _ <- IO(goOn.countDown())
-          // The attempt has failed, and the document is indexed once more
-          _ <- (IO.sleep(20.millis) *> f.service.getDocumentRegistry.backlog()).iterateUntil(_.waiting == 1).timeout(30.seconds)
-          _ <- timePasses(f.db)
-          _ <- (IO.sleep(20.millis) *> f.service.getDocumentRegistry.backlog()).iterateUntil(_.waiting == 0).timeout(30.seconds)
-        } yield ()
-      }
-      stored <- indexed(f.db)
-      now <- entry(f.service)
-    } yield {
-      stored shouldBe (List(s"other {${id.value}} $newText"), List(newText))
-      now.map(e => (e.contentHash, e.collection, e.readableBy)) shouldBe Some((DocumentIngestion.contentHash(newText), Some("other"), Set(id.value)))
-    }
-  }
-
   "A hash the client gives" should "count as unchanged once it is stored, also before it is indexed" in withFixture { f =>
     val hash = "contentHash" -> "v1".asJson
     for {
@@ -390,24 +350,6 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     } yield {
       Seq(now, again).map { case (status, body) => (status, body.hcursor.get[String]("action")) }.toSet shouldBe Set((Status.Ok, Right("unchanged")))
       (embedded, f.embeddings.embeddedCount) shouldBe (1, 1)
-    }
-  }
-
-  "A source's run" should "count what is only stored as failed, and as unchanged once the server has indexed it" in withFixture { f =>
-    val dir = Files.createTempDirectory("ragbox-later")
-    Files.writeString(dir.resolve("a.txt"), oldText)
-    val runs = IngestionService(f.service, IngestionConfig(enabled = true, sources = Seq(DirectorySourceConfig("files", dir.toString, Set("*.txt")))))
-      .runAll().map(_.map(r => (r.documentsAdded, r.documentsUnchanged, r.documentsFailed)))
-    for {
-      _ <- IO { f.embeddings.failing = true }
-      down <- runs
-      stillDown <- runs
-      _ <- IO { f.embeddings.failing = false }
-      _ <- timePasses(f.db) *> finishWaiting(f.service)
-      up <- runs
-    } yield {
-      (down, stillDown, up) shouldBe (Seq((0, 0, 1)), Seq((0, 0, 1)), Seq((0, 1, 0)))
-      f.embeddings.embeddedCount shouldBe 1
     }
   }
 

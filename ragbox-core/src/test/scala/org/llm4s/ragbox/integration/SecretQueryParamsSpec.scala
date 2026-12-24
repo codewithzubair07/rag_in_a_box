@@ -49,9 +49,9 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
       lock = lock
     )
 
-  /** (added, updated, unchanged, deleted, failed) */
+  /** (added, updated, unchanged, deleted, failed), once all is indexed */
   private def run(service: RAGService, source: SourceConfig): (Int, Int, Int, Int, Int) = {
-    val r = ingestion(service, IngestionLock.inProcess, source).runAll().unsafeRunSync().head
+    val r = (ingestion(service, IngestionLock.inProcess, source).runAll() <* finishWaiting(service)).unsafeRunSync().head
     r.error shouldBe None
     (r.documentsAdded, r.documentsUpdated, r.documentsUnchanged, r.documentsDeleted, r.documentsFailed)
   }
@@ -116,20 +116,16 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
         others.foreach { case (source, id) => service.upsertSourceDocument(source, id, "volcanoes", Map("collection" -> "guides")).unsafeRunSync() }
         val old = (urls(oldSecret) ++ urls(newSecret)).toSet
 
-        // Nothing is removed while a page cannot be fetched or stored
+        // Nothing is removed while a page cannot be fetched
         run(service, after) shouldBe (0, 0, 0, 0, 2)
-        embeddings.failing = true
-        run(service, after.copy(urls = urls(newSecret))) shouldBe (0, 0, 0, 0, 2)
-        embeddings.failing = false
-        // The new documents are stored, but not indexed
-        owned(service, "pages") shouldBe old ++ newIds
+        owned(service, "pages") shouldBe old
         assertAccess(service, old ++ found(service, "glaciers icebergs", memberAuth).filter(id => others.exists(_._2 == id)))
 
         // Each page replaces its own old documents: only /b is fetched here
-        run(service, after.copy(urls = Seq(urls(oldSecret).head, urls(newSecret)(1)))) shouldBe (0, 0, 1, 2, 1)
-        owned(service, "pages") shouldBe Set(urls(oldSecret).head, urls(newSecret).head) ++ newIds
+        run(service, after.copy(urls = Seq(urls(oldSecret).head, urls(newSecret)(1)))) shouldBe (1, 0, 0, 2, 1)
+        owned(service, "pages") shouldBe Set(urls(oldSecret).head, urls(newSecret).head, s"${site.url}/b")
 
-        run(service, after.copy(urls = urls(newSecret))) shouldBe (0, 0, 2, 2, 0)
+        run(service, after.copy(urls = urls(newSecret))) shouldBe (1, 0, 1, 2, 0)
         owned(service, "pages") shouldBe newIds
         others.foreach { case (source, id) => owned(service, source) shouldBe Set(id) }
         others.foreach { case (_, id) => service.deleteDocument(id).unsafeRunSync() }

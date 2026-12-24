@@ -24,7 +24,7 @@ export const useIngestionStore = defineStore('ingestion', () => {
   const requested = ref(new Set<string | null>())
 
   const sources = computed(() => status.value?.sources ?? [])
-  const active = computed(() => requested.value.size > 0 || sources.value.some((s) => s.running || s.schedule?.waiting))
+  const active = computed(() => requested.value.size > 0 || sources.value.some((s) => s.running || s.schedule?.waiting || s.documentsWaiting > 0))
 
   let watched = false
   let timer: ReturnType<typeof setTimeout> | undefined

@@ -3,7 +3,7 @@ package org.llm4s.ragbox.testkit
 import cats.effect.IO
 import cats.syntax.all._
 import org.llm4s.rag.permissions.UserAuthorization
-import org.llm4s.ragbox.registry.{CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, IndexBacklog, StoredDocument, SyncInfo}
+import org.llm4s.ragbox.registry.{CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, IndexBacklog, SourceBacklog, StoredDocument, SyncInfo}
 import java.time.Instant
 import scala.collection.mutable
 import scala.concurrent.duration.FiniteDuration
@@ -26,7 +26,7 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
 
   override def put(entry: DocumentEntry): IO[Unit] = IO(documents.update(entry.documentId, entry))
 
-  override def store(entry: DocumentEntry, text: String, indexed: Boolean): IO[StoredDocument] = IO {
+  override def store(entry: DocumentEntry, text: String, indexed: Boolean, fromRun: Boolean): IO[StoredDocument] = IO {
     lastRevision += 1
     val stored = entry.copy(textStored = true, revision = Some(lastRevision), waitingSince = Option.unless(indexed)(Instant.now()))
     documents.update(entry.documentId, stored)
@@ -43,11 +43,22 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
     current.isDefined
   }
 
-  override def indexingFailed(index: Int, documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] =
-    IO(documents.updateWith(documentId)(_.map(_.copy(indexingError = Some(error))))).void
+  override def retryLater(index: Int, documentId: String, error: Option[String], delay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] =
+    IO(documents.updateWith(documentId)(_.map(e => e.copy(indexingError = error.orElse(e.indexingError))))).void
 
-  override def due(index: Int, limit: Int, documentId: Option[String]): IO[Seq[String]] =
-    IO(documents.values.filter(e => e.waitingSince.isDefined && documentId.forall(_ == e.documentId)).map(_.documentId).take(limit).toSeq)
+  override def due(index: Int, limit: Int, changesFirst: Boolean, onlyDeleted: Boolean): IO[Seq[String]] =
+    IO(documents.values.filter(_.waitingSince.isDefined).map(_.documentId).take(limit).toSeq)
+
+  override def claim(index: Int, documentId: String, held: Option[Instant]): IO[Option[Instant]] =
+    IO(documents.get(documentId).flatMap(_.waitingSince))
+
+  override def release(index: Int, documentId: String, held: Instant): IO[Boolean] = claim(index, documentId, None).map(_.contains(held))
+
+  override def claimed(index: Int, documentId: String): IO[Boolean] = IO.pure(false)
+
+  override def backlogBySource(): IO[Map[String, SourceBacklog]] = IO(documents.values.filter(_.waitingSince.isDefined).toSeq
+    .flatMap(e => e.sourceId.map(_ -> e)).groupMap(_._1)(_._2).view
+    .mapValues(waiting => SourceBacklog(waiting.size.toLong, waiting.count(_.indexingError.isDefined).toLong)).toMap)
 
   override def backlog(): IO[IndexBacklog] = IO {
     val waiting = documents.values.flatMap(_.waitingSince).toSeq

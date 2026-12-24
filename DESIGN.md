@@ -249,17 +249,15 @@ An administrator starts a rebuild with the configured settings (`/api/v1/index`)
 | State | Who writes to it | Which chunking | Ends |
 |---|---|---|---|
 | `building` (at most one) | the background task of every server | the default chunking recorded at its start | `active` when nothing waits, by a server; earlier only by an administrator. Or cancelled |
-| `active` (exactly one) | each request, and the background task what failed | the current one | `retired` when another becomes active |
+| `active` (exactly one) | each request, and the background task what a source's run stored or what failed | the current one | `retired` when another becomes active |
 | `retired` | the background task of every server | as `building` | `active` again, or removed, by an administrator |
 
 - **Each index has its own vector table** (`<first table>_<id>`), HNSW index, rows in `index_documents` (what waits) and in `index_chunks`. Collections, principals and documents are
   shared. `VectorIndex.forSearches` checks the results of each against the registry.
 - **A request only writes to the active index.** That the document waits in the others is recorded by a trigger on `document_registry`, in the same
   transaction. So no server can forget it, not even one of an earlier version. A provider that is down for another index changes nothing for a request.
-- **The background task** has a loop for each index, each with its own pauses in an outage. Other indexes wait while the active one is behind: a document that is due there failed before, or waits for
+- **The background task** ([Documents that wait](#documents-that-wait)) has a loop for each index, each with its own pauses in an outage. Other indexes wait while the active one is behind: a document that is due there failed before, or waits for
   more than 30 seconds, so it is not one that a request is indexing. They do not wait if the active one's provider is down.
-  In them it embeds a document *without* its `DocumentLock`, and takes the lock only to write, so a request never waits for the other provider. A claim (`next_attempt_at` in 5 minutes)
-  keeps two servers from embedding the same document. If the document changed meanwhile, its revision differs, nothing is written, and it is due again.
 - **The switch** is one transaction, which holds off writes to `document_registry` for a moment. It checks that nothing waits, and changes both states and the chunk counts. Documents
   without a stored text do not count: the administrator accepted at the start that they are missing.
 - **Searches read which index is active when they begin**, and end on it: a pipeline is built for one index and its model, so vectors of two models never meet.
@@ -297,7 +295,7 @@ take the caller's principal and turn it into the authorization everything they r
   settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument`), record them
   in the **`ChunkStore`** (for visibility), and record that this revision is indexed. Unchanged
   content is skipped. If indexing fails, the answer is 202, and the document waits (see
-  [Documents that wait](#documents-that-wait)).
+  [Documents that wait](#documents-that-wait)). So does every document that a source's run stores.
 - **Query**: `RAG.queryWithPermissionsAndAnswer` through a pooled pipeline, with the call's own
   top-K and completion options (the temperature), inside `QueryMetricsTracing.collect`, which
   attributes llm4s trace events (stage durations, embedding usage, completion usage, cost) to the
@@ -333,7 +331,8 @@ retires the old pipeline in the pool.
   one-shot `POST /ingest/directory` and `/ingest/url` requests. Every document is recorded with
   the **source that owns it**: a source's sync removes only its own documents that it no longer
   lists, so sources never delete each other's documents, and because the registry is in
-  PostgreSQL this works across restarts. One run of a source at a time (409 otherwise), and up to
+  PostgreSQL this works across restarts. A run only stores and deletes documents, and ends then. Indexing is left to the
+  [background](#documents-that-wait). One run of a source at a time (409 otherwise), and up to
   `INGEST_MAX_CONCURRENT_RUNS` sources at once on a server. Its start and end are
   broadcast on `/ws`, on every server (see [Live events](#live-events)).
 - **`IngestionScheduler`** runs each source on its schedule, once for all servers, see [below](#schedules).
@@ -470,17 +469,25 @@ while there is something to do:
 | yes | no row | Last written by an earlier version of ragbox; there is nothing to do |
 
 A write that stops anywhere leaves one of these states, never a mix of access. The registry entry is the document from the first
-step on, for the document endpoints and for the [check of what searches find](#authorization). When an attempt fails, vectors that
-are in another collection or admit someone the entry does not are deleted.
+step on, for the document endpoints and for the [check of what searches find](#authorization). When an attempt fails, or a source's run leaves
+the document for later, vectors that are in another collection or admit someone the entry does not are deleted.
 
 **`DocumentIngestion.indexWaiting`** runs on every server and finishes what is due:
 
-- One document at a time in each index, under its `DocumentLock` (for the others than the active one see [`IndexRebuild`](#indexrebuild-a-second-index-and-the-switch)). It only tries the lock, so servers share the work and never wait
-  for each other or hold up a request. Under the lock it checks again that there is something to do.
+- Up to `INDEX_MAX_CONCURRENT_DOCUMENTS` documents at once in each index. It embeds them without a lock or a database connection, and takes the document's `DocumentLock` only to write, so a
+  request never waits for the provider here.
+- **A claim** keeps servers from embedding the same document: `next_attempt_at` goes 2 minutes ahead, and is extended while the server works on it. `claimed_until` has the
+  same time, so that a claim can be told from a failure's delay. Whoever changes the document sets `next_attempt_at`, which ends the claim. The claim is taken under the
+  document's lock, which is only tried: a request holds it from storing to indexing.
+- If the document changed meanwhile, its revision differs, nothing is written, and it is due again. A failure is then not recorded either.
+- Documents of a source's run (`from_run`) come after all others, but get every fourth turn.
+- On shutdown the calls to the provider are interrupted, and the claims given back.
 - Each failure doubles the time until that document's next attempt: from 30 seconds to 10 minutes, or to 6 hours if the document
   itself was refused.
-- A failure that is not due to the document ends the round, and pauses the server's rounds for 10 seconds, doubling
-  up to 5 minutes. So an outage with thousands of waiting documents costs one call at a time.
+- A failure that is not due to the document pauses the server's work on that index for 10 seconds, doubling
+  up to 5 minutes. After a pause it tries a single document first. So an outage with thousands of waiting documents costs one call at a time.
+- A rate limit (429) pauses it in the same way, or for as long as the error says (`LLMError.retryAfter`), but does not count as an attempt. llm4s's embedding
+  providers do not pass on the `Retry-After` header yet.
 - `last_error` has only the kind of error and its status, as messages can quote a document or a key.
 
 **If a server loses the lock** (its connection dropped) while another writes the same document, it finds another revision

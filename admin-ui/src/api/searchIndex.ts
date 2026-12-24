@@ -30,6 +30,11 @@ export async function activateIndex(id: number, evenIfIncomplete: boolean): Prom
   await client.put(`/index/${id}/activate`, { evenIfIncomplete }, slow)
 }
 
+/** Try a failed document again now, or all without an id. */
+export async function retryFailed(id: number, documentId?: string): Promise<void> {
+  await client.post(`/index/${id}/retry`, { documentId })
+}
+
 export async function removeIndex(id: number): Promise<void> {
   await client.delete(`/index/${id}`, slow)
 }

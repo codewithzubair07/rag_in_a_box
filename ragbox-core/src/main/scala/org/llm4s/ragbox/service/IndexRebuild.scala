@@ -104,6 +104,15 @@ final class IndexRebuild(indexes: ActiveIndex, pipelines: RagPipelines, dataSour
       .flatTap(IO.whenA(_)(IO(logger.info(s"The index is rebuilt: index ${on.id} is active now. The one before is kept up to date until it is removed"))))
   }
 
+  /** Try documents that failed in this index again now: `documentId`, or all. */
+  def retry(id: Int, documentId: Option[String]): IO[IndexStatus] =
+    for {
+      on <- require(id)
+      count <- records.retry(id, documentId)
+      _ <- IO.raiseWhen(documentId.isDefined && count == 0)(ConflictError(s"The document is not one that failed in index $id, or is being indexed now"))
+      now <- status(on)
+    } yield now
+
   /** Remove an index: stop building it, or give up the way back. */
   def remove(id: Int): IO[Unit] =
     for {

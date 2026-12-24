@@ -27,7 +27,7 @@ An index is in one of three states:
 | State | Searched | Kept up to date | How it ends |
 |---|---|---|---|
 | `building` | no | in the background | It becomes `active` by itself when nothing waits any more. Or cancel it |
-| `active` | yes, by every server | with each write, before its answer | Another index becomes active; then it is `retired` |
+| `active` | yes, by every server | with each write through the API, before its answer. What an ingestion run stored: in the background | Another index becomes active; then it is `retired` |
 | `retired` | no | in the background | Remove it, or activate it again to go back |
 
 There is one active index, at most one that is being built, and any number of retired ones.
@@ -65,7 +65,7 @@ GET /api/v1/index
 | `since` | Since when it is in this state |
 | `done` | Documents that are up to date in this index |
 | `waiting` | Documents that are not yet, and deleted ones that are still in it. The switch waits for these |
-| `failed` | How many of the waiting ones failed at least once. `failures` names up to 10, and why. They are tried again by themselves |
+| `failed` | How many of the waiting ones failed at least once. `failures` names up to 10, and why. They are tried again by themselves, or [now](#retry) |
 | `withoutText` | Documents that are missing or outdated until you send them again, as their text is not stored. The switch does not wait for them |
 | `index` | The settings it was built with: the fields of `index` in the [Visibility API](/api/visibility#config) |
 
@@ -147,6 +147,23 @@ The body is required, but can be `{}`. You need this for two things:
 
 `409` if documents wait in the index; the message names some that failed. With `evenIfIncomplete` set to `true` it becomes active anyway. These documents
 are then not found, or with their old text, until they are indexed.
+
+## Try Failed Documents Again {#retry}
+
+```
+POST /api/v1/index/{id}/retry
+```
+
+```json
+{ "documentId": "manual.pdf" }
+```
+
+The server tries failed documents again by itself, but later and later. After you have fixed the cause, this makes them due now: one, or with `{}` all
+that failed in this index. The answer is `200` with the index, as in the [list](#list). They count as waiting, and no longer as failed, unless they fail again.
+
+If the provider was down, the servers can still pause for up to 5 minutes before they go on, or for as long as the provider asked them to wait (at most an hour).
+
+`409` if the document has not failed in this index, or is being indexed at the moment.
 
 ## Cancel or Remove {#remove}
 

@@ -60,7 +60,7 @@ final class RagPipelines(
   llmMetrics: MetricsCollector,
   val index: Option[ActiveIndex] = None
 ) {
-  import RagPipelines.{blockingResult, PipelineKey}
+  import RagPipelines.{blockingResult, Llm4sFailure, PipelineKey}
 
   // Model metadata bundled with llm4s: resolves context windows for LLM configs, prices tokens,
   // and is required (as a given) when building LLM clients and the RAG pipeline.
@@ -266,10 +266,16 @@ final class RagPipelines(
         s"${model.provider}/${model.model} returned vectors of ${v.length} dimensions, but those of the index have ${model.dimensions.mkString}. " +
           "If EMBEDDING_DIMENSIONS is set, check it"
       )))
-      // The model changes only while the index is empty, and no document is locked
-      now <- index.fold(IO.pure(Option(on)))(_.records.get(on.id))
-      _ <- IO.raiseUnless(now.exists(embedding(_) == Right(model)))(new EmbeddingUnavailable("the index got another embedding model meanwhile, or was removed"))
     } yield vectors
+
+  /**
+   * Fails if vectors that were embedded for `on` are no longer those of the index's model. That changes only while the index is empty and no
+   * document is locked, so this holds until the document's lock is released.
+   */
+  def requireSameModel(on: IndexRecord): IO[Unit] =
+    index.fold(IO.pure(Option(on)))(_.records.get(on.id)).flatMap(now => IO.raiseUnless(now.exists(embedding(_) == embedding(on)))(
+      new EmbeddingUnavailable("the index got another embedding model meanwhile, or was removed")
+    ))
 
   private def embedWith(embedding: EmbeddingConfig, texts: Seq[String]): IO[Seq[Array[Float]]] =
     IO(embedders.get(embedding)).flatMap {
@@ -280,7 +286,8 @@ final class RagPipelines(
           Llm4sPipeline.embedder(config.copy(embedding = embedding), providerRegistry)
         }).flatTap(built => IO(embedders.update(embedding, built)))
     }.flatMap { case (client, model) =>
-      blockingResult(EmbeddingBatching.default.embedAll(texts) { batch =>
+      // Interruptible: a long document takes many calls, and a server that shuts down must not wait for them
+      IO.interruptible(EmbeddingBatching.default.embedAll(texts) { batch =>
         client.embed(EmbeddingRequest(batch, model)).flatMap { response =>
           Either.cond(
             response.embeddings.size == batch.size,
@@ -292,7 +299,7 @@ final class RagPipelines(
             )
           )
         }
-      }((error, _, _) => error))
+      }((error, _, _) => error)).flatMap(result => IO.fromEither(result.left.map(new Llm4sFailure(_))))
     }
 
   /** Close the pipelines, each once the requests using it finish. */

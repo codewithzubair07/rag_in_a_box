@@ -200,10 +200,9 @@ class IngestionHistorySpec extends AnyFlatSpec with Matchers with PgVectorFixtur
   "Failures" should "be told apart: of single documents, and of the whole run" in withContainers { pg =>
     val db = freshDatabase(pg)
     val dir = handbook()
-    val embeddings = FakeEmbeddings()
-    run(server(db, config(db, dir), embeddings).use { service =>
+    val cfg = config(db, dir).copy(sources = Seq(DirectorySourceConfig("docs", dir.toString, Set("*.txt"), metadata = Map("collection" -> "missing"))))
+    run(server(db, cfg).use { service =>
       for {
-        _ <- IO { embeddings.failing = true }
         _ <- service.runSource("docs")
         _ <- IO.blocking { Files.delete(dir.resolve("a.txt")); Files.delete(dir) }
         _ <- service.runSource("docs")
