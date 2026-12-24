@@ -23,9 +23,6 @@ const actionError = ref<AppError | null>(null)
 
 // Runs. The server knows best what can run, so it is asked, also while the source is being run
 
-/** Whether the result is of a run that was cancelled: it has an `error` too, and only the history tells the two apart. */
-const wasCancelled = (result: IngestResult) => findSource(result.sourceName)?.lastRun?.state === 'cancelled'
-
 /** A run ends before its documents are indexed. */
 const stored = (count: number) => `${count} documents stored${count ? ', to be indexed in the background' : ''}.`
 
@@ -35,8 +32,8 @@ async function runAllSources() {
     const results = await store.request(null, ingestionApi.runAllSources)
     const totalDocs = results.reduce((sum, r) => sum + r.documentsAdded + r.documentsUpdated, 0)
     const notStarted = results.filter(r => r.notStarted)
-    const cancelled = results.filter(r => !r.notStarted && r.error && wasCancelled(r))
-    const failures = results.filter(r => (r.error || r.documentsFailed > 0) && !notStarted.includes(r) && !cancelled.includes(r)).length
+    const cancelled = results.filter(r => r.cancelled)
+    const failures = results.filter(r => (r.error || r.documentsFailed > 0) && !r.notStarted && !r.cancelled).length
     const heldBack = results.filter(r => r.removalsHeldBack > 0).length
     const names = (some: IngestResult[]) => some.map(r => r.sourceName).join(', ')
 
@@ -66,7 +63,7 @@ async function runSingleSource(name: string, options?: { maxRemovals: number } |
     }
     const totalDocs = result.documentsAdded + result.documentsUpdated
 
-    if (result.error && wasCancelled(result)) {
+    if (result.cancelled) {
       notification.info(`${name}: the run was cancelled. What it stored stays.`)
     } else if (result.error) {
       notification.error(`${name} failed: ${result.error}`)

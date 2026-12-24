@@ -43,7 +43,8 @@ background, so a new one is found a little later. See [Documents that wait to be
   "error": null,
   "removalsHeldBack": 0,
   "removalsHeldBackReason": null,
-  "notStarted": false
+  "notStarted": false,
+  "cancelled": false
 }
 ```
 

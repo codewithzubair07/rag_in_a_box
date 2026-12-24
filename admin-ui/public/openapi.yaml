@@ -4827,6 +4827,9 @@ components:
         notStarted:
           type: boolean
           description: In a run of all sources, whether this one was being run already; `error` says so
+        cancelled:
+          type: boolean
+          description: Whether the run was cancelled; `error` says so
     SourceInfo:
       type: object
       properties:

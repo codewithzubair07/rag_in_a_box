@@ -191,7 +191,8 @@ object IngestionRoutes {
       error = result.error,
       removalsHeldBack = result.removalsHeldBack,
       removalsHeldBackReason = result.removalsHeldBackReason,
-      notStarted = result.notStarted
+      notStarted = result.notStarted,
+      cancelled = result.cancelled
     )
 
   /** The source, with what `status` says of it. */

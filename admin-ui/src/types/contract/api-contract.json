@@ -684,6 +684,7 @@
     ]
   },
   "IngestResponse" : {
+    "cancelled" : true,
     "documentsAdded" : 1,
     "documentsDeleted" : 3,
     "documentsFailed" : 5,
@@ -745,6 +746,7 @@
   "IngestionStatusResponse" : {
     "lastResults" : [
       {
+        "cancelled" : true,
         "documentsAdded" : 1,
         "documentsDeleted" : 3,
         "documentsFailed" : 5,

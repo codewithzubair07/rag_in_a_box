@@ -409,6 +409,8 @@ export interface IngestResult {
   removalsHeldBackReason?: string | null
   /** In a run of all sources: another run had the source. `error` says so, and the counts are 0. */
   notStarted: boolean
+  /** `error` says so, and the counts are 0. */
+  cancelled: boolean
 }
 
 export type IngestionRunState =

@@ -841,7 +841,8 @@ class IngestionService(
     endTime = run.endedAt.getOrElse(run.startedAt),
     error = run.error,
     removalsHeldBack = run.removalsHeldBack.getOrElse(0),
-    removalsHeldBackReason = run.removalsHeldBackReason
+    removalsHeldBackReason = run.removalsHeldBackReason,
+    cancelled = run.state == IngestionRun.Cancelled
   )
 
   /** A page of the history, of one source (configured or not) or all, newest first, and how many runs there are. */

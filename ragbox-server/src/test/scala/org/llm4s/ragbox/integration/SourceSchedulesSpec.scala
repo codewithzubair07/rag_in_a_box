@@ -340,6 +340,7 @@ class SourceSchedulesSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       } yield {
         (idle._1, unknown._1, asked._1) shouldBe (Status.Conflict, Status.NotFound, Status.Accepted)
         result._2.hcursor.get[String]("error").toOption.get should include("cancelled")
+        (result._2.hcursor.get[Boolean]("cancelled"), again._2.hcursor.get[Boolean]("cancelled")) shouldBe (Right(true), Right(false))
         runs.map(r => (r.state, r.endedAt.isDefined, r.documentsAdded, r.error)) shouldBe
           Seq(("cancelled", true, None, Some("The run was cancelled by an administrator")))
         running shouldBe false
