@@ -53,7 +53,11 @@ is planned, the [ROADMAP](ROADMAP.md) and [DESIGN-NEXT.md](DESIGN-NEXT.md); for 
 
 ## Startup and wiring
 
-`Main` builds everything as a `Resource`, so shutdown releases it in reverse order:
+`RagboxServer` is the program, as a value with the parts that can be replaced: the configuration, the
+[group lookup](#authorization) and the llm4s `ProviderRegistry`. `Main`, which the standard image runs, is
+`RagboxServer().run(args)`; [someone else's `main`](docs/EXTENDING.md#build-your-own-server) passes its own parts.
+
+It builds everything as a `Resource`, so shutdown releases it in reverse order:
 
 1. Load and validate `AppConfig` (`application.conf` + environment). Invalid combinations
    (basic mode without `JWT_SECRET`, placeholder secrets, Cohere reranking without a key, ...)
@@ -99,7 +103,7 @@ no delay for load balancers in the server; the Kubernetes deployments have a `pr
    username; client IPs come from `X-Forwarded-For` only for `RATE_LIMIT_TRUSTED_PROXIES`.
 6. **Error handling** (`routes/ErrorHandling`), around all routes: body decode failures → 400
    (`details` names the field), wrong media type → 415, typed `ServiceError`s
-   (`InvalidRequestError` 400, `ForbiddenError` 403, `NotFoundError` 404, `ConflictError` 409, `LlmUnavailableError`
+   (`InvalidRequestError` 400, `ForbiddenError` 403, `NotFoundError` 404, `ConflictError` 409, `UnavailableError` 503, `LlmUnavailableError`
    400 `configuration_error`), anything else → a generic 500 whose cause is logged, never
    returned. Query parameters are validated by `routes/Params` (400 naming the parameter;
    paging clamped).
@@ -156,6 +160,15 @@ collections, documents and chat sessions they may see, and get 404 for the rest.
 returns chunks from collections whose `queryableBy` admits them and documents whose `readableBy`
 does. Administrators query unrestricted. The document endpoints apply the same rule to registry
 entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
+
+**Groups from outside the sign-in**: `ragbox-api`'s `GroupLookup`, if a program passes one. `RagboxApp` wraps all
+`AuthedRoutes` in `PermissionContext.withGroups`, which adds the groups found to the `Principal` before any route sees it. So no
+route can miss them, there is one call per request, and streams and chats are refused before they begin.
+
+- If the lookup fails or takes more than 5 seconds, the request is refused with a 503, also one that needs no groups. Going on
+  without them would show too little, and with deny rules (#170) too much.
+- Administrators and access tokens are not looked up. Neither is `/ws`, which sends only administrators anything.
+- `GET /api/v1/oauth/userinfo` describes the OIDC session, so it has the sign-in's groups only. `/api/v1/auth/me` has all.
 
 **What a search finds is then checked against the registry**, as vectors can be older than the document.
 `VectorIndex.forSearches` wraps llm4s's `SearchIndex`, so this covers search, answers, chat and streams,
@@ -436,6 +449,7 @@ server.
 ## Project layout
 
 ```
+ragbox-api/                     extension points for programs that use the modules: GroupLookup
 ragbox-core/                    library, without HTTP
   src/main/scala/org/llm4s/ragbox/
     auth/                       principals, passwords and JWT, access tokens, OIDC settings, sessions
@@ -453,7 +467,9 @@ ragbox-core/                    library, without HTTP
   src/main/resources/           db/migration
 ragbox-server/                  the program; the fat JAR and the image are built from it
   src/main/scala/org/llm4s/ragbox/
-    Main.scala, RagboxApp.scala startup, wiring and the HTTP stack
+    Main.scala                  the standard program: RagboxServer with nothing replaced
+    RagboxServer.scala          startup and wiring, with the parts that can be replaced
+    RagboxApp.scala             the HTTP stack
     ConfigLoader.scala          reads AppConfig from application.conf and the environment
     auth/                       OIDC sign-in: OidcService, token validator, claim mapper
     middleware/                 authenticator, rate limit, request size, request logger
@@ -462,10 +478,12 @@ ragbox-server/                  the program; the fat JAR and the image are built
   src/main/resources/           application.conf, logback.xml
 admin-ui/                       Vue admin UI (and public/openapi.yaml)
 sdk/python/                     Python SDK
+examples/custom-server/         a server of one's own, built from the published modules
 deploy/                         Helm chart, Kubernetes manifests
 docs/                           documentation site
 ```
 
-`ragbox-server` depends on `ragbox-core`, never the other way round: core has neither http4s nor a
+`ragbox-server` depends on `ragbox-core`, which depends on `ragbox-api`, never the other way round. The API has only
+cats-effect. Core has neither http4s nor a
 logging backend nor a model provider, and `CoreClasspathSpec` fails if http4s gets on its classpath. The OIDC sign-in is
 in the server because it is an HTTP client. Its package is `auth` all the same, as log lines show it.

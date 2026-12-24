@@ -53,9 +53,11 @@ Thank you for your interest in contributing to RAG in a Box! This document provi
 
 ```
 rag_in_a_box/
+├── ragbox-api/             # Scala extension points; the only module that promises anything to others
 ├── ragbox-core/            # Scala library, without HTTP: documents, indexing, search,
 │                           # ingestion, users, permissions, database migrations
-├── ragbox-server/          # Scala server: HTTP routes, configuration loading, Main
+├── ragbox-server/          # Scala server: HTTP routes, configuration loading, RagboxServer, Main
+├── examples/               # Projects of their own that use the published modules
 ├── admin-ui/               # Vue.js admin interface
 │   ├── src/
 │   │   ├── api/           # API client functions
@@ -65,7 +67,7 @@ rag_in_a_box/
 │   │   ├── types/         # TypeScript type definitions
 │   │   └── views/         # Page components
 │   └── package.json
-├── scripts/                # Database init script, quickstart check
+├── scripts/                # Database init script, quickstart and custom server checks
 ├── sdk/python/            # Python SDK
 ├── docker-compose.yml     # Docker orchestration
 ├── Dockerfile             # Multi-stage Docker build
@@ -88,7 +90,7 @@ rag_in_a_box/
    The database tests start PostgreSQL 18 in Docker. CI also runs `org.llm4s.ragbox.integration.*`
    on the oldest supported version; to do the same, set `TEST_PG_VERSION=15`.
 
-   Commands without a module run in both. `sbt core/test` or `sbt server/test` runs the tests of one. A
+   Commands without a module run in all. `sbt core/test` or `sbt server/test` runs the tests of one. A
    spec belongs to `ragbox-core` unless it needs something of the server, such as a route.
 
 3. **Build fat JAR**
@@ -153,6 +155,19 @@ sets the limits for the time to become ready and the image size:
 ```bash
 scripts/quickstart-check.sh
 ```
+
+### The published modules
+
+`sbt publishLocal` puts `ragbox-api`, `ragbox-core` and `ragbox-server` in `~/.ivy2/local`. Build the admin UI first
+(`npm run build` in `admin-ui`), or the server's jar has none; sbt only warns. The modules are not on Maven Central yet.
+
+This builds [`examples/custom-server`](examples/custom-server) with them, checks that it gets the same library versions as the
+server, and that its group lookup works. It is a step of the CI job `E2E`:
+```bash
+scripts/custom-server-check.sh
+```
+
+A change to `ragbox-api` has to be named in the release notes.
 
 ### The image in the Helm chart and the Kubernetes manifests
 
