@@ -798,9 +798,9 @@ soon after it starts and then once a day, but keeps the last run and the last su
 sources that are no longer configured.
 
 A run whose server died is shown as interrupted once PostgreSQL has ended that server's session, which is also when another server can
-run the source again. If the process died, that is at once. If its machine or the network failed, PostgreSQL waits until TCP gives up,
-which takes about two hours with the usual defaults of the operating system. To shorten this, set `tcp_keepalives_idle` (for example to
-`60`), `tcp_keepalives_interval` and `tcp_keepalives_count` in PostgreSQL.
+run the source again. If the process died, that is at once. If its machine or the network failed, it takes up to two minutes: the server
+asks PostgreSQL to probe the connections that hold its locks (`tcp_keepalives_idle=60`, `tcp_keepalives_interval=10`, `tcp_keepalives_count=6`; lower
+values of the database stay). With a connection pooler or proxy in between, that has to notice the lost server, by its own settings.
 
 ### Several replicas
 
