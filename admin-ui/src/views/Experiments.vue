@@ -450,11 +450,13 @@ onMounted(() => {
             class="mb-4"
           />
 
+          <!-- Above the slider: beside it, it leaves the track no room on a phone -->
+          <div class="text-body-medium">Traffic Split (% to Variant)</div>
           <v-slider
             v-model="form.trafficSplit"
-            label="Traffic Split (% to Variant)"
-            :min="0.1"
-            :max="0.9"
+            aria-label="Traffic Split (% to Variant)"
+            :min="0"
+            :max="1"
             :step="0.1"
             thumb-label
             class="mb-4"
