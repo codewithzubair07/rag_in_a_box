@@ -503,7 +503,8 @@ server also dies between these two statements.
 
 **Rows of earlier versions** are repaired at startup from their vectors, as before: entries without readers, those of
 interrupted writes (hash `incomplete`, collection `(moving)`), and vectors without an entry or a collection. A document with
-a row for index 1 is never touched by this, as its vectors can be older than its entry.
+a row for index 1 is never touched by this, as its vectors can be older than its entry. But if an earlier version wrote the document while it waited,
+its entry has another hash than its text, and its vectors are those of the entry. Then the row is removed, at startup or when the document is due.
 
 ## Evaluation
 

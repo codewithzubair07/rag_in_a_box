@@ -952,8 +952,7 @@ embedding provider is down, the server keeps the document and goes on trying. Yo
   - an old server cannot repair its own interrupted update of a document that a new one wrote: the
     document keeps its narrower access until it is sent again
   - after going back, nothing indexes the documents that wait. Before you do, wait until `ragbox_documents_waiting` is 0,
-    or send those documents again with another content hash. In that case send them once more after the next upgrade: until then, the
-    new version does not find them
+    or send those documents again with another content hash. The next upgrade keeps what the old version wrote
 
 ### The text of each document is stored {#document-text}
 
