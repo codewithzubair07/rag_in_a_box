@@ -7,7 +7,7 @@ import org.llm4s.ragbox.auth.Principal
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.service.{AnswerEvent, RAGService}
-import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, PgVectorFixture, TestAuth}
+import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, PgVectorFixture, TestPrincipals}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -22,11 +22,11 @@ class CheckedSearchSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private val question = "photovoltaic solar panels"
   private val Overrides = RAGService.SettingsOverride
 
-  private val alice = TestAuth.user("alice")
-  private val bob = TestAuth.user("bob")
-  private val anyToken = TestAuth.token(Set("query"))
-  private val teamToken = TestAuth.token(Set("query"), Some(Set("team")))
-  private val everyone = Seq(alice, bob, TestAuth.Admin, anyToken, teamToken)
+  private val alice = TestPrincipals.user("alice")
+  private val bob = TestPrincipals.user("bob")
+  private val anyToken = TestPrincipals.token(Set("query"))
+  private val teamToken = TestPrincipals.token(Set("query"), Some(Set("team")))
+  private val everyone = Seq(alice, bob, TestPrincipals.Admin, anyToken, teamToken)
 
   /** The documents that reached the caller, in every place an answer has them, and those that reached the model. */
   private type Reached = (Set[String], Set[String])
@@ -101,11 +101,11 @@ class CheckedSearchSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       _ <- f.targetReaches("as indexed", everyone*)
       counted <- f.metrics.scrape
       _ <- f.sql(set(aliceOnly))
-      _ <- f.targetReaches("narrowed", alice, TestAuth.Admin, anyToken, teamToken)
+      _ <- f.targetReaches("narrowed", alice, TestPrincipals.Admin, anyToken, teamToken)
       _ <- f.sql(set(s"$aliceOnly, content_hash = 'incomplete'"))
-      _ <- f.targetReaches("update in progress", alice, TestAuth.Admin, anyToken, teamToken)
+      _ <- f.targetReaches("update in progress", alice, TestPrincipals.Admin, anyToken, teamToken)
       _ <- f.sql(set("readable_by = '{0}'"))
-      _ <- f.targetReaches("closed to all users", TestAuth.Admin, anyToken, teamToken)
+      _ <- f.targetReaches("closed to all users", TestPrincipals.Admin, anyToken, teamToken)
       _ <- f.sql(set("readable_by = '{}', collection = 'other'"))
       _ <- f.targetReaches("moved")
       _ <- f.sql(set("collection = NULL"))
@@ -125,10 +125,10 @@ class CheckedSearchSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     for {
       _ <- f.sql("ALTER TABLE document_registry RENAME TO gone")
       // No chunk holds all of these words, so the keyword search finds nothing to check
-      noKeywords <- f.service.searchAs(TestAuth.Admin, "solar zeppelin", "*", None).attempt
+      noKeywords <- f.service.searchAs(TestPrincipals.Admin, "solar zeppelin", "*", None).attempt
       // The embedding fails, so the vector search finds nothing to check
       _ <- IO { f.embeddings.failing = true }
-      noVectors <- f.service.searchAs(TestAuth.Admin, question, "*", None).attempt
+      noVectors <- f.service.searchAs(TestPrincipals.Admin, question, "*", None).attempt
       _ <- IO { f.embeddings.failing = false }
       results <- everyone.flatTraverse(f.paths(_).traverse { case (path, run) => run.attempt.map(path -> _) })
     } yield {

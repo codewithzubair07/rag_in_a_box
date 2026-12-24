@@ -26,7 +26,7 @@ enum AuthMethod(val name: String):
 /**
  * The authenticated caller of a request.
  *
- * Built by [[org.llm4s.ragbox.middleware.Authenticator]] and handed to every protected route as
+ * Built by `middleware.Authenticator` and handed to every protected route as
  * the context of an `AuthedRoutes[Principal, IO]` request.
  *
  * @param id          stable identifier, unique across methods (`user:alice`, `token:<uuid>`, ...)

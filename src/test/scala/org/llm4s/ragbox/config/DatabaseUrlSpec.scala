@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.config
 
 import com.typesafe.config.ConfigFactory
+import org.llm4s.ragbox.ConfigLoader
 import org.llm4s.security.Secret
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -234,7 +235,7 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
   // ============================================================
 
   private def load(overrides: String) =
-    AppConfig.parseConfig(ConfigFactory.parseString(overrides).withFallback(ConfigFactory.load()).resolve())
+    ConfigLoader.parseConfig(ConfigFactory.parseString(overrides).withFallback(ConfigFactory.load()).resolve())
 
   "AppConfig" should "fail validation for an invalid DATABASE_URL" in {
     val cfg = load("""database.url = "postgresql://db:notaport/ragdb" """)
@@ -250,7 +251,7 @@ class DatabaseUrlSpec extends AnyFlatSpec with Matchers with TableDrivenProperty
   it should "still load with the removed permissions setting, and notice only a server that asked to go without them" in {
     def noticed(overrides: String, env: Map[String, String] = Map.empty): Boolean = {
       load(overrides)
-      AppConfig.setsPermissionsRequiredFalse(ConfigFactory.parseString(overrides), env)
+      ConfigLoader.setsPermissionsRequiredFalse(ConfigFactory.parseString(overrides), env)
     }
     noticed("") shouldBe false
     noticed("permissions.required = true") shouldBe false

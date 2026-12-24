@@ -10,7 +10,7 @@ import org.llm4s.rag.permissions.{ExternalPrincipal, PrincipalStore, UserAuthori
  * Identity always comes from the principal, never from request headers. (With
  * `AUTH_TRUSTED_PROXY_HEADERS=true` the authenticator itself may turn `X-User-Id` /
  * `X-Group-Ids` from an administrator credential into the principal; see
- * [[org.llm4s.ragbox.middleware.Authenticator]].)
+ * `middleware.Authenticator`.)
  *
  *  - administrators: `UserAuthorization.Admin` (every collection)
  *  - users (password, OIDC, trusted-proxy): their user principal and groups, created in the

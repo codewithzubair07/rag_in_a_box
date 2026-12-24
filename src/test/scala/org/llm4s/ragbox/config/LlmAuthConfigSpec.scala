@@ -3,6 +3,7 @@ package org.llm4s.ragbox.config
 import com.typesafe.config.{ConfigFactory, ConfigResolveOptions}
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
+import org.llm4s.ragbox.ConfigLoader
 import org.llm4s.ragbox.service.Llm4sPipeline
 import org.llm4s.ragbox.testkit.TestFixtures
 import org.llm4s.security.Secret
@@ -19,7 +20,7 @@ class LlmAuthConfigSpec extends AnyFlatSpec with Matchers {
 
   /** application.conf with only `env` as the environment. */
   private def load(env: (String, String)*): AppConfig =
-    AppConfig.parseConfig(
+    ConfigLoader.parseConfig(
       ConfigFactory.parseResources("application.conf")
         .withFallback(ConfigFactory.parseMap(env.toMap.asJava))
         .resolve(ConfigResolveOptions.noSystem())

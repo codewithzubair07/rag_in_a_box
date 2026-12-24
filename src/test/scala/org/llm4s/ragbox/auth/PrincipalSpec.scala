@@ -1,18 +1,18 @@
 package org.llm4s.ragbox.auth
 
-import org.llm4s.ragbox.testkit.TestAuth
+import org.llm4s.ragbox.testkit.TestPrincipals
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class PrincipalSpec extends AnyFlatSpec with Matchers {
 
-  private val restricted = TestAuth.token(Set(TokenScope.Query), Some(Set("eng", "docs/public")))
+  private val restricted = TestPrincipals.token(Set(TokenScope.Query), Some(Set("eng", "docs/public")))
 
   "hasScope" should "only limit access tokens, and let the admin scope imply every scope" in {
-    TestAuth.user("bob").hasScope(TokenScope.DocumentsWrite) shouldBe true
+    TestPrincipals.user("bob").hasScope(TokenScope.DocumentsWrite) shouldBe true
     restricted.hasScope(TokenScope.Query) shouldBe true
     restricted.hasScope(TokenScope.DocumentsWrite) shouldBe false
-    TestAuth.token(Set(TokenScope.Admin)).hasScope(TokenScope.SyncWrite) shouldBe true
+    TestPrincipals.token(Set(TokenScope.Admin)).hasScope(TokenScope.SyncWrite) shouldBe true
   }
 
   "canAccessCollection" should "allow restricted collections and their descendants only" in {
@@ -21,7 +21,7 @@ class PrincipalSpec extends AnyFlatSpec with Matchers {
     restricted.canAccessCollection("engineering") shouldBe false
     restricted.canAccessCollection("docs") shouldBe false
     restricted.canAccessCollection("docs/public/x") shouldBe true
-    TestAuth.user("bob").canAccessCollection("anything") shouldBe true
+    TestPrincipals.user("bob").canAccessCollection("anything") shouldBe true
   }
 
   "canAccessPattern" should "reject patterns that reach outside the restriction" in {
@@ -32,7 +32,7 @@ class PrincipalSpec extends AnyFlatSpec with Matchers {
     restricted.canAccessPattern("**") shouldBe false
     restricted.canAccessPattern("docs/*") shouldBe false
     restricted.canAccessPattern("e*") shouldBe false
-    TestAuth.Admin.canAccessPattern("*") shouldBe true
+    TestPrincipals.Admin.canAccessPattern("*") shouldBe true
   }
 
   "oidcUser" should "be an administrator only in an admin group" in {

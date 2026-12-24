@@ -1,8 +1,9 @@
 package org.llm4s.ragbox.middleware
 
 import cats.effect.IO
-import com.comcast.ip4s.{Cidr, IpAddress, Ipv4Address}
+import com.comcast.ip4s.{Cidr, IpAddress}
 import org.http4s.Request
+import org.llm4s.ragbox.config.RateLimitConfig
 import org.typelevel.ci.CIStringSyntax
 
 /**
@@ -58,14 +59,8 @@ object ClientIp {
 
   val Unknown = "unknown"
 
-  /** An IP address (`10.0.0.1`, `::1`) or a CIDR (`10.0.0.0/8`). */
-  def parseCidr(value: String): Option[Cidr[IpAddress]] = {
-    val v = value.trim
-    Cidr.fromString(v).orElse(IpAddress.fromString(v).map(ip => Cidr(ip, if (ip.isInstanceOf[Ipv4Address]) 32 else 128)))
-  }
-
   /** Parse every entry, dropping ones that do not parse (config validation reports those). */
-  def apply(trustedProxies: Seq[String]): ClientIp = new ClientIp(trustedProxies.flatMap(parseCidr))
+  def apply(trustedProxies: Seq[String]): ClientIp = new ClientIp(trustedProxies.flatMap(RateLimitConfig.parseCidr))
 
   private def parseIp(value: String): Option[IpAddress] = IpAddress.fromString(value.trim).map(normalize)
 

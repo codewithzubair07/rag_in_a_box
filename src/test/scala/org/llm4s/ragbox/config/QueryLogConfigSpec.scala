@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.config
 
 import com.typesafe.config.{ConfigException, ConfigFactory}
+import org.llm4s.ragbox.ConfigLoader
 import org.llm4s.ragbox.testkit.TestFixtures
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -11,7 +12,7 @@ class QueryLogConfigSpec extends AnyFlatSpec with Matchers {
 
   /** application.conf's `query-log` section with QUERY_LOG_RETENTION_DAYS set to `value`. */
   private def retention(value: Option[String]): Option[Int] =
-    AppConfig.parseConfig(
+    ConfigLoader.parseConfig(
       ConfigFactory.parseResources("application.conf")
         .withFallback(ConfigFactory.parseMap(value.map("QUERY_LOG_RETENTION_DAYS" -> _).toMap.asJava))
         .resolve()

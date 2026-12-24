@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.config
 
 import com.typesafe.config.{ConfigException, ConfigFactory}
+import org.llm4s.ragbox.ConfigLoader
 import org.llm4s.ragbox.testkit.TestFixtures
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -11,7 +12,7 @@ class DocumentsConfigSpec extends AnyFlatSpec with Matchers {
 
   /** application.conf's `documents` section with MAX_DOCUMENT_TEXT_MB set to `value`. */
   private def maxTextMb(value: Option[String]): Int =
-    AppConfig.parseConfig(
+    ConfigLoader.parseConfig(
       ConfigFactory.parseResources("application.conf")
         .withFallback(ConfigFactory.parseMap(value.map("MAX_DOCUMENT_TEXT_MB" -> _).toMap.asJava))
         .resolve()

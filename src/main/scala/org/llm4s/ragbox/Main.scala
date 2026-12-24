@@ -55,7 +55,7 @@ object Main extends IOApp {
   /** Apply the database migrations and exit. */
   private def migrateOnly: IO[ExitCode] =
     for {
-      config <- AppConfig.load
+      config <- ConfigLoader.load
       _ <- config.database.urlError.traverse_(e => IO.raiseError(new IllegalStateException(s"Invalid DATABASE_URL: $e")))
       _ <- logger.info(s"Migrating ${config.database.effectiveHost}:${config.database.effectivePort}/${config.database.effectiveDatabase}")
       _ <- ConnectionPool.create(config.database, Some(ConnectionPool.PoolConfig(maximumPoolSize = 2, minimumIdle = 0)))
@@ -74,7 +74,7 @@ object Main extends IOApp {
     for {
       _ <- logger.info(banner)
       _ <- logger.info("Starting RAG in a Box...")
-      config <- AppConfig.load
+      config <- ConfigLoader.load
       // Validate configuration at startup
       llmAuthErrors = ModelRegistryService.default().fold(e => List(e.message), registry =>
         Llm4sPipeline.llmAuthErrors(config, ProviderRegistry.default)(using registry))
@@ -84,7 +84,7 @@ object Main extends IOApp {
           errors.traverse_(e => logger.error(s"Configuration error: $e")) *>
           IO.raiseError(new IllegalStateException(s"Configuration validation failed: ${errors.mkString(", ")}"))
       }
-      _ <- IO.whenA(AppConfig.setsPermissionsRequiredFalse())(logger.warn(
+      _ <- IO.whenA(ConfigLoader.setsPermissionsRequiredFalse())(logger.warn(
         "PERMISSIONS_REQUIRED=false no longer has any effect: queries always apply permissions. Remove the setting"
       ))
       _ <- logger.info(s"Server will listen on ${config.server.host}:${config.server.port}")

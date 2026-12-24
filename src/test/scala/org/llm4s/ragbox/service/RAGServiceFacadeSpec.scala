@@ -7,7 +7,7 @@ import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.service.DocumentCheck
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
-import org.llm4s.ragbox.testkit.{InMemoryChunkStore, InMemoryDocumentRegistry, StubSearchIndex, TestAuth, TestFixtures}
+import org.llm4s.ragbox.testkit.{InMemoryChunkStore, InMemoryDocumentRegistry, StubSearchIndex, TestPrincipals, TestFixtures}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -48,7 +48,7 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
 
   private val overrides = RAGService.SettingsOverride(fusionStrategy = Some("keyword_only"))
   private val history = Seq(ChatTurn("user", "q0"), ChatTurn("assistant", "a0"))
-  private val alice = TestAuth.user("alice", groups = Set("eng", "admins-not"))
+  private val alice = TestPrincipals.user("alice", groups = Set("eng", "admins-not"))
 
   "RAGService" should "filter a user's answers, searches and chats by their user and groups" in {
     val index = new StubSearchIndex
@@ -75,8 +75,8 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
   it should "give administrators and access tokens unfiltered (admin) authorization" in {
     val rag = new Recording
     (for {
-      admin <- rag.authorizationFor(TestAuth.Admin)
-      token <- rag.authorizationFor(TestAuth.token(Set("query"), Some(Set("docs"))))
+      admin <- rag.authorizationFor(TestPrincipals.Admin)
+      token <- rag.authorizationFor(TestPrincipals.token(Set("query"), Some(Set("docs"))))
     } yield (admin, token) shouldBe (UserAuthorization.Admin, UserAuthorization.Admin)).unsafeRunSync()
   }
 

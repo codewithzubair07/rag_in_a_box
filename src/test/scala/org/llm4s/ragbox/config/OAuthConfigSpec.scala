@@ -1,5 +1,6 @@
 package org.llm4s.ragbox.config
 
+import org.llm4s.ragbox.ConfigLoader
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.llm4s.ragbox.auth._
@@ -71,7 +72,7 @@ class OAuthConfigSpec extends AnyFlatSpec with Matchers {
   private def parsedOAuth(settings: String): OAuthConfig = {
     import com.typesafe.config.ConfigFactory
     val config = ConfigFactory.parseString(settings).withFallback(ConfigFactory.load()).resolve()
-    AppConfig.parseConfig(config).security.auth.oauth.get
+    ConfigLoader.parseConfig(config).security.auth.oauth.get
   }
 
   private val oktaSettings =

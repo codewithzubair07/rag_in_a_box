@@ -1,6 +1,7 @@
 package org.llm4s.ragbox.config
 
 import com.typesafe.config.ConfigFactory
+import org.llm4s.ragbox.ConfigLoader
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -8,7 +9,7 @@ import org.scalatest.matchers.should.Matchers
 class SecurityConfigSpec extends AnyFlatSpec with Matchers {
 
   private def load(overrides: String): AppConfig =
-    AppConfig.parseConfig(
+    ConfigLoader.parseConfig(
       ConfigFactory.parseString(overrides + "\napi-keys.openai = \"sk-test\"").withFallback(ConfigFactory.load()).resolve()
     )
 
