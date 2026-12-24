@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, nextTick, watch, computed } from 'vue'
+import { useDisplay } from 'vuetify'
 import { useChatStore } from '@/stores/chat'
 import ChatMessage from '@/components/ChatMessage.vue'
 import type { ChatSession } from '@/types/api'
@@ -7,7 +8,9 @@ import type { ChatSession } from '@/types/api'
 const chatStore = useChatStore()
 const inputText = ref('')
 const messagesContainer = ref<HTMLElement | null>(null)
-const sidebarOpen = ref(true)
+const { mobile } = useDisplay()
+// Over the chat on phones, beside it on wider screens
+const sidebarOpen = ref(!mobile.value)
 
 // Session management
 const editingTitle = ref<string | null>(null)
@@ -74,12 +77,14 @@ async function handleRate(messageId: string, rating: number) {
 
 function handleNewChat() {
   chatStore.newChat()
+  if (mobile.value) sidebarOpen.value = false
 }
 
 async function handleSelectSession(session: ChatSession) {
   if (session.id !== chatStore.currentSession?.id) {
     await chatStore.selectSession(session.id)
   }
+  if (mobile.value) sidebarOpen.value = false
 }
 
 function startEditTitle(session: ChatSession) {
@@ -145,8 +150,8 @@ function toggleSidebar() {
     <v-navigation-drawer
       v-model="sidebarOpen"
       :width="280"
-      permanent
-      :rail="!sidebarOpen"
+      :permanent="!mobile"
+      :rail="!mobile && !sidebarOpen"
       :rail-width="56"
     >
       <div class="sidebar-header d-flex align-center pa-3">
@@ -268,13 +273,13 @@ function toggleSidebar() {
     <!-- Main Chat Area -->
     <div class="chat-container d-flex flex-column flex-grow-1">
       <!-- Header -->
-      <div class="chat-header d-flex align-center pa-4">
+      <div class="chat-header d-flex flex-wrap align-center ga-2 pa-4">
         <v-btn
           icon
           variant="text"
           size="small"
           @click="toggleSidebar"
-          class="mr-2"
+          :aria-label="sidebarOpen ? 'Collapse Sidebar' : 'Expand Sidebar'"
         >
           <v-icon>{{ sidebarOpen ? 'mdi-menu-open' : 'mdi-menu' }}</v-icon>
           <v-tooltip activator="parent" location="bottom">
@@ -311,7 +316,6 @@ function toggleSidebar() {
           density="compact"
           hide-details
           style="max-width: 200px;"
-          class="mr-2"
           :loading="chatStore.collectionsLoading"
         ></v-select>
 
@@ -455,6 +459,7 @@ function toggleSidebar() {
 }
 
 .chat-container {
+  min-width: 0;
   background-color: rgb(var(--v-theme-background));
 }
 

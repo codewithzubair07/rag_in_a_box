@@ -120,7 +120,7 @@ const totalPages = computed(() => {
 
 <template>
   <div>
-    <div class="d-flex align-center mb-6">
+    <div class="d-flex flex-wrap align-center ga-2 mb-6">
       <h1 class="text-headline-large">Query Analytics</h1>
       <v-spacer></v-spacer>
       <v-btn-toggle

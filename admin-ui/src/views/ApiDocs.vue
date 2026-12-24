@@ -29,7 +29,7 @@ onMounted(() => {
 
 <template>
   <div>
-    <div class="d-flex align-center mb-4">
+    <div class="d-flex flex-wrap align-center ga-2 mb-4">
       <h1 class="text-headline-large">API Documentation</h1>
       <v-spacer />
       <v-btn
