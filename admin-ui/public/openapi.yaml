@@ -1986,7 +1986,8 @@ paths:
       summary: Ingest a directory on the server
       description: |
         Auth: admin. The path must be under an allowed root (`INGEST_ALLOWED_ROOTS`; by default the configured directory sources, i.e. `INGEST_DIR`). Files are
-        matched by `patterns` (default `*.md`, `*.txt`, `*.pdf`).
+        matched by `patterns` (default `*.md`, `*.txt`, `*.pdf`). The answer comes once the files are stored. They are found once the
+        server has indexed them in the background.
       requestBody:
         required: true
         content:
@@ -2020,7 +2021,8 @@ paths:
       description: |
         Auth: admin. URLs are checked against the ingestion URL policy (no private or
         link-local addresses unless `INGEST_URL_ALLOW_PRIVATE_NETWORKS=true`; optional host
-        allowlist `INGEST_URL_ALLOWED_HOSTS`).
+        allowlist `INGEST_URL_ALLOWED_HOSTS`). The answer comes once the pages are stored. They are found once the server
+        has indexed them in the background.
       requestBody:
         required: true
         content:
@@ -2051,7 +2053,7 @@ paths:
     post:
       tags: [Ingestion]
       summary: Run every configured ingestion source
-      description: "Auth: admin. Each source syncs its own documents: files removed from a source are removed from the index, up to the source's removal limit (`removalsHeldBack`). A source that is being run already is not started, and its result says so (`notStarted`); 409 if that is so for every source."
+      description: "Auth: admin. The answer comes once everything is stored. The server indexes it in the background (`documentsWaiting` of the source). Each source syncs its own documents: files removed from a source are removed from the index, up to the source's removal limit (`removalsHeldBack`). A source that is being run already is not started, and its result says so (`notStarted`); 409 if that is so for every source."
       responses:
         '200':
           description: One result per source
@@ -2480,6 +2482,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IndexStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/index/{id}/retry:
+    post:
+      tags: [Index]
+      summary: Try failed documents again now
+      description: "Auth: admin. The server tries failed documents again by itself, but later and later. This does not wait. 409 if `documentId` has not failed in this index, or is being indexed."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                documentId:
+                  type: string
+                  description: Only this document. Without it, all that failed
+      responses:
+        '200':
+          description: The index
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4796,6 +4837,14 @@ components:
           allOf:
             - $ref: '#/components/schemas/SourceSchedule'
           description: null if the source is disabled
+        documentsWaiting:
+          type: integer
+          format: int64
+          description: Its documents that are stored, but not indexed yet
+        documentsFailed:
+          type: integer
+          format: int64
+          description: How many of the waiting ones could not be indexed so far. `GET /api/v1/index` names some, with their errors
     SourceSchedule:
       type: object
       required: [schedule, timeZone, configured, paused, waiting]
@@ -4872,7 +4921,7 @@ components:
         documentsAdded:
           type: integer
           nullable: true
-          description: This and the other counts are null unless the run reached its end
+          description: This and the other counts are null unless the run reached its end. They count what is stored, not what is indexed
         documentsUpdated:
           type: integer
           nullable: true

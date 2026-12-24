@@ -63,7 +63,7 @@ describe('Upload view, from a URL', () => {
   })
 
   it.each([
-    ['could not be fetched', { documentsFailed: 1 }, 'could not fetch or index this page'],
+    ['could not be fetched', { documentsFailed: 1 }, 'could not fetch or store this page'],
     ['has no text', {}, 'no text was found on this page']
   ])('shows a page that %s as a failure', async (_, counts, message) => {
     post.mockResolvedValue(result(counts))

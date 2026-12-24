@@ -215,7 +215,7 @@ async function submitUrl() {
     )
     if (result.documentsFailed > 0) {
       setError(
-        'The server could not fetch or index this page. Check that the address is right, that the server can reach it, and that the collection exists.',
+        'The server could not fetch or store this page. Check that the address is right, that the server can reach it, and that the collection exists.',
         'Failed to ingest URL'
       )
       return
@@ -226,7 +226,7 @@ async function submitUrl() {
     }
 
     success.value = true
-    notification.success('URL content ingested successfully!')
+    notification.success('The page is stored. It is found once it is indexed, which happens in the background.')
     setTimeout(() => {
       router.push('/documents')
     }, 1500)

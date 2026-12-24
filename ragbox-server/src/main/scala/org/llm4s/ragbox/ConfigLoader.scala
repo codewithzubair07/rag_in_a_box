@@ -156,7 +156,9 @@ object ConfigLoader {
         retentionDays = getOptionalString(config, "query-log.retention-days").map(_ => config.getInt("query-log.retention-days"))
       ),
       documents = DocumentsConfig(
-        maxTextMb = getOptionalString(config, "documents.max-text-mb").fold(DocumentsConfig.DefaultMaxTextMb)(_ => config.getInt("documents.max-text-mb"))
+        maxTextMb = getOptionalString(config, "documents.max-text-mb").fold(DocumentsConfig.DefaultMaxTextMb)(_ => config.getInt("documents.max-text-mb")),
+        maxConcurrentIndexing = getOptionalString(config, "documents.max-concurrent-indexing")
+          .fold(DocumentsConfig.DefaultMaxConcurrentIndexing)(_ => config.getInt("documents.max-concurrent-indexing"))
       ),
       groupLookup = Option.when(config.hasPath("group-lookup.name"))(config.getString("group-lookup.name").trim).filter(_.nonEmpty).map { name =>
         val settings = ConfigUtil.joinPath("group-lookup", "settings", name)

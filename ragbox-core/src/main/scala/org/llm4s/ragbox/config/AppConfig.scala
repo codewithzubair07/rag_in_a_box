@@ -178,6 +178,9 @@ final case class AppConfig(
     if (documents.maxTextMb < 1 || documents.maxTextMb > DocumentsConfig.MaxTextMbLimit) {
       errors += s"MAX_DOCUMENT_TEXT_MB must be from 1 to ${DocumentsConfig.MaxTextMbLimit} (got ${documents.maxTextMb})"
     }
+    if (documents.maxConcurrentIndexing < 1) {
+      errors += s"INDEX_MAX_CONCURRENT_DOCUMENTS must be at least 1 (got ${documents.maxConcurrentIndexing})"
+    }
 
     errors.toList
   }
@@ -610,14 +613,17 @@ final case class GroupLookupConfig(name: String, settings: Config) {
  * Document settings.
  *
  * @param maxTextMb longest text of one document, in MB of UTF-8, whatever the document comes from
+ * @param maxConcurrentIndexing how many waiting documents a server indexes at once in the background, up to the size of the database pool
  */
 final case class DocumentsConfig(
-  maxTextMb: Int = DocumentsConfig.DefaultMaxTextMb
+  maxTextMb: Int = DocumentsConfig.DefaultMaxTextMb,
+  maxConcurrentIndexing: Int = DocumentsConfig.DefaultMaxConcurrentIndexing
 ) {
   def maxTextBytes: Long = maxTextMb.toLong * 1024 * 1024
 }
 
 object DocumentsConfig {
+  val DefaultMaxConcurrentIndexing: Int = 4
   val DefaultMaxTextMb: Int = 50
 
   /** PostgreSQL holds at most 1 GB in one value, and takes at most 1 GB with one statement. */

@@ -91,6 +91,7 @@ object RouteTemplates {
     |PUT             /api/v1/index/{id}/pause
     |PUT             /api/v1/index/{id}/resume
     |PUT             /api/v1/index/{id}/activate
+    |POST            /api/v1/index/{id}/retry
     |GET             /api/v1/visibility/config
     |GET             /api/v1/visibility/chunks
     |GET             /api/v1/visibility/chunks/{docId}

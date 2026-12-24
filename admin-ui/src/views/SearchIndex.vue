@@ -23,7 +23,7 @@ const rememberFocus = () => { opener = document.activeElement as HTMLElement | n
 const returnFocus = () => opener?.focus()
 
 const busy = ref(false)
-const pauseError = ref<AppError | null>(null)
+const actionError = ref<AppError | null>(null)
 
 /** Do it and show the new state. Returns what went wrong. */
 async function run(action: () => Promise<void>): Promise<AppError | null> {
@@ -41,7 +41,11 @@ async function run(action: () => Promise<void>): Promise<AppError | null> {
 }
 
 async function setPaused(index: IndexStatus, paused: boolean) {
-  pauseError.value = await run(() => (paused ? indexApi.pauseRebuild(index.id) : indexApi.resumeRebuild(index.id)))
+  actionError.value = await run(() => (paused ? indexApi.pauseRebuild(index.id) : indexApi.resumeRebuild(index.id)))
+}
+
+async function retry(index: IndexStatus, documentId?: string) {
+  actionError.value = await run(() => indexApi.retryFailed(index.id, documentId))
 }
 
 // Rebuild: the estimate, then the start
@@ -183,7 +187,7 @@ const announcement = computed(() => {
 
     <div class="sr-only" role="status">{{ announcement }}</div>
 
-    <ErrorAlert :error="pauseError" dismissible @dismiss="pauseError = null" />
+    <ErrorAlert :error="actionError" dismissible @dismiss="actionError = null" />
     <ErrorAlert :error="store.error" :on-retry="store.load" />
     <p v-if="store.error && store.refreshedAt" class="mb-4">
       The state could not be refreshed. What you see is from {{ store.refreshedAt.toLocaleTimeString() }}.
@@ -264,9 +268,13 @@ const announcement = computed(() => {
           <ul class="ml-6 mt-2">
             <li v-for="failure in index.failures" :key="failure.documentId" class="server-text">
               <strong>{{ failure.documentId }}</strong>: {{ failure.error }}
+              <v-btn size="small" variant="text" :disabled="busy" :aria-label="`Try ${failure.documentId} again`" @click="retry(index, failure.documentId)">
+                Try again
+              </v-btn>
             </li>
             <li v-if="index.failed > index.failures.length">and {{ count(index.failed - index.failures.length) }} more</li>
           </ul>
+          <v-btn size="small" variant="tonal" class="mt-2" :disabled="busy" @click="retry(index)">Try all again now</v-btn>
         </template>
       </v-card-text>
 

@@ -70,14 +70,14 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
   }
 
   /**
-   * One statement, and so one transaction, as are those below that change both tables. Only the first index is in it: a trigger does
-   * the same for all others.
+   * One statement writes both tables, as do those below. Only the first index is in it: a trigger does the same for all others, so
+   * `fromRun` is set once they all have their row.
    */
-  override def store(entry: DocumentEntry, text: String, indexed: Boolean): IO[StoredDocument] = {
+  override def store(entry: DocumentEntry, text: String, indexed: Boolean, fromRun: Boolean): IO[StoredDocument] = {
     // PostgreSQL text cannot hold NUL
     val stored = text.replace("\u0000", "")
-    ConnectionPool.withConnection(dataSource) { connection =>
-      Using.resource(connection.prepareStatement(
+    ConnectionPool.withTransaction(dataSource) { connection =>
+      val document = Using.resource(connection.prepareStatement(
         s"""WITH stored AS (${upsert(
             ", full_text, text_hash, revision", ", ?, ?, nextval('document_revision_seq')",
             "full_text = EXCLUDED.full_text, text_hash = EXCLUDED.text_hash, revision = EXCLUDED.revision"
@@ -98,6 +98,15 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
           StoredDocument(entry.copy(revision = Some(rs.getLong(1))), stored)
         }
       }
+      Using.resource(connection.prepareStatement(
+        "UPDATE index_documents SET from_run = ? WHERE index_id IN (SELECT id FROM search_indexes) AND document_id = ? AND from_run <> ?"
+      )) { stmt =>
+        stmt.setBoolean(1, fromRun)
+        stmt.setString(2, entry.documentId)
+        stmt.setBoolean(3, fromRun)
+        stmt.executeUpdate()
+      }
+      document
     }
   }
 
@@ -121,27 +130,39 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     documentId, revision, chunks, index, index
   ).map(_ == 1)
 
-  override def indexingFailed(index: Int, documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] = update(
+  override def retryLater(index: Int, documentId: String, error: Option[String], delay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] = update(
     s"""WITH uncounted AS (UPDATE document_registry SET chunk_count = 0 WHERE $nothingIndexed AND $Active = ? AND document_id = ?)
        |INSERT INTO index_documents AS i (index_id, document_id, waiting_since, next_attempt_at, attempts, last_error)
-       |VALUES (?, ?, now(), now() + interval '$FirstDelaySeconds seconds', 1, ?)
+       |VALUES (?, ?, now(), now() + LEAST($FirstDelaySeconds, ?) * interval '1 second', ${if (error.isDefined) 1 else 0}, ?)
        |ON CONFLICT (index_id, document_id) DO UPDATE SET
        |    indexed_revision = CASE WHEN $nothingIndexed THEN NULL ELSE i.indexed_revision END,
        |    waiting_since = COALESCE(i.waiting_since, now()),
-       |    next_attempt_at = now() + LEAST($FirstDelaySeconds * 2 ^ LEAST(i.attempts, 20), ?) * interval '1 second',
-       |    attempts = i.attempts + 1, last_error = EXCLUDED.last_error""".stripMargin,
-    index, documentId, index, documentId, error, maxDelay.toSeconds
+       |    next_attempt_at = now() + ${if (error.isDefined) s"LEAST($FirstDelaySeconds * 2 ^ LEAST(i.attempts, 20), ?)" else "?"} * interval '1 second',
+       |    attempts = i.attempts + EXCLUDED.attempts, last_error = COALESCE(EXCLUDED.last_error, i.last_error)""".stripMargin,
+    index, documentId, index, documentId, delay.toSeconds, error.orNull, delay.toSeconds
   ).void
 
-  override def due(index: Int, limit: Int, documentId: Option[String]): IO[Seq[String]] = ConnectionPool.withConnection(dataSource) { connection =>
-    Using.resource(connection.prepareStatement(
-      s"SELECT document_id FROM index_documents WHERE index_id = $index AND waiting_since IS NOT NULL AND next_attempt_at <= now()" +
-        documentId.fold("")(_ => " AND document_id = ?") + " ORDER BY next_attempt_at LIMIT ?"
-    )) { stmt =>
-      (documentId.toSeq :+ Int.box(limit)).zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
-      Using.resource(stmt.executeQuery())(rs => Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toVector)
-    }
-  }
+  override def due(index: Int, limit: Int, changesFirst: Boolean, onlyDeleted: Boolean): IO[Seq[String]] = query(
+    s"""SELECT document_id FROM index_documents i WHERE index_id = ? AND waiting_since IS NOT NULL AND next_attempt_at <= now()
+       |${if (onlyDeleted) "AND NOT EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = i.document_id)" else ""}
+       |ORDER BY ${if (changesFirst) "from_run, " else ""}next_attempt_at LIMIT ?""".stripMargin, index, limit
+  )(_.getString(1))
+
+  override def claim(index: Int, documentId: String, held: Option[Instant]): IO[Option[Instant]] = query(
+    s"""UPDATE index_documents SET next_attempt_at = now() + interval '${DocumentRegistry.ClaimedFor.toSeconds} seconds',
+       |  claimed_until = now() + interval '${DocumentRegistry.ClaimedFor.toSeconds} seconds'
+       |WHERE index_id = ? AND document_id = ? AND waiting_since IS NOT NULL AND next_attempt_at ${if (held.isDefined) "= ?" else "<= now()"}
+       |RETURNING next_attempt_at""".stripMargin, Seq(index, documentId) ++ held.map(Timestamp.from)*
+  )(_.getTimestamp(1).toInstant).map(_.headOption)
+
+  override def release(index: Int, documentId: String, held: Instant): IO[Boolean] = update(
+    "UPDATE index_documents SET next_attempt_at = now() WHERE index_id = ? AND document_id = ? AND waiting_since IS NOT NULL AND next_attempt_at = ?",
+    index, documentId, Timestamp.from(held)
+  ).map(_ > 0)
+
+  override def claimed(index: Int, documentId: String): IO[Boolean] = query(
+    s"SELECT 1 FROM index_documents i WHERE index_id = ? AND document_id = ? AND waiting_since IS NOT NULL AND ${PgIndexRegistry.Claimed}", index, documentId
+  )(_ => ()).map(_.nonEmpty)
 
   override def backlog(): IO[IndexBacklog] = ConnectionPool.withConnection(dataSource) { connection =>
     Using.resource(connection.createStatement()) { stmt =>
@@ -155,6 +176,12 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
       }
     }
   }
+
+  override def backlogBySource(): IO[Map[String, SourceBacklog]] = query(
+    s"""SELECT r.source_id, count(*), count(*) FILTER (WHERE i.attempts > 0)
+       |FROM index_documents i JOIN document_registry r USING (document_id)
+       |WHERE i.index_id = $Active AND i.waiting_since IS NOT NULL AND r.source_id IS NOT NULL GROUP BY 1""".stripMargin
+  )(rs => rs.getString(1) -> SourceBacklog(rs.getLong(2), rs.getLong(3))).map(_.toMap)
 
   override def remove(documentId: String): IO[Unit] = update(delete(" WHERE document_id = ?", s"SELECT s.id, ?, now(), now() FROM $FirstIndex"), documentId, documentId).void
 
@@ -172,6 +199,13 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
       documentId.fold("")(_ => " AND document_id = ?"),
     documentId.toSeq*
   ).void
+
+  private def query[A](sql: String, values: Any*)(row: ResultSet => A): IO[Seq[A]] = ConnectionPool.withConnection(dataSource) { connection =>
+    Using.resource(connection.prepareStatement(sql)) { stmt =>
+      values.zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
+      Using.resource(stmt.executeQuery())(rs => Iterator.continually(rs).takeWhile(_.next()).map(row).toVector)
+    }
+  }
 
   private def update(sql: String, values: Any*): IO[Int] = ConnectionPool.withConnection(dataSource) { connection =>
     Using.resource(connection.prepareStatement(sql)) { stmt =>

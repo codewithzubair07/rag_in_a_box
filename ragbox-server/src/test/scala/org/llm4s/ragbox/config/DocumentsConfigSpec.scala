@@ -10,13 +10,13 @@ import scala.jdk.CollectionConverters._
 
 class DocumentsConfigSpec extends AnyFlatSpec with Matchers {
 
-  /** application.conf's `documents` section with MAX_DOCUMENT_TEXT_MB set to `value`. */
-  private def maxTextMb(value: Option[String]): Int =
+  /** application.conf's `documents` section with these variables set. */
+  private def documents(env: (String, String)*): DocumentsConfig =
     ConfigLoader.parseConfig(
-      ConfigFactory.parseResources("application.conf")
-        .withFallback(ConfigFactory.parseMap(value.map("MAX_DOCUMENT_TEXT_MB" -> _).toMap.asJava))
-        .resolve()
-    ).documents.maxTextMb
+      ConfigFactory.parseResources("application.conf").withFallback(ConfigFactory.parseMap(env.toMap.asJava)).resolve()
+    ).documents
+
+  private def maxTextMb(value: Option[String]): Int = documents(value.map("MAX_DOCUMENT_TEXT_MB" -> _).toSeq*).maxTextMb
 
   "MAX_DOCUMENT_TEXT_MB" should "be 50 unless set, and refuse a value that is not a number" in {
     maxTextMb(None) shouldBe 50
@@ -30,5 +30,14 @@ class DocumentsConfigSpec extends AnyFlatSpec with Matchers {
       TestFixtures.testAppConfig.copy(documents = DocumentsConfig(mb)).validate().filter(_.contains("MAX_DOCUMENT_TEXT_MB"))
     Seq(0, 501).foreach(errors(_) should have size 1)
     Seq(1, 500).foreach(errors(_) shouldBe empty)
+  }
+
+  "INDEX_MAX_CONCURRENT_DOCUMENTS" should "be 4 unless set, and at least 1" in {
+    documents().maxConcurrentIndexing shouldBe 4
+    documents("INDEX_MAX_CONCURRENT_DOCUMENTS" -> "9").maxConcurrentIndexing shouldBe 9
+    def errors(n: Int) = TestFixtures.testAppConfig.copy(documents = DocumentsConfig(maxConcurrentIndexing = n)).validate()
+      .filter(_.contains("INDEX_MAX_CONCURRENT_DOCUMENTS"))
+    errors(0) should have size 1
+    errors(1) shouldBe empty
   }
 }

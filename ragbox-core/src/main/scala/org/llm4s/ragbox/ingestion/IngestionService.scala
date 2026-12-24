@@ -9,6 +9,7 @@ import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawl
 import org.llm4s.rag.loader.s3.S3Loader
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.model.IngestionRun
+import org.llm4s.ragbox.registry.SourceBacklog
 import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
@@ -58,8 +59,11 @@ final case class IngestionStatus(
  *
  * @param lastRun  the last run that is not in progress
  * @param schedule None if the source is disabled
+ * @param backlog  which of its documents are stored, but not indexed yet
  */
-final case class SourceStatus(running: Boolean, lastRun: Option[IngestionRun], schedule: Option[SourceSchedule], scheduleOrigin: Option[String])
+final case class SourceStatus(
+  running: Boolean, lastRun: Option[IngestionRun], schedule: Option[SourceSchedule], scheduleOrigin: Option[String], backlog: SourceBacklog
+)
 
 /**
  * Progress notification for one source run, published to [[IngestionService]]'s listener
@@ -117,7 +121,8 @@ final case class SourceDisabled(source: String) extends RuntimeException(s"Sourc
 /**
  * Service for managing document ingestion from configured sources.
  *
- * Every document is written through [[RAGService.upsertSourceDocument]], not `RAG.sync`:
+ * Every document is written through [[RAGService.upsertSourceDocument]], not `RAG.sync`. That stores the document and leaves
+ * indexing it to the background, so a run ends once everything is stored; what it deletes is gone at once.
  *
  *  - '''Source-scoped sync.''' Each document is recorded in ragbox's persistent registry with
  *    the id of the source that listed it. A source's sync removes only the documents it owns and
@@ -545,7 +550,6 @@ class IngestionService(
               ("db_id" -> docId)
             val id = s"${config.name}:$docId"
             ragService.upsertSourceDocument(config.name, id, content, metadata).attempt.flatMap {
-              case Right(response) if !response.indexed => recordFailure(config.name, state, id, response.message).flatMap(loop)
               case Right(response) => loop(state.record(response.action))
               case Left(e) => recordFailure(config.name, state, id, String.valueOf(e.getMessage)).flatMap(loop)
             }
@@ -601,7 +605,6 @@ class IngestionService(
                 sourceId, doc.id, doc.content, doc.metadata,
                 outdated = _.values.exists(value => secrets.strip(value) != value)
               ).attempt.flatMap {
-                case Right(response) if !response.indexed => recordFailure(sourceName, state.seen(doc.id), doc.id, response.message).flatMap(loop)
                 case Right(response) => loop(state.seen(doc.id).stored(doc.id).record(response.action))
                 // Not ingested, but still at the source: keep its previous version
                 case Left(e) => recordFailure(sourceName, state.seen(doc.id), doc.id, String.valueOf(e.getMessage)).flatMap(loop)
@@ -807,6 +810,7 @@ class IngestionService(
       // In this order, a run that is no longer in progress has its result
       running <- history.fold(active.get)(_.running(names))
       runs <- history.traverse(_.latest(names))
+      backlogs <- ragService.getDocumentRegistry.backlogBySource()
     } yield IngestionStatus(
       running = running.nonEmpty,
       lastRun = runs.fold(own.lastRun)(_.flatMap(_.endedAt).maxOption),
@@ -814,7 +818,7 @@ class IngestionService(
       nextScheduledRun = planned.flatMap(_.nextDue).minOption,
       sources = names.map { name =>
         val schedule = planned.find(_.source == name)
-        name -> SourceStatus(running(name), runs.flatMap(_.find(_.source == name)), schedule, schedule.flatMap(originOf))
+        name -> SourceStatus(running(name), runs.flatMap(_.find(_.source == name)), schedule, schedule.flatMap(originOf), backlogs.getOrElse(name, SourceBacklog(0, 0)))
       }.toMap
     )
   }

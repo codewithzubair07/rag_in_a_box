@@ -23,6 +23,7 @@ import java.sql.{Connection, DriverManager}
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
+import scala.concurrent.duration._
 import scala.util.Using
 
 /**
@@ -192,6 +193,11 @@ trait PgVectorFixture extends TestContainerForAll { self: Suite =>
     } yield LiveService(service, runtime, collections, ds)
   }
 
+  /** Index what waits as a server does, until nothing does. A source's run leaves its documents to this. */
+  def finishWaiting(service: RAGService): IO[Unit] = service.indexWaiting(poll = 50.millis, pause = 50.millis).background.surround(
+    (IO.sleep(20.millis) *> service.getDocumentRegistry.backlog()).iterateUntil(_.waiting == 0).timeout(30.seconds)
+  ).void
+
   /** Create `paths` as public collections, for tests that are not about who may read them. */
   def createPublic(service: RAGService, paths: String*): IO[Unit] = IO.blocking(paths.foreach { path =>
     service.collections.ensureExists(CollectionConfig.publicLeaf(CollectionPath.unsafe(path))).fold(e => throw new IllegalStateException(e.message), identity)
@@ -218,11 +224,12 @@ trait PgVectorFixture extends TestContainerForAll { self: Suite =>
 
 object PgVectorFixture {
 
-  /** SQL: the schema of V9 as V8 left it, with what is in the first index. */
+  /** SQL: the schema of V9 (and V13, which adds to it) as V8 left it, with what is in the first index. */
   val UndoV9: String =
     """DROP TRIGGER wait_in_other_indexes ON document_registry; DROP FUNCTION wait_in_other_indexes();
       |ALTER TABLE index_documents DETACH PARTITION document_index; ALTER TABLE index_chunks DETACH PARTITION chunk_registry;
       |DROP TABLE index_documents, index_chunks;
+      |ALTER TABLE document_index DROP COLUMN IF EXISTS from_run, DROP COLUMN IF EXISTS claimed_until;
       |ALTER TABLE document_index ADD CONSTRAINT document_index_index_id_fkey FOREIGN KEY (index_id) REFERENCES search_indexes(id);
       |ALTER TABLE chunk_registry DROP COLUMN index_id;
       |ALTER TABLE search_indexes DROP CONSTRAINT search_indexes_one_building, DROP COLUMN paused, DROP COLUMN state_since;""".stripMargin

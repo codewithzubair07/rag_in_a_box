@@ -26,6 +26,9 @@ const actionError = ref<AppError | null>(null)
 /** Whether the result is of a run that was cancelled: it has an `error` too, and only the history tells the two apart. */
 const wasCancelled = (result: IngestResult) => findSource(result.sourceName)?.lastRun?.state === 'cancelled'
 
+/** A run ends before its documents are indexed. */
+const stored = (count: number) => `${count} documents stored${count ? ', to be indexed in the background' : ''}.`
+
 async function runAllSources() {
   actionError.value = null
   try {
@@ -44,9 +47,9 @@ async function runAllSources() {
       notStarted.length > 0 && `Not started, as another run has them: ${names(notStarted)}.`
     ].filter(Boolean)
     if (problems.length > 0) {
-      notification.warning(`${problems.join(' ')} ${totalDocs} documents processed.`)
+      notification.warning(`${problems.join(' ')} ${stored(totalDocs)}`)
     } else {
-      notification.success(`Ingestion complete! ${totalDocs} documents processed.`)
+      notification.success(`Ingestion complete! ${stored(totalDocs)}`)
     }
   } catch (e) {
     actionError.value = toAppError(e)
@@ -68,11 +71,11 @@ async function runSingleSource(name: string, options?: { maxRemovals: number } |
     } else if (result.error) {
       notification.error(`${name} failed: ${result.error}`)
     } else if (result.documentsFailed > 0) {
-      notification.warning(`${name}: ${result.documentsFailed} document(s) failed, ${totalDocs} processed.`)
+      notification.warning(`${name}: ${result.documentsFailed} document(s) failed. ${stored(totalDocs)}`)
     } else if (result.removalsHeldBack > 0) {
-      notification.warning(`${name}: ${result.removalsHeldBack} removal(s) held back, ${totalDocs} documents processed.`)
+      notification.warning(`${name}: ${result.removalsHeldBack} removal(s) held back. ${stored(totalDocs)}`)
     } else {
-      notification.success(`${name} complete! ${totalDocs} documents processed.`)
+      notification.success(`${name} complete! ${stored(totalDocs)}`)
     }
   } catch (e) {
     const error = toAppError(e)
@@ -435,6 +438,15 @@ watch(() => wsStore.ingestionProgress, () => store.load(), { deep: true })
                 <tr v-if="source.schedule">
                   <th scope="row">Next run</th>
                   <td>{{ nextRunText(source) }}</td>
+                </tr>
+                <tr v-if="source.documentsWaiting">
+                  <th scope="row">To be indexed</th>
+                  <td>
+                    {{ source.documentsWaiting.toLocaleString() }} stored document(s) wait
+                    <template v-if="source.documentsFailed">
+                      · <router-link to="/search-index">{{ source.documentsFailed.toLocaleString() }} failed so far</router-link>
+                    </template>
+                  </td>
                 </tr>
               </tbody>
             </v-table>

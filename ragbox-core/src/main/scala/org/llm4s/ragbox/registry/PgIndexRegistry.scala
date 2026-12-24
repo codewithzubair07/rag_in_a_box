@@ -254,27 +254,21 @@ final class PgIndexRegistry(dataSource: DataSource, firstVectors: String) {
   )(rs => RebuildSize(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4))).map(_.head)
 
   /**
-   * Take a document that is due in the index `id`, for [[ClaimMinutes]]: until then no server takes it, unless it is written again.
+   * Let documents that failed in the index `id` be tried again now, as if they had not: `documentId`, or all.
    *
-   * @param onlyDeleted only one that was deleted
+   * @return how many
    */
-  def claim(id: Int, onlyDeleted: Boolean): IO[Option[String]] = query(dataSource,
-    s"""UPDATE index_documents SET next_attempt_at = now() + interval '$ClaimMinutes minutes' WHERE index_id = ? AND document_id = (
-       |  SELECT document_id FROM index_documents i WHERE index_id = ? AND waiting_since IS NOT NULL AND next_attempt_at <= now()
-       |    ${if (onlyDeleted) "AND NOT EXISTS (SELECT 1 FROM document_registry r WHERE r.document_id = i.document_id)" else ""}
-       |  ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED
-       |) RETURNING document_id""".stripMargin, id, id
-  )(_.getString(1)).map(_.headOption)
+  def retry(id: Int, documentId: Option[String]): IO[Int] = update(dataSource,
+    s"""UPDATE index_documents i SET next_attempt_at = now(), attempts = 0, last_error = NULL
+       |WHERE index_id = ? AND waiting_since IS NOT NULL AND attempts > 0 AND $Claimed IS NOT TRUE${documentId.fold("")(_ => " AND document_id = ?")}""".stripMargin,
+    id +: documentId.toSeq*
+  )
 
   /** Whether documents wait in the active index that no request is indexing now: they failed before, or wait for some time. */
   def activeIsBehind: IO[Boolean] = query(dataSource,
     s"""SELECT EXISTS (SELECT 1 FROM index_documents WHERE index_id = $Active AND waiting_since IS NOT NULL AND next_attempt_at <= now()
        |  AND (attempts > 0 OR waiting_since < now() - interval '30 seconds'))""".stripMargin
   )(_.getBoolean(1)).map(_.head)
-
-  /** Give a document back that was taken with [[claim]]. */
-  def release(id: Int, documentId: String): IO[Unit] =
-    update(dataSource, "UPDATE index_documents SET next_attempt_at = now() WHERE index_id = ? AND document_id = ? AND waiting_since IS NOT NULL", id, documentId).void
 
   /** A transaction while which no server, of any version, changes the registry: it waits for statements only, not for indexing. */
   private def withoutWrites[A](work: Connection => A): IO[A] = ConnectionPool.withTransaction(dataSource) { conn =>
@@ -291,6 +285,9 @@ object PgIndexRegistry {
   /** SQL: the id of the index that is searched. */
   val Active: String = s"(SELECT id FROM search_indexes WHERE state = '${IndexRecord.Active}')"
 
+  /** SQL: whether a server has taken what waits (`i`), and works on it. Whatever else changes when it is due ends the claim. */
+  private[registry] val Claimed: String = "(i.claimed_until = i.next_attempt_at AND i.next_attempt_at > now())"
+
   /** SQL: whether the text of the current version of the document `r` is stored. */
   private val HasText = "(r.text_hash IS NOT DISTINCT FROM r.content_hash)"
 
@@ -300,9 +297,6 @@ object PgIndexRegistry {
 
   /** How many documents are named as examples. */
   private val Examples = 10
-
-  /** Longer than embedding a document takes. If it takes longer, or the server stops, another one embeds it again. */
-  private val ClaimMinutes = 5
 
   private val ExclusionViolation = "23P01"
 

@@ -6,7 +6,7 @@ import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.model.CollectionStats
 
 import java.time.Instant
-import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration._
 
 /**
  * What the registry says about a document, whether or not that version is indexed yet.
@@ -71,6 +71,9 @@ final case class StoredDocument(entry: DocumentEntry, text: String)
  */
 final case class IndexBacklog(waiting: Int, since: Option[Instant], withoutText: Int)
 
+/** How many documents of a source wait to be indexed, and how many of these failed at least once. */
+final case class SourceBacklog(waiting: Long, failed: Long)
+
 /**
  * A page of document entries and how many match in all.
  */
@@ -124,8 +127,10 @@ trait DocumentRegistry {
   /**
    * Store a document with its text, under a new revision, in one transaction. From then on it waits to be indexed,
    * unless its vectors are `indexed` already. The entry's `chunkCount` counts only for a new document.
+   *
+   * @param fromRun whether a source's run stores it: then it lets changes through the API pass (see [[due]])
    */
-  def store(entry: DocumentEntry, text: String, indexed: Boolean = false): IO[StoredDocument]
+  def store(entry: DocumentEntry, text: String, indexed: Boolean = false, fromRun: Boolean = false): IO[StoredDocument]
 
   /** A document with its text, if that is the text of its current version. The only read of the text. */
   def stored(documentId: String): IO[Option[StoredDocument]]
@@ -138,18 +143,42 @@ trait DocumentRegistry {
   def indexed(index: Int, documentId: String, revision: Long, chunks: Int): IO[Boolean]
 
   /**
-   * Record that indexing a document in `index`, or deleting its vectors there, failed. It is due again after a time that
-   * doubles with every failure, up to `maxDelay`.
+   * Record that indexing a document in `index`, or deleting its vectors there, did not happen.
    *
+   * @param error          why it failed: it is due again after a time that doubles with every failure, up to `delay`. None if it did
+   *                       not fail, but has to wait: it is due after `delay`
    * @param nothingIndexed whether its vectors and chunks are gone
    */
-  def indexingFailed(index: Int, documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit]
+  def retryLater(index: Int, documentId: String, error: Option[String], delay: FiniteDuration, nothingIndexed: Boolean): IO[Unit]
 
-  /** Ids of documents that wait to be indexed in `index`, or for their vectors to be deleted there, and are due; only `documentId`, if given. */
-  def due(index: Int, limit: Int, documentId: Option[String] = None): IO[Seq[String]]
+  /**
+   * Ids of documents that wait to be indexed in `index`, or for their vectors to be deleted there, and are due, the longest first.
+   *
+   * @param changesFirst whether those that a source's run stored come after all others
+   * @param onlyDeleted  only those that were deleted
+   */
+  def due(index: Int, limit: Int, changesFirst: Boolean = false, onlyDeleted: Boolean = false): IO[Seq[String]]
+
+  /**
+   * Take a document that is due in `index` for a few minutes ([[DocumentRegistry.ClaimedFor]]): until then no server takes it,
+   * unless it is written again.
+   *
+   * @param held the claim to extend, instead of taking a document that is due
+   * @return the claim; None if somebody else has it, or the document was written or deleted
+   */
+  def claim(index: Int, documentId: String, held: Option[Instant] = None): IO[Option[Instant]]
+
+  /** Give a document back that was taken with [[claim]]: it is due now. @return whether `held` was still the claim */
+  def release(index: Int, documentId: String, held: Instant): IO[Boolean]
+
+  /** Whether a server has taken this document of `index`, and works on it. */
+  def claimed(index: Int, documentId: String): IO[Boolean]
 
   /** What is not indexed in the active index. */
   def backlog(): IO[IndexBacklog]
+
+  /** How many documents of each source wait in the active index, and how many of these failed. Sources without any are left out. */
+  def backlogBySource(): IO[Map[String, SourceBacklog]]
 
   /**
    * Delete a document entry with its text. Its vectors and chunks wait to be deleted, until [[removed]] from each index.
@@ -297,4 +326,10 @@ trait DocumentRegistry {
    * Mark sync as completed.
    */
   def markSyncComplete(): IO[Unit]
+}
+
+object DocumentRegistry {
+
+  /** Until another server takes over from one that was killed. A server that works on a document extends its claim. */
+  val ClaimedFor: FiniteDuration = 2.minutes
 }

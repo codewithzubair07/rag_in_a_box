@@ -16,6 +16,7 @@ object IndexRoutes {
 
   final case class RebuildRequest(acceptMissingDocuments: Option[Boolean] = None) derives Decoder
   final case class ActivateRequest(evenIfIncomplete: Option[Boolean] = None) derives Decoder
+  final case class RetryRequest(documentId: Option[String] = None) derives Decoder
 
   def routes(ragService: RAGService): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(Authz.under("/api/v1/index"))(AuthedRoutes.of[Principal, IO] {
 
@@ -42,6 +43,10 @@ object IndexRoutes {
     // PUT /api/v1/index/:id/activate - Search it from now on: go back to it, or do not wait for the rest
     case (req @ PUT -> Root / "api" / "v1" / "index" / IntVar(id) / "activate") as _ =>
       req.as[ActivateRequest].flatMap(body => ragService.indexes.flatMap(_.activate(id, body.evenIfIncomplete.contains(true)))).flatMap(now => Ok(now.asJson))
+
+    // POST /api/v1/index/:id/retry - Try the documents that failed again now, or one of them
+    case (req @ POST -> Root / "api" / "v1" / "index" / IntVar(id) / "retry") as _ =>
+      req.as[RetryRequest].flatMap(body => ragService.indexes.flatMap(_.retry(id, body.documentId))).flatMap(now => Ok(now.asJson))
 
     // DELETE /api/v1/index/:id - Cancel building it, or remove a retired one
     case DELETE -> Root / "api" / "v1" / "index" / IntVar(id) as _ =>

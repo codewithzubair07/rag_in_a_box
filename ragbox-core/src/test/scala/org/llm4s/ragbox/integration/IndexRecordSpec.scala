@@ -75,10 +75,7 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   }
 
   private def finishWaiting(db: DatabaseConfig, service: RAGService): IO[Unit] =
-    execute(db, "UPDATE document_index SET next_attempt_at = now() WHERE waiting_since IS NOT NULL") *>
-      service.indexWaiting(poll = 50.millis, pause = 50.millis).background.surround(
-        (IO.sleep(20.millis) *> service.getDocumentRegistry.backlog()).iterateUntil(_.waiting == 0).timeout(30.seconds)
-      ).void
+    execute(db, "UPDATE document_index SET next_attempt_at = now() WHERE waiting_since IS NOT NULL") *> finishWaiting(service)
 
   private def recorded(db: DatabaseConfig): IO[String] =
     rows(db, "SELECT concat_ws(' ', embedding_provider, embedding_model, embedding_dimensions) FROM search_indexes").map(_.mkString(", "))
@@ -340,9 +337,9 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     """ALTER TABLE document_index DROP CONSTRAINT document_index_document_id_key, DROP COLUMN index_id;
       |ALTER TABLE document_index ADD PRIMARY KEY (document_id);
       |DROP TABLE search_indexes; DROP FUNCTION search_indexes_require_active();
-      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9', '10', '11', '12')""".stripMargin)
+      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9', '10', '11', '12', '13')""".stripMargin)
 
-  private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("12")).void
+  private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("13")).void
 
   "A V7 database with documents" should "be taken to be built with the configured model, if its vectors are as long" in withContainers { pg =>
     val db = freshDatabase(pg)

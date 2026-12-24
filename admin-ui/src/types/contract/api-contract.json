@@ -767,6 +767,8 @@
         "config" : {
           "path" : "/data"
         },
+        "documentsFailed" : 2,
+        "documentsWaiting" : 12,
         "enabled" : true,
         "lastRun" : {
           "documentsAdded" : 1,
@@ -1180,6 +1182,8 @@
     "config" : {
       "path" : "/data"
     },
+    "documentsFailed" : 2,
+    "documentsWaiting" : 12,
     "enabled" : true,
     "lastRun" : {
       "documentsAdded" : 1,

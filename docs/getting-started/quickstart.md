@@ -190,7 +190,7 @@ at `/data`):
 | `INGEST_SCHEDULE` | | Re-ingest periodically, for sources without their own schedule: a cron expression (`0 2 * * *`), `hourly`, `daily`, `weekly` or an interval such as `30m`, `1h` |
 | `INGEST_SCHEDULE_TZ` | server time zone | Time zone of a cron schedule, e.g. `Europe/London` or `UTC` |
 
-Only new and changed files are re-indexed, and deleted files are removed. Trigger a run with
+Only new and changed files are indexed again, in the background after the run, and deleted files are removed. Trigger a run with
 `POST /api/v1/ingest/run` (see the [Ingestion API](/api/ingestion)).
 
 ## Next Steps

@@ -27,7 +27,8 @@ instead. Administrators can also run, pause and schedule the sources on the
 
 ## Ingestion Result
 
-Every ingestion answers with one or more results:
+Every ingestion answers with one or more results, **once everything is stored**. The server then indexes the documents in the
+background, so a new one is found a little later. See [Documents that wait to be indexed](#waiting).
 
 ```json
 {
@@ -50,8 +51,21 @@ Every ingestion answers with one or more results:
 because of the source's [limit on removals](/guide/configuration#removal-limit) or `maxRemovals`;
 `removalsHeldBackReason` says why. Such a run is not a failure: `error` is `null` and the status `200`.
 
+The other counts say what was stored: `documentsAdded` and `documentsUpdated` are not all indexed yet, and `documentsFailed` could not be read or
+stored. What was deleted is gone from searches at once.
+
 A result with an `error` is returned with status `500`. The server log says why documents failed, for the
 first 100 of a run.
+
+### Documents that wait to be indexed {#waiting}
+
+- [Sources](#sources) and the status say for each source how many of its documents wait (`documentsWaiting`), and how many of these
+  could not be indexed so far (`documentsFailed`). `GET /api/v1/index` [names some of those](/api/rebuild#list), and why.
+- The server tries them again by itself. To try at once, use [Try Failed Documents Again](/api/rebuild#retry).
+- Until a changed document is indexed, searches find its previous version. A document that moved to another collection is not found in the old one any more, and in the new
+  one once it is indexed.
+- Documents sent through the API do not wait for those of a run: they are indexed with their request.
+- One server indexes [several documents at once](/guide/configuration#background-indexing), and several servers share the work.
 
 ---
 
@@ -278,8 +292,8 @@ One entry for each run of one source, newest first. `total` counts all pages.
 | `state` | Meaning |
 |---------|---------|
 | `running` | In progress, on any replica |
-| `succeeded` | It reached its end, and no document failed. Removals can be held back |
-| `succeeded_with_failures` | It reached its end, but `documentsFailed` documents could not be ingested |
+| `succeeded` | Everything is stored. Documents can still [wait to be indexed](#waiting). Removals can be held back |
+| `succeeded_with_failures` | It reached its end, but `documentsFailed` documents could not be read or stored |
 | `failed` | It stopped, for example because the source could not be listed. `error` says why |
 | `cancelled` | It was stopped before its end, because an administrator [cancelled](#cancel) it or the replica was shut down |
 | `interrupted` | Nobody runs it any more, and its end is not known: its replica stopped suddenly, or lost its connection to the database |
@@ -325,7 +339,9 @@ GET /api/v1/ingest/sources
       "paused": false,
       "nextRun": "2026-01-16T05:00:00Z",
       "waiting": false
-    }
+    },
+    "documentsWaiting": 12,
+    "documentsFailed": 2
   }
 ]
 ```
@@ -341,6 +357,8 @@ GET /api/v1/ingest/sources
 | `schedule.paused` | Whether it is [paused](#pause) |
 | `schedule.nextRun` | When it is due next; `null` if it is paused or `off` |
 | `schedule.waiting` | Whether a run begins as soon as it can: it came due, or a [follow-up run](#follow-up) was asked for |
+| `documentsWaiting` | Its documents that are stored, but [not indexed yet](#waiting) |
+| `documentsFailed` | How many of these could not be indexed so far |
 
 `sourceType` is `directory`, `url`, `database`, `web` or `s3`.
 

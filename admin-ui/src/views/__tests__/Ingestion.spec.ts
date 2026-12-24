@@ -47,7 +47,8 @@ const schedule = (overrides: Partial<SourceSchedule> = {}): SourceSchedule => ({
   paused: false, nextRun: '2026-01-16T00:00:00Z', waiting: false, ...overrides
 })
 const source = (overrides: Partial<IngestionSource> = {}): IngestionSource => ({
-  name: 'docs/a', sourceType: 'url', enabled: true, config: {}, running: false, lastRun: null, schedule: schedule(), ...overrides
+  name: 'docs/a', sourceType: 'url', enabled: true, config: {}, running: false, lastRun: null, schedule: schedule(),
+  documentsWaiting: 0, documentsFailed: 0, ...overrides
 })
 
 /** What the server answers to the refreshes from now on. */
@@ -67,7 +68,7 @@ const VDialog = { props: ['modelValue'], template: '<div v-if="modelValue" class
 let wrapper: VueWrapper
 
 async function mountPage() {
-  wrapper = mount(Ingestion, { global: { plugins: [createPinia()], stubs: { VDialog } } })
+  wrapper = mount(Ingestion, { global: { plugins: [createPinia()], stubs: { VDialog, RouterLink: { template: '<a><slot /></a>' } } } })
   await flushPromises()
 }
 
@@ -93,13 +94,13 @@ describe('Ingestion view', () => {
     await wrapper.get('.v-list-item button').trigger('click')
     await flushPromises()
     expect(post).toHaveBeenLastCalledWith('/ingest/run/docs%2Fa', undefined, untilTheEnd)
-    expect(notify.warning).toHaveBeenLastCalledWith('docs/a: 1 document(s) failed, 0 processed.')
+    expect(notify.warning).toHaveBeenLastCalledWith('docs/a: 1 document(s) failed. 0 documents stored.')
 
     post.mockResolvedValue({ data: [failed] })
     await wrapper.findAll('button').find((b) => b.text() === 'Run All Sources')!.trigger('click')
     await flushPromises()
     expect(notify.warning).toHaveBeenLastCalledWith(
-      'Ingestion completed with errors in 1 source(s). 0 documents processed.'
+      'Ingestion completed with errors in 1 source(s). 0 documents stored.'
     )
     expect(notify.success).not.toHaveBeenCalled()
   })
@@ -135,13 +136,20 @@ describe('Ingestion view', () => {
     post.mockResolvedValue({ data: heldBack })
     await wrapper.get('.v-list-item button').trigger('click')
     await flushPromises()
-    expect(notify.warning).toHaveBeenLastCalledWith('docs/a: 12 removal(s) held back, 0 documents processed.')
+    expect(notify.warning).toHaveBeenLastCalledWith('docs/a: 12 removal(s) held back. 0 documents stored.')
 
     post.mockResolvedValue({ data: [heldBack] })
     await wrapper.findAll('button').find((b) => b.text() === 'Run All Sources')!.trigger('click')
     await flushPromises()
-    expect(notify.warning).toHaveBeenLastCalledWith('Removals held back in 1 source(s). 0 documents processed.')
+    expect(notify.warning).toHaveBeenLastCalledWith('Removals held back in 1 source(s). 0 documents stored.')
     expect(notify.success).not.toHaveBeenCalled()
+  })
+
+  it('shows how many documents wait to be indexed, and where to see those that failed', async () => {
+    serve([source({ documentsWaiting: 12, documentsFailed: 2 }), source({ name: 'wiki' })])
+    await mountPage()
+    expect(wrapper.get('[data-testid="source-docs/a"]').text()).toMatch(/To be indexed\s*12 stored document\(s\) wait\s*·\s*2 failed so far/)
+    expect(wrapper.get('[data-testid="source-wiki"]').text()).not.toContain('To be indexed')
   })
 
   describe('running all sources', () => {
@@ -151,7 +159,7 @@ describe('Ingestion view', () => {
       post.mockResolvedValue({ data: [complete, notStarted] })
       await click('Run All Sources')
       expect(notify.warning).toHaveBeenCalledExactlyOnceWith(
-        'Not started, as another run has them: wiki. 2 documents processed.'
+        'Not started, as another run has them: wiki. 2 documents stored, to be indexed in the background.'
       )
     })
 
@@ -160,7 +168,7 @@ describe('Ingestion view', () => {
       serve([source({ lastRun: run('cancelled', unknownCounts) })])
       post.mockResolvedValue({ data: [{ ...failed, documentsFailed: 0, error: 'The run was cancelled' }] })
       await click('Run All Sources')
-      expect(notify.warning).toHaveBeenCalledExactlyOnceWith('Cancelled: docs/a. 0 documents processed.')
+      expect(notify.warning).toHaveBeenCalledExactlyOnceWith('Cancelled: docs/a. 0 documents stored.')
     })
 
     it('shows why none could be started', async () => {

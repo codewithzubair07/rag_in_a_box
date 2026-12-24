@@ -194,6 +194,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `REQUEST_SIZE_ENABLED` | `true` | Enable request size limits |
 | `MAX_BODY_SIZE_MB` | `10` | Maximum request body size |
 | `MAX_DOCUMENT_TEXT_MB` | `50` | Longest text of one document, from any source (see [Document Text Size](guide/configuration.md#document-text-size)) |
+| `INDEX_MAX_CONCURRENT_DOCUMENTS` | `4` | How many waiting documents a server indexes at once in the background (see [Background Indexing](guide/configuration.md#background-indexing)) |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Longest wait for open connections on shutdown (see [Graceful Shutdown](guide/configuration.md#graceful-shutdown)) |
 
 ### Observability
@@ -661,6 +662,32 @@ When you have checked the result, delete the old volume (`$PV`).
 
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
+
+### Ingestion runs store, and the servers index in the background {#background-indexing}
+
+A run of an ingestion source now ends once everything is stored. The servers then index the documents, each server several at once.
+
+**What you will notice**
+
+- **A finished run no longer means that its documents are found.** `documentsAdded` and `documentsUpdated` count what is stored. How many documents still wait is
+  on the *Ingestion* page and in [the API](api/ingestion.md#waiting), for each source. This also holds for `POST /api/v1/ingest/directory` and `/url`. A script that
+  searches right after a run has to wait until `documentsWaiting` is 0.
+- **A document that cannot be embedded is no failure of the run any more.** `documentsFailed` and `succeeded_with_failures` are only for documents that could not be read or
+  stored. If you have an alert on them, add one on `ragbox_index_documents{state="active",status="failed"}`.
+- **Deletes and moves to another collection take effect at once**, also while thousands of documents wait. Until a changed document is indexed, its
+  previous version is found. A file that was renamed is not found until it is indexed under its new name.
+- **The oldest waiting document can be older than before** after a large run. If you have an alert on `ragbox_documents_oldest_waiting_seconds`, see
+  [the new advice](api/health.md#metrics).
+- **More requests to the embedding provider at once**: up to 4 for each server. Set [`INDEX_MAX_CONCURRENT_DOCUMENTS`](guide/configuration.md#background-indexing) to `1` for one at a time.
+- **A rate limit (429) is no failure of a document.** The server pauses and goes on. The document waits without an error.
+- **Administrators can try failed documents again at once**, on the *Search Index* page or [through the API](api/rebuild.md#retry).
+
+Documents sent through the API are indexed with their request, as before.
+
+**Rolling updates work**, and you can go back to the previous version, which then indexes what waits, one document at a time. While both versions run, a run on an old
+server still indexes its documents itself, and old servers still count a rate limit as a failure.
+
+**The migration** adds two columns and an index to `index_documents`, which has no texts. Writes wait for that moment.
 
 ### Sign-ins and live events are shared by all servers {#shared-state}
 

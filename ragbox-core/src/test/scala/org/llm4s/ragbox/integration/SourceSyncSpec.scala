@@ -93,7 +93,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     ragService(db).use { service =>
       IO {
         val ingestion = IngestionService(service, config)
-        ingestion.runAll().unsafeRunSync()
+        (ingestion.runAll() *> finishWaiting(service)).unsafeRunSync()
         search(service, "glaciers icebergs polar") should not be empty
 
         Files.delete(alpha.resolve("a1.txt"))
@@ -114,7 +114,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     // First server instance
     val first = FakeEmbeddings()
     ragService(db, first).use { service =>
-      IngestionService(service, config).runAll()
+      IngestionService(service, config).runAll() <* finishWaiting(service)
     }.unsafeRunSync().map(counts) shouldBe Seq((2, 0, 0, 0, None), (1, 0, 0, 0, None))
     first.embeddedCount should be > 0
 
@@ -126,7 +126,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     val second = FakeEmbeddings()
     ragService(db, second).use { service =>
       IO {
-        val results = IngestionService(service, config).runAll().unsafeRunSync()
+        val results = (IngestionService(service, config).runAll() <* finishWaiting(service)).unsafeRunSync()
         results.map(counts) shouldBe Seq((0, 0, 1, 1, None), (0, 1, 0, 0, None))
 
         // Only the changed document was embedded again (as its chunks plus nothing else)
@@ -136,7 +136,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
         // A third run on the same instance embeds nothing at all
         val before = second.embeddedCount
-        IngestionService(service, config).runAll().unsafeRunSync().map(counts) shouldBe
+        (IngestionService(service, config).runAll() <* finishWaiting(service)).unsafeRunSync().map(counts) shouldBe
           Seq((0, 0, 1, 0, None), (0, 0, 1, 0, None))
         second.embeddedCount shouldBe before
       }
@@ -201,25 +201,22 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }.unsafeRunSync()
   }
 
-  it should "keep a changed document's indexed version when embedding it fails, and index it on the next run" in withContainers { pg =>
+  it should "keep a changed document's indexed version until the new one is indexed" in withContainers { pg =>
     val alpha = sourceDir("a1.txt" -> alphaText)
-    val embeddings = FakeEmbeddings()
-    ragService(freshDatabase(pg), embeddings).use { service =>
+    ragService(freshDatabase(pg)).use { service =>
       IO {
         val ingestion = IngestionService(service, ingestionConfig("alpha" -> alpha))
         def indexed = service.getDocumentRegistry.listEntries().unsafeRunSync()
           .flatMap(e => service.getDocumentChunks(e.documentId).unsafeRunSync()).flatMap(_.chunks.map(_.content))
-        ingestion.runAll().unsafeRunSync()
+        (ingestion.runAll() *> finishWaiting(service)).unsafeRunSync()
 
         Files.writeString(alpha.resolve("a1.txt"), alphaText2)
-        embeddings.failing = true
-        val failed = ingestion.runAll().unsafeRunSync()
-        embeddings.failing = false
-        failed.map(r => (r.documentsFailed, r.documentsDeleted)) shouldBe Seq((1, 0))
-        indexed shouldBe Seq(alphaText)
-
+        ingestion.runAll().unsafeRunSync().map(counts) shouldBe Seq((0, 1, 0, 0, None))
         // Unchanged since it was stored
         ingestion.runAll().unsafeRunSync().map(counts) shouldBe Seq((0, 0, 1, 0, None))
+        indexed shouldBe Seq(alphaText)
+
+        finishWaiting(service).unsafeRunSync()
         indexed shouldBe Seq(alphaText2)
       }
     }.unsafeRunSync()
@@ -250,8 +247,8 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         }
         val writes = Seq[(String, Map[String, String] => String)](
           "upsert" -> (m => service.upsertAs("doc", alphaText2, m, m.get("collection"), None, None).unsafeRunSync().action),
-          "directory" -> (m => action(ingestion.ingestDirectory(dir.toString, Set("*.txt"), metadata = m).unsafeRunSync())),
-          "url" -> (m => action(ingestion.ingestUrls(Seq(url), m).unsafeRunSync()))
+          "directory" -> (m => action((ingestion.ingestDirectory(dir.toString, Set("*.txt"), metadata = m) <* finishWaiting(service)).unsafeRunSync())),
+          "url" -> (m => action((ingestion.ingestUrls(Seq(url), m) <* finishWaiting(service)).unsafeRunSync()))
         )
         for ((name, write) <- writes) withClue(s"$name: ") {
           def stored = {

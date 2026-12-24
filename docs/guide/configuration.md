@@ -627,6 +627,22 @@ text, not the file, wherever the document comes from, and is checked before anyt
 - A run of an ingestion source counts the document as failed, logs why, and goes on. A version that is
   already indexed is kept.
 
+### Background Indexing {#background-indexing}
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `INDEX_MAX_CONCURRENT_DOCUMENTS` | `4` | How many waiting documents one server indexes at once in the background, at least 1 |
+
+Ingestion runs only store their documents. Every server then indexes what waits, in the background. A document sent through the API is
+indexed with its request, and only waits if that fails. Such documents come first, and those of the runs get every fourth turn meanwhile.
+
+- **Raise it** if many documents wait and the embedding provider allows more requests. Several servers add up: each has its own limit.
+- It is never more than `DB_POOL_SIZE`. A document takes a database connection only while it is written, not while it is embedded.
+- If the provider limits the rate (429), the server pauses and goes on later. That does not count as a failure of the document. If requests of your users then fail
+  too, lower this setting.
+- During a [rebuild](#changing-embedding-model) the limit counts for each index.
+- A server that shuts down gives its documents back at once. Those of a server that was killed are taken over after two minutes.
+
 ### Query Log Retention
 
 | Variable | Default | Description |
