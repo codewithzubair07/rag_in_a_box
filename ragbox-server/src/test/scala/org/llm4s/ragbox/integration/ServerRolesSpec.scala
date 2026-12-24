@@ -143,6 +143,8 @@ class ServerRolesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     run((start(db, ServerRole.Worker, change = metrics(true)), start(db, ServerRole.Worker, change = metrics(false))).tupled.use { (closed, open) =>
       for {
         health <- List("/health", "/health/live", "/health/ready").traverse(call(closed, Method.GET, _, key = None))
+        // Read in the background, soon after the start
+        _ <- eventually(call(open, Method.GET, "/metrics", key = None))(_._2.contains("ragbox_documents_waiting"))
         scraped <- List(closed -> None, closed -> Some("test-api-key"), open -> None).traverse((server, key) => call(server, Method.GET, "/metrics", key = key))
         anonymous <- elsewhere.traverse((method, path) => call(closed, method, path, key = None))
         administrator <- elsewhere.traverse((method, path) => call(closed, method, path))
@@ -152,7 +154,6 @@ class ServerRolesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         health.map(_._1) shouldBe List.fill(3)(Status.Ok)
         health.last._2 should include("rag_instance")
         scraped.map(_._1) shouldBe List(Status.Unauthorized, Status.Ok, Status.Ok)
-        scraped.last._2 should include("ragbox_documents_waiting")
         elsewhere.zip(anonymous.map(_._1)).filter(_._2 != Status.Unauthorized) shouldBe Nil
         elsewhere.zip(administrator.map(_._1)).filter(_._2 != Status.NotFound) shouldBe Nil
         socket.isLeft shouldBe true
