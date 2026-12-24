@@ -1,14 +1,16 @@
 package org.llm4s.ragbox
 
+import cats.data.{Kleisli, OptionT}
 import cats.effect.{IO, Resource}
 import cats.effect.std.Supervisor
 import cats.syntax.all._
 import com.zaxxer.hikari.HikariDataSource
-import org.http4s.{HttpApp, HttpRoutes}
+import org.http4s.{AuthedRequest, AuthedRoutes, HttpApp, HttpRoutes}
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.server.middleware.CORS
 import org.http4s.server.websocket.WebSocketBuilder2
+import org.llm4s.ragbox.api.GroupLookup
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionLock, IngestionScheduler, IngestionService}
@@ -24,13 +26,13 @@ import org.typelevel.log4cats.slf4j.Slf4jLogger
 import scala.concurrent.duration._
 
 /**
- * The application's components and its HTTP stack, separated from `Main` so tests can build
+ * The application's components and its HTTP stack, separated from [[RagboxServer]] so tests can build
  * exactly the app the server runs (same routes, same middleware, same authenticator) over a
  * test database.
  *
  * {{{
  * RagboxApp.resource(config, pool, ragService).use { app =>
- *   val http = app.httpApp(wsb)  // what Main serves
+ *   val http = app.httpApp(wsb)  // what the server serves
  *   ...
  * }
  * }}}
@@ -67,7 +69,8 @@ final class RagboxApp private (
     // Errors raised by any route (or the authenticator) become ErrorResponses here
     val all: HttpRoutes[IO] = ErrorHandling(
       routes.public <+> authenticator(Authz.tokenAllowlist(
-        routes.authed <+> WebSocketRoutes.routes(wsb, hub, config.production.cors, authenticator.authenticate)
+        // First, as /ws needs no groups and `authed` looks them up for whatever reaches it
+        WebSocketRoutes.routes(wsb, hub, config.production.cors, authenticator.authenticate) <+> routes.authed
       ))
     )
 
@@ -156,7 +159,13 @@ object RagboxApp {
   /** OAuth/OIDC components, present in oauth mode. */
   final case class Oidc(config: OAuthConfig, service: OidcService[IO], sessions: SessionRegistry[IO])
 
-  private final case class Routes(public: HttpRoutes[IO], authed: org.http4s.AuthedRoutes[Principal, IO])
+  private final case class Routes(public: HttpRoutes[IO], authed: AuthedRoutes[Principal, IO])
+
+  /** `routes`, given a principal that has the groups `lookup` finds as well. If it fails, the request is refused. */
+  private def withGroups(lookup: GroupLookup)(routes: AuthedRoutes[Principal, IO]): AuthedRoutes[Principal, IO] =
+    Kleisli { (ar: AuthedRequest[IO, Principal]) =>
+      OptionT.liftF(PermissionContext.withGroups(ar.context, lookup)).flatMap(principal => routes(ar.copy(context = principal)))
+    }
 
   /**
    * Build the application's registries and services over `pool` and `ragService`.
@@ -166,6 +175,7 @@ object RagboxApp {
    * @param runtimeConfigManager the runtime settings `ragService` reads (created when not given)
    * @param collectionConfigRegistry the collection chunking configs `ragService` reads (created when not given)
    * @param metrics the metrics `ragService` reports to (created when not given, if metrics are enabled)
+   * @param groupLookup groups from outside the sign-in, added to every user's
    */
   def resource(
     config: AppConfig,
@@ -174,11 +184,12 @@ object RagboxApp {
     oidcHttpClient: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build,
     runtimeConfigManager: Option[RuntimeConfigManager] = None,
     collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None,
-    metrics: Option[AppMetrics] = None
+    metrics: Option[AppMetrics] = None,
+    groupLookup: Option[GroupLookup] = None
   ): Resource[IO, RagboxApp] =
     for {
       logger <- Resource.eval(Slf4jLogger.create[IO])
-      // The ones ragService reads, when the caller built it with them (as Main does); otherwise new
+      // The ones ragService reads, when the caller built it with them (as RagboxServer does); otherwise new
       runtimeConfigManager <- runtimeConfigManager.fold(
         Resource.eval(RuntimeConfigManager(config, pool))
       )(Resource.pure(_))
@@ -238,7 +249,7 @@ object RagboxApp {
 
       new RagboxApp(
         config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc, appMetrics,
-        queryLogRegistry, Routes(public, authed), limiters, logger
+        queryLogRegistry, Routes(public, groupLookup.fold(authed)(withGroups(_)(authed))), limiters, logger
       )
     }
 

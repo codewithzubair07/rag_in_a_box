@@ -8,7 +8,7 @@ import org.http4s.circe.CirceEntityCodec._
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.headers.Connection
 import org.http4s.server.Server
-import org.llm4s.ragbox.Main
+import org.llm4s.ragbox.RagboxServer
 import org.llm4s.ragbox.config.{AppConfig, DatabaseConfig}
 import org.llm4s.ragbox.ingestion.{DatabaseSourceConfig, IngestionConfig}
 import org.llm4s.ragbox.model.{IngestResponse, IngestionStatusResponse}
@@ -23,7 +23,7 @@ import scala.concurrent.duration._
 import scala.util.Using
 
 /**
- * The order the server starts and stops in, through `Main.server` itself on a free port. The
+ * The order the server starts and stops in, through `RagboxServer.server` itself on a free port. The
  * ingestion source's query waits for an advisory lock the test holds, so a run lasts exactly as
  * long as the test wants.
  */
@@ -96,7 +96,7 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
 
   "Startup ingestion" should "not hold up the server or the schedule, whose runs are skipped meanwhile" in withContainers { pg =>
     val (during, later, done) = withGate(pg) { (db, gate) =>
-      Main.server(config(db, gatedIngestion(db).copy(runOnStartup = true, schedule = Some("1s"))))
+      RagboxServer().server(config(db, gatedIngestion(db).copy(runOnStartup = true, schedule = Some("1s"))))
         .use { server =>
           for {
             _ <- gate.awaitRun
@@ -120,7 +120,7 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       case s: DatabaseSourceConfig => s.copy(query = "SELECT broken")
       case other => other
     })
-    val done = Main.server(config(db, broken)).use(server => eventually(status(server))(_.lastRun.isDefined)).unsafeRunSync()
+    val done = RagboxServer().server(config(db, broken)).use(server => eventually(status(server))(_.lastRun.isDefined)).unsafeRunSync()
     done.lastResults.flatMap(_.error).mkString should include("broken")
   }
 
@@ -129,7 +129,7 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
     val limited = db.copy(user = "limited", password = org.llm4s.security.Secret("limited-password"))
     val failed = (connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(
       "CREATE ROLE limited LOGIN PASSWORD 'limited-password'; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO limited"
-    )))) *> Main.server(config(limited, IngestionConfig())).use_.attempt).unsafeRunSync()
+    )))) *> RagboxServer().server(config(limited, IngestionConfig())).use_.attempt).unsafeRunSync()
     val message = failed.left.toOption.get.getMessage
     message should startWith("Cannot start: the search index and its permission tables could not be set up")
     message should include("CREATE EXTENSION vector")
@@ -139,7 +139,7 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
 
   "Stopping the server" should "answer the request in progress, then close the pool" in withContainers { pg =>
     val (response, pooledAfter) = withGate(pg) { (db, gate) =>
-      Main.server(config(db, gatedIngestion(db))).allocated.flatMap { case (server, stop) =>
+      RagboxServer().server(config(db, gatedIngestion(db))).allocated.flatMap { case (server, stop) =>
         for {
           request <- call[Seq[IngestResponse]](server, Method.POST, "/api/v1/ingest/run").start
           _ <- gate.awaitRun
@@ -171,7 +171,7 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
 
   /** Stop the server during an ingestion run: the pool's connections while the run is ending, and at the end. */
   private def poolWhileStopping(config: AppConfig, gate: Gate): IO[(Int, Int)] =
-    Main.server(config).allocated.flatMap { case (server, stop) =>
+    RagboxServer().server(config).allocated.flatMap { case (server, stop) =>
       for {
         _ <- gate.awaitRun
         stopping <- stop.start

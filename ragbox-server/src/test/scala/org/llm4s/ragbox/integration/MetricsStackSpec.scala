@@ -11,7 +11,7 @@ import org.http4s.circe._
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.websocket.WebSocketBuilder2
-import org.llm4s.ragbox.{Main, RagboxApp}
+import org.llm4s.ragbox.{RagboxApp, RagboxServer}
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, BasicAuthConfig, MetricsConfig}
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.ingestion.{DatabaseSourceConfig, DirectorySourceConfig, IngestionConfig}
@@ -334,7 +334,7 @@ class MetricsStackSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     val config = base.copy(
       server = base.server.copy(host = "127.0.0.1", port = 0), metrics = MetricsConfig(enabled = true, port = Some(metricsPort))
     )
-    Main.server(config).product(EmberClientBuilder.default[IO].build).use { case (server, client) =>
+    RagboxServer().server(config).product(EmberClientBuilder.default[IO].build).use { case (server, client) =>
       def status(method: Method, path: String) = client.status(Request[IO](method, Uri.unsafeFromString(s"http://127.0.0.1:$metricsPort$path")))
       for {
         // The background task reads the counts soon after the start

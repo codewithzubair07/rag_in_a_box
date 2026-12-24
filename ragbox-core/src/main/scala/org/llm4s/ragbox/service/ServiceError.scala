@@ -23,6 +23,9 @@ final case class NotFoundError(message: String) extends ServiceError(message)
 /** The request conflicts with the current state (409). */
 final case class ConflictError(message: String) extends ServiceError(message)
 
+/** Something the request depends on does not answer now (503). */
+final case class UnavailableError(message: String) extends ServiceError(message)
+
 /**
  * Answer generation was requested but no LLM is available: it could not be built from the
  * configuration (the reason is logged at startup). Answered with a 400 configuration error.
