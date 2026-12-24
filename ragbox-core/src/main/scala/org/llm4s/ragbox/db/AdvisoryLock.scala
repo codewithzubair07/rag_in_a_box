@@ -14,7 +14,8 @@ import scala.util.Using
  * on one connection for as long as a resource is in use.
  *
  * Every lock here is session-level: it lasts until it is unlocked or the session ends, so a
- * process that dies (or loses its connection) loses its locks with it. A pooled connection's
+ * process that dies (or loses its connection) loses its locks with it. If its machine or network
+ * goes, PostgreSQL has to notice: [[EndIfPeerIsGone]]. A pooled connection's
  * session outlives `close()`, so the locks are released explicitly; if the unlock fails, the
  * connection is evicted from a Hikari pool so its session, and its locks, end with it.
  *
@@ -99,8 +100,17 @@ object AdvisoryLock {
       ids.map(id => id -> held.modify(h => (h - id, h(id))).ifM(release(id), IO.unit).uncancelable).toMap
     }
 
+  /**
+   * Has PostgreSQL probe the client, and end the session after two minutes without an answer (60 s + 6 x 10 s), where the usual
+   * settings take more than two hours. Keeps what is set lower. A statement rather than the connection's `options`, which PgBouncer refuses.
+   */
+  private val EndIfPeerIsGone =
+    """SELECT set_config(name, least(current_setting(name)::int, value)::text, false)
+      |FROM (VALUES ('tcp_keepalives_idle', 60), ('tcp_keepalives_interval', 10), ('tcp_keepalives_count', 6)) AS wanted (name, value)""".stripMargin
+
   private def connection(dataSource: DataSource): Resource[IO, Connection] =
     Resource.make(IO.blocking(dataSource.getConnection()))(conn => IO.blocking(conn.close()))
+      .evalTap(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(EndIfPeerIsGone))))
 
   /**
    * Unlock `keys` on `conn`; if that fails (or a key was not held), evict the connection from a

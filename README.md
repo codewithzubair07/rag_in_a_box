@@ -30,7 +30,8 @@ admin UI under **API Docs** (`/admin/api-docs`).
   visibility.
 - **Evaluation**: a query log with per-stage latency, tokens and cost; feedback; optimization
   suggestions; A/B experiments with significance tests (Welch's t-test, two-proportion z-test).
-- **Operations**: Flyway migrations, a shared HikariCP pool, health/readiness probes,
+- **Operations**: Flyway migrations, a shared HikariCP pool
+  ([connections each server needs](docs/production-deployment.md#connection-pooling)), health/readiness probes,
   Prometheus metrics, rate limiting, request-size limits, CORS, structured logs, Docker image,
   Helm chart and Kubernetes manifests.
 - **Clients**: Vue 3 + Vuetify admin UI at `/admin`, Python SDK, OpenAPI spec.

@@ -3,6 +3,7 @@ package org.llm4s.ragbox.integration
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import org.llm4s.ragbox.db.AdvisoryLock
+import org.llm4s.ragbox.ingestion.IngestionLock
 import org.llm4s.ragbox.testkit.PgVectorFixture
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -46,5 +47,25 @@ class AdvisoryLockSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         next <- IO.blocking(ds.getConnection()).bracket(backend)(conn => IO.blocking(conn.close()))
       } yield next shouldBe locked
     }.unsafeRunSync()
+  }
+
+  it should "end within two minutes if the holder's machine or network is gone, or sooner if the database is set so" in withContainers { pg =>
+    def keepAlive(options: Option[String]): IO[List[String]] = {
+      val connections = IngestionLock.dedicatedConnections(freshDatabase(pg))
+      options.foreach(connections.setOptions)
+      AdvisoryLock.waitFor(connections, Key, 10.millis).use(conn => IO.blocking {
+        val rs = conn.createStatement().executeQuery(
+          "SELECT current_setting('tcp_keepalives_idle'), current_setting('tcp_keepalives_interval'), current_setting('tcp_keepalives_count')")
+        rs.next()
+        (1 to 3).map(rs.getString).toList
+      })
+    }
+    (for {
+      usual <- keepAlive(None)
+      shorter <- keepAlive(Some("-c tcp_keepalives_idle=20 -c tcp_keepalives_count=2"))
+    } yield {
+      usual shouldBe List("60", "10", "6")
+      shorter shouldBe List("20", "10", "2")
+    }).unsafeRunSync()
   }
 }

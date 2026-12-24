@@ -357,6 +357,12 @@ extraVolumeMounts: []
 #    mountPath: /data/docs
 #    readOnly: true
 
+# -- Extra containers beside the server, in the pods of the API and of the workers but not in the migration job. For
+# example spiffe-helper: see docs/guide/helm-deployment.md (LLM workload identity)
+extraContainers: []
+#  - name: spiffe-helper
+#    image: ghcr.io/spiffe/spiffe-helper:0.12.4
+
 # =============================================================================
 # Secrets Configuration
 # =============================================================================

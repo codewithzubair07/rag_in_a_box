@@ -70,13 +70,16 @@ val serverSecurityFixes = Seq(
   "tools.jackson.core" % "jackson-databind" % "3.3.1"
 )
 
+// Only llm4s-rag, below, is written out with llm4sVersion: Dependabot updates a val that one dependency uses
+// and skips one that several share, and it does not read this function
+def llm4s(module: String): ModuleID = "org.llm4s" %% s"llm4s-$module" % llm4sVersion
+
 // The LLM / embedding providers ragbox can be configured with
-val providers = Seq("openai", "openai-compatible", "anthropic", "voyage", "ollama")
-  .map(provider => "org.llm4s" %% s"llm4s-$provider" % llm4sVersion)
+val providers = Seq("openai", "openai-compatible", "anthropic", "voyage", "ollama").map(llm4s)
 
 lazy val root = (project in file("."))
   .aggregate(api, core, server)
-  .disablePlugins(AssemblyPlugin, RevolverPlugin)
+  .disablePlugins(AssemblyPlugin)
   .settings(
     name := "rag-in-a-box",
     publish / skip := true,
@@ -86,7 +89,7 @@ lazy val root = (project in file("."))
 
 // The extension points: what others implement. Nothing of ragbox's internals
 lazy val api = (project in file("ragbox-api"))
-  .disablePlugins(AssemblyPlugin, RevolverPlugin)
+  .disablePlugins(AssemblyPlugin)
   .settings(commonSettings)
   .settings(
     name := "ragbox-api",
@@ -103,7 +106,7 @@ lazy val api = (project in file("ragbox-api"))
 lazy val core = (project in file("ragbox-core"))
   .dependsOn(api)
   .enablePlugins(BuildInfoPlugin)
-  .disablePlugins(AssemblyPlugin, RevolverPlugin)
+  .disablePlugins(AssemblyPlugin)
   .settings(commonSettings)
   .settings(
     name := "ragbox-core",
@@ -117,7 +120,7 @@ lazy val core = (project in file("ragbox-core"))
       // LLM4s - RAG framework
       "org.llm4s" %% "llm4s-rag" % llm4sVersion,
       // Prometheus metrics of the model calls, and the Prometheus client for ragbox's own
-      "org.llm4s" %% "llm4s-observability-prometheus" % llm4sVersion,
+      llm4s("observability-prometheus"),
 
       // Streamed answers, and the addresses of trusted proxies in the configuration. The versions http4s asks for
       "co.fs2" %% "fs2-core" % "3.15.0",
@@ -180,11 +183,8 @@ lazy val server = (project in file("ragbox-server"))
 
       // Testing
       // A fake token endpoint for the LLM's workload identity
-      "org.llm4s" %% "llm4s-provider-testkit" % llm4sVersion % Test
+      llm4s("provider-testkit") % Test
     ),
-
-    // `sbt reStart` runs in the root, as `sbt run` does
-    reStart / baseDirectory := (ThisBuild / baseDirectory).value,
 
     // Assembly settings for fat JAR
     // At the root, not in the module: the Dockerfile, the release workflow and the docs name this path

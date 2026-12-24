@@ -56,7 +56,8 @@ final case class RagboxServer(
   private val logger: Logger[IO] = loggerFactory.getLoggerFromName("org.llm4s.ragbox.Main")
 
   // Not the default selector-based sockets: there the port stays open, unanswered, during shutdown,
-  // and an idle server can miss connections (typelevel/cats-effect#4628)
+  // and an idle server can miss connections (typelevel/cats-effect#4628). With these it can still stay open, but
+  // rarely: if a connection arrives just as the server stops, until the open requests end or the shutdown times out
   private implicit val network: Network[IO] = Network.forAsync[IO]
 
   /**

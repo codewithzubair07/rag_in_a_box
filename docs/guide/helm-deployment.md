@@ -311,8 +311,57 @@ extraVolumeMounts:
     readOnly: true
 ```
 
-A `spiffe-helper` sidecar works the same way, with a volume that it shares with the server, but the
-chart has no value for an extra container: add it to the Deployment yourself.
+**With SPIFFE**, `spiffe-helper` writes the token instead. It runs beside the server, in the same pod, and shares a volume with it.
+Put its settings into a ConfigMap:
+
+```bash
+cat > helper.conf <<'EOF'
+agent_address = "/spiffe-workload-api/spire-agent.sock"
+cert_dir = "/var/run/secrets/llm"
+jwt_svids = [{jwt_audience = "<audience the provider expects>", jwt_svid_file_name = "token"}]
+EOF
+kubectl create configmap spiffe-helper --from-file=helper.conf
+```
+
+Keep `config` and `extraEnv` from above, and replace the rest:
+
+```yaml
+extraContainers:
+  - name: spiffe-helper
+    image: ghcr.io/spiffe/spiffe-helper:0.12.4
+    args: ["-config", "/etc/spiffe-helper/helper.conf"]
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    volumeMounts:
+      - name: spiffe-helper
+        mountPath: /etc/spiffe-helper
+      - name: spiffe-workload-api
+        mountPath: /spiffe-workload-api
+        readOnly: true
+      - name: llm-identity
+        mountPath: /var/run/secrets/llm
+extraVolumes:
+  - name: spiffe-helper
+    configMap:
+      name: spiffe-helper
+  - name: spiffe-workload-api
+    csi:
+      driver: csi.spiffe.io
+      readOnly: true
+  - name: llm-identity
+    emptyDir:
+      medium: Memory
+extraVolumeMounts:
+  - name: llm-identity
+    mountPath: /var/run/secrets/llm
+    readOnly: true
+```
+
+The cluster needs a SPIRE agent and its CSI driver, and the pods' service account needs a registration entry in SPIRE. The name of the socket depends on how the agent
+is set up. Extra containers run in the pods of the API and of the workers, but not in the migration job, which does not call the LLM.
 
 ### Ingress Configuration
 
@@ -360,6 +409,9 @@ autoscaling:
   maxReplicas: 10
   targetCPUUtilizationPercentage: 80
 ```
+
+PostgreSQL must allow the connections of all servers: with the defaults up to 42 for each, workers included. That is more than the 100 of the bundled PostgreSQL from three
+servers on. See [Connection Pooling](../production-deployment.md#connection-pooling) for the sum and how to raise the limit.
 
 ### Workers {#workers}
 
@@ -418,6 +470,7 @@ worker:
 | `ingestion.*` | Ingestion settings (`INGEST_DIR`, `INGEST_SCHEDULE`, `INGEST_URL_ALLOWED_HOSTS`, ...) | unset |
 | `extraEnv` / `extraEnvFrom` | Extra variables / envFrom sources for the server and the migration job | `[]` |
 | `extraVolumes` / `extraVolumeMounts` | Extra volumes and mounts for the server pod (e.g. documents for `ingestion.dir`) | `[]` |
+| `extraContainers` | Extra containers in the server and worker pods (e.g. `spiffe-helper`) | `[]` |
 
 See the [values.yaml](https://github.com/llm4s/rag_in_a_box/blob/main/deploy/helm/ragbox/values.yaml) for all configuration options.
 

@@ -1,0 +1,45 @@
+name: Kubernetes
+
+# Not part of ci.yml, so that it runs only when it can matter and does not hold up the published image. A pull request
+# without these files has no run of it: do not make it a required check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'Dockerfile'
+      - '.github/workflows/kubernetes.yml'
+      - 'scripts/kubernetes-check.sh'
+      - 'scripts/quickstart-steps.sh'
+      - 'admin-ui/e2e/support/stub-llm.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  # The image of this commit, installed with the Helm chart and with the manifests
+  install:
+    name: Install on Kubernetes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Fills the builder with the layers ci.yml cached on main, for the script's own build
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          cache-from: type=gha
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v5
+
+      - name: Install and use it
+        run: scripts/kubernetes-check.sh

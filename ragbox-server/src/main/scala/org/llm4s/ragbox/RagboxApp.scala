@@ -5,6 +5,7 @@ import cats.effect.{IO, Resource}
 import cats.effect.std.Supervisor
 import cats.syntax.all._
 import com.zaxxer.hikari.HikariDataSource
+import fs2.io.net.Network
 import org.http4s.{AuthedRequest, AuthedRoutes, HttpApp, HttpRoutes}
 import org.http4s.client.Client
 import org.http4s.ember.client.EmberClientBuilder
@@ -180,6 +181,11 @@ object RagboxApp {
       OptionT.liftF(PermissionContext.withGroups(ar.context, lookup)).flatMap(principal => routes(ar.copy(context = principal)))
     }
 
+  // Not the default sockets, as in RagboxServer: an answer that arrives can wait unnoticed there, and with it the sign-in
+  // (typelevel/cats-effect#4628)
+  private[ragbox] val defaultOidcHttpClient: Resource[IO, Client[IO]] =
+    EmberClientBuilder.default[IO](using IO.asyncForIO, Network.forAsync[IO]).build
+
   /**
    * Build the application's registries and services over `pool` and `ragService`.
    *
@@ -195,7 +201,7 @@ object RagboxApp {
     config: AppConfig,
     pool: HikariDataSource,
     ragService: RAGService,
-    oidcHttpClient: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build,
+    oidcHttpClient: Resource[IO, Client[IO]] = defaultOidcHttpClient,
     runtimeConfigManager: Option[RuntimeConfigManager] = None,
     collectionConfigRegistry: Option[PgCollectionConfigRegistry] = None,
     metrics: Option[AppMetrics] = None,

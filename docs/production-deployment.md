@@ -497,6 +497,8 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `max by (source) (ragbox_ingestion_removals_held_back) > 0` - Removals wait for [an approval](guide/configuration.md#removal-limit)
 - `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
 - `max(ragbox_documents_oldest_waiting_seconds) > 900` - A document is stored but could not be indexed for 15 minutes, for example because the embedding provider is down, or because there are only [`api` servers](#server-roles)
+- `min(ragbox_index_matches_configuration{setting="embedding"}) == 0` for a day - The index was built with another embedding model than the configured one, and is [not rebuilt yet](guide/configuration.md#old-model). If the server cannot call the index's model, for example because its key was removed, **searches use keywords only and new documents wait, although the server reports that it is ready**
+- `increase(ragbox_queries_keyword_only_total[15m]) > 0` - Questions answered from keywords only, for this or another reason, such as an embedding provider that is down
 - `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
 - `sum(rate(ragbox_queries_total{outcome="error"}[5m])) / sum(rate(ragbox_queries_total[5m])) > 0.05` - Failing queries
 - `histogram_quantile(0.95, sum by (le) (rate(ragbox_query_stage_duration_seconds_bucket{stage="search"}[5m]))) > 1` - Slow search
@@ -591,7 +593,7 @@ services:
 
 ### Connection Pooling
 
-The service uses one HikariCP pool per instance with these defaults:
+The main HikariCP pool of each instance has these defaults:
 - Maximum pool size: 10 connections (`DB_POOL_SIZE`)
 - Minimum idle: 2 connections
 - Connection timeout: 30 seconds
@@ -601,27 +603,57 @@ The pool is shared by every component (registries, chunk store, permission searc
 Blocking JDBC calls run on the blocking thread pool, so `DB_POOL_SIZE` bounds concurrent
 database work rather than request concurrency.
 
-An ingestion run also holds one dedicated connection, outside the pool, for its cluster-wide
-lock (one for a run of the configured sources, one per concurrent one-shot directory ingest).
-Document writes hold their locks on a second pool of up to `DB_POOL_SIZE` connections.
-One more dedicated connection listens for the events of other servers (`ragbox-events` in `pg_stat_activity`), except on a [worker](#server-roles).
-Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or more.
+Each server opens more connections beside that pool:
+
+- **Document locks:** a second pool of up to `DB_POOL_SIZE`, used while documents are written.
+- **Search pipelines:** llm4s opens a pool for each combination of fusion strategy, system prompt and reranking in use, of which the server keeps
+  up to 4. Each holds 2 connections. That of the current settings also does the deletes, and grows up to `DB_POOL_SIZE` (at most 20) when many documents are deleted at once.
+- **Events:** one that listens for the events of other servers (`ragbox-events` in `pg_stat_activity`), except on a [worker](#server-roles).
+- **Ingestion runs:** one for each run, up to `INGEST_MAX_CONCURRENT_RUNS` (default `2`), one for a request that is refused, and one for each
+  `POST /api/v1/ingest/directory` at the same time.
+
+So set PostgreSQL's `max_connections` to at least **`servers x (3 x DB_POOL_SIZE + INGEST_MAX_CONCURRENT_RUNS + 10)`**, plus what other programs
+need. With the defaults that is 42 for each server. Count workers too, and the additional servers that run during a rolling update. PostgreSQL's own default is 100.
+
+This is the most a server can open, with two directory requests at the same time. Most of the time it has far fewer: 7 after the start, about 20 under load with 4 pipelines. A rebuild of the index needs no more.
 
 ## Backup and Recovery
 
 ### Database Backup
 
+Both kinds have everything, also the vectors. `pg_dump` must not be older than the server, which is version 18 if you use the bundled one.
+
 ```bash
-# Both have everything, also the vectors
 # As plain SQL (large file)
 pg_dump -U rag -h localhost -d ragdb > ragbox_backup.sql
 
 # Compressed
 pg_dump -U rag -h localhost -d ragdb -Fc > ragbox_backup.dump
+```
 
-# Restore one of them, into an empty database
-psql -U rag -h localhost -d ragdb -f ragbox_backup.sql
-pg_restore -U rag -h localhost -d ragdb ragbox_backup.dump
+To restore, first stop every ragbox server: one that starts creates its tables. Then restore one of them into an empty database:
+
+```bash
+dropdb -U rag -h localhost --if-exists ragdb   # deletes what is there
+createdb -U rag -h localhost ragdb
+
+psql -U rag -h localhost -d ragdb -v ON_ERROR_STOP=1 --single-transaction -f ragbox_backup.sql
+# or
+pg_restore -U rag -h localhost -d ragdb --single-transaction ragbox_backup.dump
+```
+
+If a command fails, nothing of the backup is restored. The user needs the right to create databases and the `vector` extension.
+
+With Docker Compose, use the tools of the database container, and give the files through the shell:
+
+```bash
+docker compose exec -T postgres pg_dump -U rag -d ragdb -Fc > ragbox_backup.dump
+
+docker compose stop api
+docker compose exec -T postgres dropdb -U rag ragdb
+docker compose exec -T postgres createdb -U rag ragdb
+docker compose exec -T postgres pg_restore -U rag -d ragdb --single-transaction < ragbox_backup.dump
+docker compose up -d
 ```
 
 ### Disaster Recovery
@@ -907,6 +939,14 @@ changes for you.
   move their documents to `default`.
 - **Send documents with `readableBy` again** if you sent them while the server ran without permissions.
   It did not store who may read them, so everybody who may query their collection can.
+- **Delete the chats of access tokens with a collection list.** Until December 2026, a server without permissions let such a
+  token chat about the documents of every collection, and the token can read those chats again now. Run this in the database once the last
+  old server is gone. It deletes all chats of such tokens, with their messages:
+
+  ```sql
+  DELETE FROM chat_sessions s USING access_tokens t
+  WHERE s.owner_id = 'token:' || t.id AND t.collections IS NOT NULL;
+  ```
 - **Delete by id what you deleted or replaced in that time**, if it was indexed with permissions before:
   the old version can still be in the index. [Searches no longer find it](#checked-results). Sending the document
   again works too.
@@ -1018,15 +1058,20 @@ docker compose up -d
 ### Re-indexing
 
 The release that moves to llm4s 1.1.0 chunks text and extracts HTML differently. Existing documents
-keep working as they are, but unchanged documents are skipped by content hash, so to index them the
-new way you must delete them and ingest them again. This calls the embedding provider for every
-document, and searches find nothing until the documents are back:
+keep working as they are, and unchanged documents are not indexed again when you send them.
+
+To index them the new way while searches go on, run the configured sources and send the other documents once more, so that
+[the text of each is stored](#document-text). Then [rebuild the index](api/rebuild.md); no setting has to change for that.
+
+Or start afresh. Searches then find nothing until the documents are back. Both ways call the embedding provider for every document:
 
 1. Back up the database. Documents added through the API or upload are not kept anywhere else in
    their original form: make sure you can send them again.
 2. Delete the documents: `DELETE /api/v1/documents?all=true` (administrators only; collections and
    their permissions are kept; the next start then takes the configured embedding model), or a batch at a time with `documentIds`.
 3. Run the configured sources (`POST /api/v1/ingest/run`), and send the other documents again.
+4. Wait until `documentsWaiting` is 0 for every source in `GET /api/v1/ingest/status`. A run only stores the documents. They are found once they
+   are [indexed](#background-indexing).
 
 After the same upgrade, check that:
 

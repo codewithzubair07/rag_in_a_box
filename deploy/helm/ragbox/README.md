@@ -85,6 +85,7 @@ See [values.yaml](values.yaml) for the full list of configurable parameters.
 | `ingestion.*` | Ingestion settings (`INGEST_DIR`, `INGEST_SCHEDULE`, `INGEST_URL_ALLOWED_HOSTS`, ...) | unset |
 | `extraEnv` / `extraEnvFrom` | Extra variables / envFrom sources for the server and the migration job | `[]` |
 | `extraVolumes` / `extraVolumeMounts` | Extra volumes and mounts for the server pod | `[]` |
+| `extraContainers` | Extra containers in the server and worker pods, such as [`spiffe-helper`](../../../docs/guide/helm-deployment.md#llm-workload-identity) | `[]` |
 | `podSecurityContext` / `securityContext` | Non-root UID 10001, read-only root FS, no privilege escalation, all capabilities dropped | secure defaults |
 
 ### Generated secrets
