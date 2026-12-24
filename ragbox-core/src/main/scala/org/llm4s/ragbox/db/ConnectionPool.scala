@@ -1,12 +1,17 @@
 package org.llm4s.ragbox.db
 
 import cats.effect.{IO, Resource}
+import cats.syntax.all._
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 import com.zaxxer.hikari.metrics.MetricsTrackerFactory
 import org.llm4s.ragbox.config.DatabaseConfig
 
+import org.postgresql.ds.PGSimpleDataSource
+import org.slf4j.LoggerFactory
+
 import java.sql.{Connection, SQLException}
 import javax.sql.DataSource
+import scala.concurrent.duration._
 
 /**
  * HikariCP-based database connection pool, and the helpers every component uses to run JDBC.
@@ -43,6 +48,14 @@ object ConnectionPool {
       PoolConfig(maximumPoolSize = db.poolSize, minimumIdle = math.min(2, db.poolSize))
   }
 
+  private val logger = LoggerFactory.getLogger(getClass)
+
+  /** How long [[create]] waits for a database that starts. With the start itself, less than the startup probes in `deploy` allow (160 seconds). */
+  val DatabaseStartTimeout: FiniteDuration = 1.minute
+
+  /** SQLSTATEs of a database that is not there (yet): no connection, lost connection, starting up. */
+  private val NotAnswering = Set("08001", "08006", "57P03")
+
   /** SQLSTATE PostgreSQL reports for a unique constraint violation. */
   val UniqueViolation: String = "23505"
 
@@ -50,28 +63,47 @@ object ConnectionPool {
   val ForeignKeyViolation: String = "23503"
 
   /** Whether `e` is (or wraps) a unique constraint violation. */
-  def isUniqueViolation(e: Throwable): Boolean = hasSqlState(e, UniqueViolation)
+  def isUniqueViolation(e: Throwable): Boolean = hasSqlState(e, Set(UniqueViolation))
 
   /** Whether `e` is (or wraps) a foreign key violation. */
-  def isForeignKeyViolation(e: Throwable): Boolean = hasSqlState(e, ForeignKeyViolation)
+  def isForeignKeyViolation(e: Throwable): Boolean = hasSqlState(e, Set(ForeignKeyViolation))
 
-  private def hasSqlState(e: Throwable, state: String): Boolean = e match {
-    case sql: SQLException if sql.getSQLState == state => true
-    case _ if e.getCause != null && (e.getCause ne e) => hasSqlState(e.getCause, state)
+  private def hasSqlState(e: Throwable, states: Set[String]): Boolean = e match {
+    case sql: SQLException if states(sql.getSQLState) => true
+    case _ if e.getCause != null && (e.getCause ne e) => hasSqlState(e.getCause, states)
     case _ => false
   }
 
+  /** Wait until the database answers, also with a refusal, or `timeout` has passed. Creating the pool tells what is wrong then. */
+  private def awaitDatabase(db: DatabaseConfig, timeout: FiniteDuration): IO[Unit] = {
+    val answers = IO.blocking {
+      val connections = new PGSimpleDataSource()
+      connections.setURL(db.connectionString)
+      connections.setUser(db.effectiveUser)
+      connections.setPassword(db.effectivePassword.reveal)
+      connections.setLoginTimeout(10)
+      connections.getConnection().close()
+    }.as(true).recover { case e => !hasSqlState(e, NotAnswering) }
+    val where = s"${db.effectiveHost}:${db.effectivePort}"
+    answers.ifM(IO.unit,
+      IO(logger.warn(s"The database at $where does not answer. Waiting up to $timeout for it")) *>
+        (IO.sleep(1.second) *> answers).iterateUntil(identity).timeoutTo(timeout, IO.pure(false))
+          .ifM(IO(logger.info(s"The database at $where answers now")), IO.unit)
+    )
+  }
+
   /**
-   * Create a connection pool as a cats-effect Resource.
+   * Create a connection pool as a cats-effect Resource, once the database answers, or `startTimeout` has passed.
    * The pool is automatically closed when the resource is released.
    */
   def create(
     dbConfig: DatabaseConfig,
     poolConfig: Option[PoolConfig] = None,
-    tracker: Option[MetricsTrackerFactory] = None
+    tracker: Option[MetricsTrackerFactory] = None,
+    startTimeout: FiniteDuration = DatabaseStartTimeout
   ): Resource[IO, HikariDataSource] = {
     val settings = poolConfig.getOrElse(PoolConfig.forDatabase(dbConfig))
-    Resource.make(IO.blocking {
+    Resource.eval(awaitDatabase(dbConfig, startTimeout)) *> Resource.make(IO.blocking {
       val config = new HikariConfig()
 
       // Connection settings

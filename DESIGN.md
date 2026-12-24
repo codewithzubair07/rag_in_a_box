@@ -74,7 +74,8 @@ that does not work stops the start before the database is touched:
 1. Load and validate `AppConfig` (`application.conf` + environment). Invalid combinations
    (basic mode without `JWT_SECRET`, placeholder secrets, Cohere reranking without a key, ...)
    stop startup with a list of errors.
-2. Create the **connection pool** (`db/ConnectionPool`, HikariCP, `DB_POOL_SIZE`).
+2. Create the **connection pool** (`db/ConnectionPool`, HikariCP, `DB_POOL_SIZE`). A database that does not answer yet
+   is waited for, up to a minute; one that refuses the connection stops the start.
 3. Run **Flyway migrations** (`db/Migrations`) unless `DB_MIGRATE_ON_START=false`;
    `--migrate-only` runs them and exits, for deploy jobs.
 4. Create the llm4s **`PgSearchIndex`** over the same pool, with its tables (collections, principals).
