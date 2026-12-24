@@ -277,6 +277,10 @@ jobs:
         working-directory: admin-ui
         run: npx playwright test
 
+      # In this job because the backend is compiled here already
+      - name: Build and check a custom server
+        run: scripts/custom-server-check.sh
+
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@v7

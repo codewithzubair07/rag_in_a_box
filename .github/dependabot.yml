@@ -5,7 +5,7 @@
 version: 2
 updates:
   - package-ecosystem: sbt
-    directory: /
+    directories: [/, /examples/custom-server]
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
