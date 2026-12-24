@@ -613,17 +613,39 @@ Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or m
 
 ### Database Backup
 
+Both kinds have everything, also the vectors. `pg_dump` must not be older than the server, which is version 18 if you use the bundled one.
+
 ```bash
-# Both have everything, also the vectors
 # As plain SQL (large file)
 pg_dump -U rag -h localhost -d ragdb > ragbox_backup.sql
 
 # Compressed
 pg_dump -U rag -h localhost -d ragdb -Fc > ragbox_backup.dump
+```
 
-# Restore one of them, into an empty database
-psql -U rag -h localhost -d ragdb -f ragbox_backup.sql
-pg_restore -U rag -h localhost -d ragdb ragbox_backup.dump
+To restore, first stop every ragbox server: one that starts creates its tables. Then restore one of them into an empty database:
+
+```bash
+dropdb -U rag -h localhost --if-exists ragdb   # deletes what is there
+createdb -U rag -h localhost ragdb
+
+psql -U rag -h localhost -d ragdb -v ON_ERROR_STOP=1 --single-transaction -f ragbox_backup.sql
+# or
+pg_restore -U rag -h localhost -d ragdb --single-transaction ragbox_backup.dump
+```
+
+If a command fails, nothing of the backup is restored. The user needs the right to create databases and the `vector` extension.
+
+With Docker Compose, use the tools of the database container, and give the files through the shell:
+
+```bash
+docker compose exec -T postgres pg_dump -U rag -d ragdb -Fc > ragbox_backup.dump
+
+docker compose stop api
+docker compose exec -T postgres dropdb -U rag ragdb
+docker compose exec -T postgres createdb -U rag ragdb
+docker compose exec -T postgres pg_restore -U rag -d ragdb --single-transaction < ragbox_backup.dump
+docker compose up -d
 ```
 
 ### Disaster Recovery
@@ -1020,15 +1042,20 @@ docker compose up -d
 ### Re-indexing
 
 The release that moves to llm4s 1.1.0 chunks text and extracts HTML differently. Existing documents
-keep working as they are, but unchanged documents are skipped by content hash, so to index them the
-new way you must delete them and ingest them again. This calls the embedding provider for every
-document, and searches find nothing until the documents are back:
+keep working as they are, and unchanged documents are not indexed again when you send them.
+
+To index them the new way while searches go on, run the configured sources and send the other documents once more, so that
+[the text of each is stored](#document-text). Then [rebuild the index](api/rebuild.md); no setting has to change for that.
+
+Or start afresh. Searches then find nothing until the documents are back. Both ways call the embedding provider for every document:
 
 1. Back up the database. Documents added through the API or upload are not kept anywhere else in
    their original form: make sure you can send them again.
 2. Delete the documents: `DELETE /api/v1/documents?all=true` (administrators only; collections and
    their permissions are kept; the next start then takes the configured embedding model), or a batch at a time with `documentIds`.
 3. Run the configured sources (`POST /api/v1/ingest/run`), and send the other documents again.
+4. Wait until `documentsWaiting` is 0 for every source in `GET /api/v1/ingest/status`. A run only stores the documents. They are found once they
+   are [indexed](#background-indexing).
 
 After the same upgrade, check that:
 
