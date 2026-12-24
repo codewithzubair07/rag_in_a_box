@@ -181,7 +181,7 @@ class SourceSchedulesSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       for {
         _ <- makeDue(db, "docs")
         claimed <- a.schedules.change("docs")(_.claimed(_, runMissed = false))
-        _ <- b.scheduling.surround(eventually(b.runs)(_.size == 1))
+        _ <- b.scheduling.surround(eventually(b.runs)(_.exists(_.endedAt.isDefined)))
         _ <- makeDue(db, "docs") *> a.schedules.change("docs")(_.claimed(_, runMissed = false))
         _ <- pool(db).use(new IngestionHistory(_).startedWaiting("docs", "directory", IngestionTrigger.Schedule))
         _ <- b.scheduling.surround(IO.sleep(500.millis))
