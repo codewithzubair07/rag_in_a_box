@@ -559,7 +559,7 @@ final class DocumentIngestion(
         claimed <- if (waits && !fromRun) pipelines.active.flatMap(on => documentRegistry.claimed(on.id, documentId)) else IO.pure(false)
         later = waits && (indexLater || claimed)
         // Stored again, it is due at once, and before what the runs stored
-        first = later && !claimed && !fromRun
+        first = waits && !claimed && !fromRun
         // One that an earlier version wrote may have no text yet
         _ <- if (existing.textStored && !first) IO.unlessA(owned == existing)(documentRegistry.put(owned))
           else documentRegistry.store(owned, content, indexed = !waits, fromRun = fromRun)
