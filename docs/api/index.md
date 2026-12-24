@@ -178,6 +178,12 @@ in those collections (and their descendants), and may only query patterns inside
 | GET | [`/api/v1/chunking/strategies`](/api/chunking#strategies) | Authenticated | Strategies |
 | GET | [`/api/v1/chunking/presets`](/api/chunking#presets) | Authenticated | Presets |
 | GET | [`/api/v1/visibility/*`](/api/visibility) | Admin | Detailed config, chunks, stats |
+| GET | [`/api/v1/index`](/api/rebuild#list) | Admin | The search indexes, and how far each is |
+| GET | [`/api/v1/index/estimate`](/api/rebuild#estimate) | Admin | What rebuilding the index would take |
+| POST | [`/api/v1/index/rebuild`](/api/rebuild#start) | Admin | Rebuild the index with the configured settings |
+| PUT | [`/api/v1/index/{id}/pause`](/api/rebuild#pause), `resume` | Admin | Pause a rebuild, or go on |
+| PUT | [`/api/v1/index/{id}/activate`](/api/rebuild#activate) | Admin | Switch to an index, or go back to it |
+| DELETE | [`/api/v1/index/{id}`](/api/rebuild#remove) | Admin | Cancel a rebuild, or remove a retired index |
 | POST | [`/api/v1/ingest/directory`](/api/ingestion#directory) | Admin | Ingest a server directory |
 | POST | [`/api/v1/ingest/url`](/api/ingestion#url) | Admin | Ingest URLs |
 | POST | [`/api/v1/ingest/run`](/api/ingestion#run) | Admin | Run all configured sources |

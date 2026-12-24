@@ -2,7 +2,7 @@
 layout: page
 title: Health & Metrics API
 parent: API Reference
-nav_order: 15
+nav_order: 16
 ---
 
 # Health & Metrics API
@@ -140,6 +140,9 @@ The response is Prometheus text format (`text/plain`). Names and labels are a st
 | `ragbox_documents_oldest_waiting_seconds` | gauge | How long the oldest of them waits; 0 if none does |
 | `ragbox_documents_without_text` | gauge | Documents an earlier version wrote, whose text is not stored: they cannot be indexed again until they are sent again |
 | `ragbox_index_matches_configuration{setting}` | gauge | `setting` is `embedding` or `chunking`. 0 if the index was built with another [embedding model](/guide/configuration#changing-embedding-model) than the configured one, which is then not used, or if it has documents from before the default chunking changed |
+| `ragbox_index_documents{state,status}` | gauge | Documents in the `active`, `building` and `retired` [index](/api/rebuild). `status` is `done`, `waiting`, `failed` (those of `waiting` that failed at least once) or `without_text`. Several retired indexes are added up |
+| `ragbox_index_state_since_timestamp_seconds{state}` | gauge | Since when there is an index in this state (Unix time) |
+| `ragbox_index_paused{state}` | gauge | 1 while the rebuild is paused |
 | `ragbox_stats_available` | gauge | 0 when the index's size could not be read; the last counts then stay |
 | `ragbox_stats_last_refresh_timestamp_seconds` | gauge | When the index's size was last read (Unix time) |
 | `ragbox_http_requests_total{route,method,status}` | counter | Requests answered |

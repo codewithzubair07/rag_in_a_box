@@ -292,12 +292,23 @@ because vectors of different models cannot be compared. `GET /api/v1/visibility/
 - **You did not want to change the model:** configure the one the message names, and restart.
 - **It says `STILL SENT to …`:** the old provider still gets every question and new document. See
   [how to stop that](guide/configuration.md#stop-old-provider).
-- **You want the new model:** follow [Changing the embedding model](guide/configuration.md#changing-embedding-model).
+- **You want the new model:** rebuild the index, see [Changing the embedding model](guide/configuration.md#changing-embedding-model).
 - **It also says `Searches use keywords only`:** the index's model cannot be called, and the message says why. Usually its
   key was removed: set it again, and restart. If its address was not recorded or its use was stopped, configure that provider
   again. Waiting documents are then indexed by themselves.
 - **`an unknown embedding model`:** after an [upgrade](production-deployment.md#index-record), no vector is as long as
   the configured model's. Configure the model the documents were indexed with, or correct `EMBEDDING_DIMENSIONS`, and restart.
+
+### A rebuild does not finish {#rebuild-stuck}
+
+Look at the index with the state `building` in [`GET /api/v1/index`](/api/rebuild#list):
+
+- **`paused` is `true`:** resume it.
+- **`failures` name documents with `(400)`, `(413)` or `(422)`:** the new provider refuses them. The server does not switch by itself without them. Change or delete
+  these documents, cancel and start again with a smaller chunk size, or [switch anyway](/api/rebuild#activate).
+- **Other failures**, such as `EmbeddingError (401)`: the provider's key, its limits, or an outage. The rebuild goes on by itself afterwards. Searches and writes are not affected.
+- **`done` does not grow and there are no failures:** documents that wait in the active index for more than 30 seconds go first (`ragbox_documents_waiting`). Also check `warnings`:
+  a server without the new provider's key leaves the work to the others.
 
 ### Queries are slow
 

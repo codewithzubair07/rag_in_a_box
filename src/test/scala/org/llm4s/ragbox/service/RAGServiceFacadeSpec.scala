@@ -27,7 +27,7 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
 
   /** Records which delegate each facade call reached, and with what. */
   private class Recording(index: StubSearchIndex = new StubSearchIndex) extends RAGService(
-    TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, index
+    TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, (_, _) => index
   ) {
     val calls = mutable.ListBuffer.empty[(String, Any)]
 

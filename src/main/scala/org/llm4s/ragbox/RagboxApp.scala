@@ -221,6 +221,7 @@ object RagboxApp {
         ConfigRoutes.routes(ragService),
         IngestionRoutes.routes(ingestionService),
         VisibilityRoutes.routes(ragService),
+        IndexRoutes.routes(ragService),
         ChunkingRoutes.routes(chunkingService),
         RuntimeConfigRoutes.routes(runtimeConfigManager),
         CollectionConfigRoutes.routes(collectionConfigRegistry, ragService.getDocumentRegistry, runtimeConfigManager, Access.of(ragService, _)),
@@ -231,7 +232,7 @@ object RagboxApp {
         AuthRoutes.routes(authService, userRegistry),
         TokenRoutes.routes(tokenRegistry),
         PrincipalRoutes.routes(ragService.principals),
-        CollectionPermissionRoutes.routes(ragService.collections, ragService.principals, ragService.getDocumentRegistry.countByCollection)
+        CollectionPermissionRoutes.routes(ragService.collections, ragService.principals, ragService.getDocumentRegistry.countByCollection, ragService.clearLeftovers)
       ) ++ appMetrics.filter(_ => config.metrics.requireAuth).map(MetricsRoutes.authedRoutes)
       ).reduce(_ <+> _)
 

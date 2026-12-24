@@ -1,17 +1,18 @@
 package org.llm4s.ragbox.service
 
 import cats.effect.IO
+import cats.effect.std.Supervisor
 import cats.syntax.all._
 import org.llm4s.chunking.{ChunkMetadata, DocumentChunk}
 import org.llm4s.error.{ContentFilteredError, ContextLengthError, InvalidInputError, ValidationError}
 import org.llm4s.extract.TikaDocumentExtractor
 import org.llm4s.rag.permissions._
 import org.llm4s.rag.permissions.pg.PgSchemaManager
-import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
+import org.llm4s.ragbox.config.{AppConfig, ChunkingSettings, RuntimeSettings}
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.ingestion.UrlPolicy
 import org.llm4s.ragbox.model._
-import org.llm4s.ragbox.registry.{CollectionConfigRegistry, DocumentEntry, DocumentRegistry, PgDocumentRegistry, PgIndexRegistry, StoredDocument}
+import org.llm4s.ragbox.registry.{CollectionConfigRegistry, DocumentEntry, DocumentRegistry, IndexRecord, PgDocumentRegistry, PgIndexRegistry, StoredDocument}
 import org.llm4s.ragbox.service.RagPipelines.{blockingResult, Llm4sFailure}
 import org.llm4s.ragbox.store.ChunkStore
 import org.llm4s.types.Result
@@ -44,6 +45,10 @@ import scala.util.Using
  * that fails or stops anywhere, the document waits, and [[indexWaiting]] indexes it later, on any server. Deleting is
  * the same the other way round: the entry and the text go first, then the vectors and chunks.
  *
+ * '''Several indexes.''' While an index is rebuilt ([[IndexRebuild]]), and after the switch, there is more than one. A request only
+ * writes to the active one. In the others the document waits, whichever server wrote or deleted it (a trigger on
+ * `document_registry`), until [[indexWaiting]] has caught up. They get their recorded default chunking, the active one the current.
+ *
  * '''Access while a document waits.''' Its vectors can be those of an older version, which searches return only to who
  * may read both that version and the stored one ([[org.llm4s.ragbox.db.VectorIndex.forSearches]]). If indexing fails,
  * vectors that admit anyone whom the document does not are deleted (see [[withdrawVectors]]). A document whose id was deleted before is
@@ -53,7 +58,7 @@ import scala.util.Using
  * before it writes the vectors, or else when it records them. The document then waits again, and is indexed from the
  * text that is stored.
  *
- * '''Earlier versions''' wrote the vectors first, and the entry last. Documents without a row in `document_index` are
+ * '''Earlier versions''' wrote the vectors first, and the entry last. Documents without a row in `document_index`, which is that of the first index, are
  * theirs. Only their entries are ever repaired from the vectors, at startup. One indexed before texts were stored
  * gets its text with its next write, without being indexed again if it is unchanged.
  *
@@ -77,17 +82,17 @@ final class DocumentIngestion(
 
   /**
    * The chunking a document gets: its collection's file-type override or config when it has
-   * one (and a collection config registry is attached), otherwise the runtime settings.
+   * one (and a collection config registry is attached), otherwise `default` or the runtime settings.
    */
-  def effectiveChunking(collection: Option[String], filename: Option[String]): IO[EffectiveCollectionConfig] = {
-    val current = pipelines.current
-    val defaultMaxSize = RuntimeSettings.defaultMaxSize(current.chunkSize)
+  def effectiveChunking(collection: Option[String], filename: Option[String], default: Option[ChunkingSettings] = None): IO[EffectiveCollectionConfig] = {
+    val current = default.getOrElse(ChunkingSettings(pipelines.current.chunkingStrategy, pipelines.current.chunkSize, pipelines.current.chunkOverlap))
+    val defaultMaxSize = RuntimeSettings.defaultMaxSize(current.size)
     (collection, collectionConfigs) match {
       case (Some(c), Some(registry)) =>
-        registry.getEffective(c, filename, current.chunkingStrategy, current.chunkSize, defaultMaxSize, current.chunkOverlap)
+        registry.getEffective(c, filename, current.strategy, current.size, defaultMaxSize, current.overlap)
       case _ =>
         IO.pure(CollectionConfigRegistry.resolveEffective(
-          None, filename, current.chunkingStrategy, current.chunkSize, defaultMaxSize, current.chunkOverlap
+          None, filename, current.strategy, current.size, defaultMaxSize, current.overlap
         ))
     }
   }
@@ -125,14 +130,21 @@ final class DocumentIngestion(
     documentLock.withLock(documentId) {
       documentRegistry.get(documentId).flatMap(check) *>
         documentRegistry.remove(documentId) *>
-        deleteIndexed(documentId).handleErrorWith(indexingFailed(documentId, _))
+        inActive(documentId)(deleteIndexed(_, documentId)).void
     }
 
+  /** Do `work` on the active index. If it fails, the document waits. */
+  private def inActive[A](documentId: String)(work: IndexRecord => IO[A]): IO[Option[A]] =
+    pipelines.active.flatMap(on => work(on).map(Option(_)).handleErrorWith(indexingFailed(on, documentId, _).as(None)))
+      // Not even the index could be read. It waits already, and is due
+      .handleErrorWith(warn(documentId, "waits, but the failure could not be recorded")(_).as(None))
+
   /** Delete what is indexed of a deleted document. llm4s's `RAG.deleteDocument` removes it from every collection. */
-  private def deleteIndexed(documentId: String): IO[Unit] =
-    chunkStore.deleteByDocument(documentId) *>
-      pipelines.withCurrent(r => blockingResult(r.deleteDocument(documentId))) *>
-      documentRegistry.removed(Some(documentId)) *>
+  private def deleteIndexed(on: IndexRecord, documentId: String): IO[Unit] =
+    chunkStore.deleteByDocument(on.id, documentId) *>
+      (if (on.isActive) pipelines.withIndex(on)(r => blockingResult(r.deleteDocument(documentId)))
+       else blockingResult(pipelines.searchIndex(on).deleteDocumentFromAllCollections(documentId)).void) *>
+      documentRegistry.removed(on.id, Some(documentId)) *>
       // Only if the lock was lost, and the document was written again: these may have been its vectors
       documentRegistry.contains(documentId).flatMap(IO.raiseWhen(_)(changed(documentId)))
 
@@ -144,12 +156,15 @@ final class DocumentIngestion(
    * their permissions stay. It waits for the writes in progress, and later ones wait for it.
    */
   def clearAll: IO[Unit] = {
-    val index = pipelines.searchIndex
-    val clearVectors = blockingResult(index.collections.list()).flatMap(_.toList.traverse_(c => blockingResult(index.clearCollection(c.path))))
-    documentLock.withAllLocked(
-      documentRegistry.clear() *> (chunkStore.clear() *> clearVectors *> documentRegistry.removed(None)).handleErrorWith(e =>
-        IO(DocumentIngestion.logger.warn(s"Every document is deleted, but not yet all that is indexed of them (${DocumentIngestion.describe(e)}); trying again", e)))
-    )
+    def clear(on: IndexRecord): IO[Unit] = {
+      val index = pipelines.searchIndex(on)
+      chunkStore.clear(on.id) *>
+        blockingResult(index.collections.list()).flatMap(_.toList.traverse_(c => blockingResult(index.clearCollection(c.path)))) *>
+        documentRegistry.removed(on.id, None)
+    }
+    def warn(e: Throwable): IO[Unit] =
+      IO(DocumentIngestion.logger.warn(s"Every document is deleted, but not yet all that is indexed of them (${DocumentIngestion.describe(e)}); trying again", e))
+    documentLock.withAllLocked(documentRegistry.clear() *> pipelines.indexes.flatMap(_.traverse_(clear(_).handleErrorWith(warn))).handleErrorWith(warn))
   }
 
   /**
@@ -186,11 +201,12 @@ final class DocumentIngestion(
     documentId: String,
     content: String,
     metadata: Map[String, String],
-    collection: Option[String]
+    collection: Option[String],
+    on: IndexRecord
   ): IO[Seq[DocumentChunk]] =
     for {
-      effective <- effectiveChunking(collection, RAGService.sourceName(documentId, metadata))
-      chunker <- pipelines.chunkerFor(effective.strategy)
+      effective <- effectiveChunking(collection, RAGService.sourceName(documentId, metadata), on.chunking.filterNot(_ => on.isActive))
+      chunker <- pipelines.chunkerFor(on, effective.strategy)
       chunks <- IO.blocking {
         val chunks = chunker.chunk(content, RAGService.chunkingConfig(effective))
         metadata.get("filename").fold(chunks)(f => chunks.map(ch => ch.copy(metadata = ch.metadata.withSource(f))))
@@ -287,52 +303,58 @@ final class DocumentIngestion(
   }
 
   private def indexOrWait(document: StoredDocument): IO[Option[Int]] =
-    index(document).map(Option(_)).handleErrorWith(indexingFailed(document.entry.documentId, _).as(None))
+    inActive(document.entry.documentId)(on => embedded(on, document).flatMap(write(on, document, _)))
 
   /**
-   * Index a document from what is stored: chunk it once (with its collection's chunking, see
-   * [[chunkContent]]), embed the chunks, and hand them to llm4s's `SearchIndex.moveDocument`, which
+   * Index a document in `on` from what is stored: chunk it once (with its collection's chunking, see
+   * [[chunkContent]]), embed the chunks, and hand them to llm4s's `SearchIndex.moveDocument` ([[write]]), which
    * in one transaction writes them and deletes the document's old chunks from every collection.
    * `RAG.ingestChunksWithPermissions` would keep the copies in other collections.
-   *
-   * @return how many chunks were indexed
    */
-  private def index(document: StoredDocument): IO[Int] = {
+  private def embedded(on: IndexRecord, document: StoredDocument): IO[Seq[(DocumentChunk, ChunkWithEmbedding)]] = {
+    val entry = document.entry
+    for {
+      chunks <- chunkContent(entry.documentId, document.text, entry.metadata, Some(entry.collection.getOrElse(DefaultCollection)), on)
+      embeddings <- pipelines.embed(on, chunks.map(_.content))
+    } yield chunks.zip(embeddings).map { case (chunk, embedding) =>
+      chunk -> ChunkWithEmbedding(
+        content = chunk.content,
+        embedding = embedding,
+        chunkIndex = chunk.index,
+        metadata = ChunkMetadata.toRecordMetadata(chunk.metadata)
+      )
+    }
+  }
+
+  /** The second half of [[embedded]], under the document's lock. @return how many chunks were indexed */
+  private def write(on: IndexRecord, document: StoredDocument, chunks: Seq[(DocumentChunk, ChunkWithEmbedding)]): IO[Int] = {
     val entry = document.entry
     val documentId = entry.documentId
     for {
       path <- DocumentIngestion.parsePath(entry.collection.getOrElse(DefaultCollection))
-      chunks <- chunkContent(documentId, document.text, entry.metadata, Some(path.value))
-      embeddings <- pipelines.embed(chunks.map(_.content))
-      embedded = chunks.zip(embeddings).map { case (chunk, embedding) =>
-        ChunkWithEmbedding(
-          content = chunk.content,
-          embedding = embedding,
-          chunkIndex = chunk.index,
-          metadata = ChunkMetadata.toRecordMetadata(chunk.metadata)
-        )
-      }
-      _ <- pipelines.index.traverse_(_.followChunking)
-      // Only if the lock was lost
+      _ <- pipelines.index.filter(_ => on.isActive).traverse_(_.followChunking(on))
+      // Of the active index, only if the lock was lost
       _ <- documentRegistry.get(documentId).flatMap(now => IO.raiseUnless(now.exists(_.revision == entry.revision))(changed(documentId)))
-      ids <- blockingResult(pipelines.searchIndex.moveDocument(path, documentId, embedded, entry.metadata, entry.readableBy.map(PrincipalId(_))))
-      _ <- chunkStore.store(documentId, chunkInfos(documentId, entry.collection, chunks, ids))
-      recorded <- entry.revision.existsM(documentRegistry.indexed(documentId, _, ids.size))
+      ids <- blockingResult(pipelines.searchIndex(on).moveDocument(path, documentId, chunks.map(_._2), entry.metadata, entry.readableBy.map(PrincipalId(_))))
+      _ <- chunkStore.store(on.id, documentId, chunkInfos(documentId, entry.collection, chunks.map(_._1), ids))
+      recorded <- entry.revision.existsM(documentRegistry.indexed(on.id, documentId, _, ids.size))
       _ <- IO.raiseUnless(recorded)(changed(documentId))
     } yield ids.size
   }
 
+  private def warn(documentId: String, what: String)(e: Throwable): IO[Unit] =
+    IO(DocumentIngestion.failures.warn(s"Document '${UrlPolicy.maskDocumentId(documentId)}' $what: ${DocumentIngestion.forLog(documentId, e)}")).void
+
   /** What could not be indexed, or deleted, waits for the next attempt. */
-  private def indexingFailed(documentId: String, error: Throwable): IO[Unit] = {
+  private def indexingFailed(on: IndexRecord, documentId: String, error: Throwable): IO[Unit] = {
     val reason = DocumentIngestion.describe(error)
     val maxDelay = if (DocumentIngestion.isOwnFault(error)) DocumentIngestion.MaxDelayOfDocument else DocumentIngestion.MaxDelay
-    def warn(what: String)(e: Throwable): IO[Unit] =
-      IO(DocumentIngestion.failures.warn(s"Document '${UrlPolicy.maskDocumentId(documentId)}' $what: ${DocumentIngestion.forLog(documentId, e)}")).void
-    warn("could not be indexed, and will be tried again")(error) *>
-      withdrawVectors(documentId).handleErrorWith(warn("may have outdated vectors, which could not be deleted")(_).as(false))
-        .flatMap(documentRegistry.indexingFailed(documentId, reason, maxDelay, _))
+    val where = if (on.isActive) "" else s" in the ${on.state} index ${on.id}"
+    warn(documentId, s"could not be indexed$where, and will be tried again")(error) *>
+      withdrawVectors(on, documentId).handleErrorWith(warn(documentId, s"may have outdated vectors$where, which could not be deleted")(_).as(false))
+        .flatMap(documentRegistry.indexingFailed(on.id, documentId, reason, maxDelay, _))
         // It waits already, and is due
-        .handleErrorWith(warn("waits, but the failure could not be recorded"))
+        .handleErrorWith(warn(documentId, "waits, but the failure could not be recorded"))
   }
 
   /**
@@ -342,67 +364,119 @@ final class DocumentIngestion(
    *
    * @return whether they were deleted
    */
-  private def withdrawVectors(documentId: String): IO[Boolean] =
+  private def withdrawVectors(on: IndexRecord, documentId: String): IO[Boolean] =
     dataSource.existsM { ds =>
       ConnectionPool.withConnection(ds) { conn =>
         Using.resource(conn.prepareStatement(
           s"""SELECT EXISTS (
-             |  SELECT 1 FROM document_registry r JOIN ${config.database.tableName} v ON v.metadata @> jsonb_build_object('docId', r.document_id)
+             |  SELECT 1 FROM document_registry r JOIN ${on.vectors} v ON v.metadata @> jsonb_build_object('docId', r.document_id)
              |  LEFT JOIN llm4s_collections c ON c.id = v.collection_id
              |  WHERE r.document_id = ? AND (c.path IS DISTINCT FROM COALESCE(r.collection, '$DefaultCollection')
              |    OR r.readable_by <> '{}' AND (COALESCE(v.readable_by, '{}') = '{}' OR NOT v.readable_by <@ r.readable_by)
-             |    OR ${PgDocumentRegistry.nothingIndexed("r.document_id")})
+             |    OR ${PgDocumentRegistry.nothingIndexed(on.id, "r.document_id")})
              |)""".stripMargin
         )) { stmt =>
           stmt.setString(1, documentId)
           Using.resource(stmt.executeQuery()) { rs => rs.next(); rs.getBoolean(1) }
         }
       }.flatTap(IO.whenA(_)(
-        blockingResult(pipelines.searchIndex.deleteDocumentFromAllCollections(documentId)) *> chunkStore.deleteByDocument(documentId)
+        blockingResult(pipelines.searchIndex(on).deleteDocumentFromAllCollections(documentId)) *> chunkStore.deleteByDocument(on.id, documentId)
       ))
     }
 
+  // Whether the last round on the active index met an outage. Otherwise the other indexes wait while anything is due in it
+  @volatile private var activeInOutage = false
+
   /**
-   * Index what waits, forever: documents whose indexing failed or was interrupted, and the vectors of deleted ones.
-   * Every server does this. They share the work, as each document is skipped by those that do not get its lock.
+   * Index what waits, forever, in every index: documents whose indexing failed or was interrupted, or that were written
+   * while the index was not the active one, and the vectors of deleted ones. Every server does this. They share the work, as
+   * each document is skipped by those that do not get its lock, or its claim.
    *
-   * One document at a time. A failure that is not due to the document itself ends the round, so that an outage
-   * of the provider costs one call each time, after a pause that doubles.
+   * One document at a time in each index. A failure that is not due to the document itself ends the round, so that an outage
+   * of the provider costs one call each time, after a pause that doubles. Each index has its own pause.
+   *
+   * @param switched makes an index that is being built and has nothing due the active one, if nothing waits in it
    */
-  def indexWaiting(poll: FiniteDuration, pause: FiniteDuration): IO[Nothing] = {
-    def round(outages: Int): IO[Nothing] =
-      (pipelines.index.traverse_(_.report) *> documentRegistry.due(DocumentIngestion.BatchSize).flatMap(ids => attemptEach(ids.toList, progress = false))).attempt.flatMap {
-        case Right(true) => round(0)
-        case Right(false) => IO.sleep(poll) *> round(0)
+  def indexWaiting(poll: FiniteDuration, pause: FiniteDuration, switched: IndexRecord => IO[Boolean]): IO[Nothing] = {
+    /** Until the index is removed. */
+    def keepUp(id: Int, outages: Int): IO[Unit] = {
+      val round: IO[Option[Boolean]] = pipelines.indexes.map(_.find(_.id == id)).flatMap(_.traverse { on =>
+        if (on.isActive) pipelines.index.traverse_(_.report) *>
+          documentRegistry.due(id, DocumentIngestion.BatchSize).flatMap(ids => attemptEach(on, ids.toList, progress = false)) <*
+          IO { activeInOutage = false }
+        else pipelines.index.fold(IO.pure(false))(attemptNext(on, _, switched))
+      })
+      round.attempt.flatMap {
+        case Right(None) => IO.unit
+        case Right(Some(progress)) => IO.unlessA(progress)(IO.sleep(poll)) *> keepUp(id, 0)
         case Left(e) =>
-          IO(DocumentIngestion.failures.warn(s"Indexing the waiting documents pauses: ${DocumentIngestion.forLog("", e)}")) *>
-            IO.sleep((pause * (1L << math.min(outages, 10))).min(DocumentIngestion.MaxPause)) *> round(outages + 1)
+          pipelines.indexes.map(_.find(_.id == id)).handleError(_ => None).flatMap(on => IO.whenA(on.exists(_.isActive))(IO { activeInOutage = true })) *>
+            IO(DocumentIngestion.failures.warn(s"Indexing the waiting documents pauses: ${DocumentIngestion.forLog("", e)}")) *>
+            IO.sleep((pause * (1L << math.min(outages, 10))).min(DocumentIngestion.MaxPause)) *> keepUp(id, outages + 1)
       }
-    round(0)
+    }
+    Supervisor[IO].use { supervisor =>
+      def start(running: Set[Int]): IO[Nothing] = pipelines.indexes.map(_.map(_.id).toSet).handleError(_ => running).flatMap { now =>
+        (now -- running).toList.traverse_(id => supervisor.supervise(keepUp(id, 0))) *> IO.sleep(poll) *> start(now)
+      }
+      start(Set.empty)
+    }
   }
 
   /** @return whether anything was indexed or deleted; fails with an error that others would meet too */
-  private def attemptEach(documentIds: List[String], progress: Boolean): IO[Boolean] = documentIds match {
+  private def attemptEach(on: IndexRecord, documentIds: List[String], progress: Boolean): IO[Boolean] = documentIds match {
     case Nil => IO.pure(progress)
-    case id :: rest => documentLock.tryLock(id)(finish(id)).flatMap {
+    case id :: rest => documentLock.tryLock(id)(finish(on, id)).flatMap {
       case Some(Left(e)) if !DocumentIngestion.isOwnFault(e) => if (progress) IO.pure(false) else IO.raiseError(e)
-      case done => attemptEach(rest, progress || done.exists(_.contains(true)))
+      case done => attemptEach(on, rest, progress || done.exists(_.contains(true)))
     }
   }
 
   /** Under the document's lock: index it, or delete what is left of it, if that is still due. */
-  private def finish(documentId: String): IO[Either[Throwable, Boolean]] = {
+  private def finish(on: IndexRecord, documentId: String): IO[Either[Throwable, Boolean]] = {
     val work = documentRegistry.get(documentId).flatMap {
-      case None => deleteIndexed(documentId)
+      case None => deleteIndexed(on, documentId)
       // Registered again by a server of an earlier version whose write then stopped
       case Some(entry) if entry.contentHash == DocumentIngestion.IncompleteHash && entry.revision.isEmpty =>
-        documentRegistry.remove(documentId) *> deleteIndexed(documentId)
-      case Some(_) => documentRegistry.stored(documentId).flatMap(_.fold(IO.raiseError(DocumentIngestion.NoText))(index(_).void))
+        documentRegistry.remove(documentId) *> deleteIndexed(on, documentId)
+      case Some(_) => stored(documentId).flatMap(document => embedded(on, document).flatMap(write(on, document, _)).void)
     }
-    documentRegistry.due(1, Some(documentId)).flatMap { due =>
+    documentRegistry.due(on.id, 1, Some(documentId)).flatMap { due =>
       if (due.isEmpty) IO.pure(Right(false))
-      else work.as(true).attempt.flatTap(_.left.toOption.traverse_(indexingFailed(documentId, _)))
+      else work.as(true).attempt.flatTap(_.left.toOption.traverse_(indexingFailed(on, documentId, _)))
     }
+  }
+
+  private def stored(documentId: String): IO[StoredDocument] =
+    documentRegistry.stored(documentId).flatMap(_.fold(IO.raiseError(DocumentIngestion.NoText))(IO.pure))
+
+  /**
+   * Bring the next document up to date in an index that is not active. Its text is embedded without its lock, so that no request
+   * ever waits for the provider of this index: a claim keeps other servers from doing the same, and what
+   * was written meanwhile is found by its revision, and embedded again.
+   */
+  private def attemptNext(on: IndexRecord, indexes: ActiveIndex, switched: IndexRecord => IO[Boolean]): IO[Boolean] = {
+    def attempt(documentId: String): IO[Unit] = documentRegistry.get(documentId).flatMap {
+      case None => documentLock.withLock(documentId)(documentRegistry.contains(documentId).flatMap(IO.unlessA(_)(deleteIndexed(on, documentId))))
+      case Some(_) => stored(documentId).flatMap(document =>
+        embedded(on, document).flatMap(chunks => documentLock.withLock(documentId)(write(on, document, chunks))).void)
+    }
+    def failed(documentId: String)(e: Throwable): IO[Unit] = indexes.records.get(on.id).flatMap {
+      case Some(_) if !e.isInstanceOf[ConflictError] =>
+        documentLock.withLock(documentId)(indexingFailed(on, documentId, e)) *> IO.raiseUnless(DocumentIngestion.isOwnFault(e))(e)
+      // Written again meanwhile, and so due again
+      case Some(_) => IO.unit
+      // The index was removed, perhaps before these chunks were written
+      case None => chunkStore.clear(on.id)
+    }
+    // It has no text of a document, and is all that is needed to delete
+    val onlyDeleted = indexes.embedding(on).isLeft
+    val first = if (activeInOutage) IO.pure(false) else indexes.records.activeIsBehind
+    if (on.paused) IO.pure(false)
+    else first.ifM(IO.pure(false), indexes.records.claim(on.id, onlyDeleted).flatMap {
+      case Some(id) => attempt(id).handleErrorWith(failed(id)).onCancel(indexes.records.release(on.id, id).handleError(_ => ())).as(true)
+      case None => if (on.state == IndexRecord.Building) switched(on) else IO.pure(false)
+    })
   }
 
   /**
@@ -479,6 +553,7 @@ final class DocumentIngestion(
    */
   def ensureDefaultCollection: IO[Long] =
     for {
+      first <- firstVectors
       ds <- IO.fromOption(dataSource)(new IllegalStateException("The collections need the application's connection pool"))
       existing <- blockingResult(pipelines.searchIndex.collections.get(CollectionPath.unsafe(DefaultCollection)))
       // llm4s migrates into a leaf only; failing here would keep the server from starting
@@ -491,19 +566,30 @@ final class DocumentIngestion(
         def orThrow[A](result: Result[A]): A = result.fold(e => throw new RuntimeException(e.message), identity)
         // First: its row stays locked until the commit, so servers starting together take turns
         val defaultId = orThrow(PgSchemaManager.createDefaultCollection(conn))
-        // Before reading them: another server's llm4s may alter the table now, and a lock taken only to write would deadlock with it
-        Using.resource(conn.createStatement())(_.execute(s"LOCK TABLE ${config.database.tableName} IN ROW EXCLUSIVE MODE"))
-        val named = moveToNamedCollections(conn)
-        named + (if (takesDocuments) orThrow(PgSchemaManager.migrateExistingVectors(conn, config.database.tableName, defaultId)) else 0L)
+        first.fold(0L) { vectors =>
+          // Before reading them: another server's llm4s may alter the table now, and a lock taken only to write would deadlock with it
+          Using.resource(conn.createStatement())(_.execute(s"LOCK TABLE $vectors IN ROW EXCLUSIVE MODE"))
+          val named = moveToNamedCollections(conn, vectors)
+          named + (if (takesDocuments) orThrow(PgSchemaManager.migrateExistingVectors(conn, vectors, defaultId)) else 0L)
+        }
       }
     } yield moved
+
+  /** The vectors of the first index, the only one that earlier versions wrote to; none if it was removed. */
+  private def firstVectors: IO[Option[String]] = pipelines.indexes.map(_.find(_.id == PgIndexRegistry.First).map(_.vectors))
+
+  /** Repair what earlier versions left in the first index, if there still is one. */
+  private def repairFirst[A](nothing: A)(repair: (Connection, String) => A): IO[A] =
+    (dataSource.pure[IO], firstVectors).flatMapN {
+      case (Some(ds), Some(vectors)) => ConnectionPool.withTransaction(ds)(repair(_, vectors))
+      case _ => IO.pure(nothing)
+    }
 
   /**
    * Move the vectors written without permissions to the collection their document names, if it is not the
    * default one: the one of its registry entry, or else of the vectors' metadata.
    */
-  private def moveToNamedCollections(conn: Connection): Long = {
-    val vectors = config.database.tableName
+  private def moveToNamedCollections(conn: Connection, vectors: String): Long = {
     def named(column: String) = s"NULLIF(NULLIF(btrim($column), ''), '$DefaultCollection')"
     // Without a collection, except the rows of a permission index that lost its collections, which llm4s leaves alone
     // too; or since moved to the default one, or without an entry to any other than they name
@@ -580,45 +666,43 @@ final class DocumentIngestion(
    * vectors are in: nothing says which is right, and searches leave them out.
    */
   def registerUnregistered: IO[Unit] =
-    dataSource.traverse_ { ds =>
-      ConnectionPool.withTransaction(ds) { conn =>
-        // One statement, so that it scans the vectors once, and sees them and the entries at the same moment
-        Using.resource(conn.prepareStatement(
-          s"""WITH held AS MATERIALIZED (
-             |  SELECT DISTINCT v.metadata->>'docId' AS doc, NULLIF(c.path, '$DefaultCollection') AS collection,
-             |    COALESCE(v.readable_by, '{${DocumentIngestion.Nobody.mkString}}') AS readable_by,
-             |    ${DocumentIngestion.writtenToCollection("v")} AS by_collection
-             |  FROM ${config.database.tableName} v JOIN llm4s_collections c ON c.id = v.collection_id
-             |  WHERE ${DocumentIngestion.byEarlierVersion("v.metadata->>'docId'")}
-             |), missing AS (
-             |  SELECT * FROM held WHERE doc IS NOT NULL AND NOT EXISTS (SELECT 1 FROM document_registry WHERE document_id = doc)
-             |), registered AS (
-             |  INSERT INTO document_registry (document_id, content_hash, collection, readable_by)
-             |  SELECT DISTINCT ON (doc) doc, '${DocumentIngestion.IncompleteHash}', collection, readable_by
-             |  FROM missing WHERE NOT by_collection ORDER BY doc
-             |  ON CONFLICT DO NOTHING RETURNING document_id
-             |) SELECT ARRAY(SELECT document_id FROM registered),
-             |  ARRAY(SELECT doc FROM missing EXCEPT SELECT document_id FROM registered),
-             |  ARRAY(SELECT document_id FROM document_registry r
-             |    WHERE r.collection IS DISTINCT FROM '${DocumentIngestion.MovingCollection}' AND r.document_id IN (SELECT doc FROM held)
-             |    AND NOT EXISTS (SELECT 1 FROM held
-             |      WHERE doc = r.document_id AND collection IS NOT DISTINCT FROM NULLIF(r.collection, '$DefaultCollection')))""".stripMargin
-        )) { stmt =>
-          Using.resource(stmt.executeQuery()) { rs =>
-            rs.next()
-            def ids(column: Int): Seq[String] = rs.getArray(column).getArray.asInstanceOf[Array[String]].toSeq
-            (ids(1), ids(2), ids(3))
-          }
+    repairFirst((Seq.empty[String], Seq.empty[String], Seq.empty[String])) { (conn, vectors) =>
+      // One statement, so that it scans the vectors once, and sees them and the entries at the same moment
+      Using.resource(conn.prepareStatement(
+        s"""WITH held AS MATERIALIZED (
+           |  SELECT DISTINCT v.metadata->>'docId' AS doc, NULLIF(c.path, '$DefaultCollection') AS collection,
+           |    COALESCE(v.readable_by, '{${DocumentIngestion.Nobody.mkString}}') AS readable_by,
+           |    ${DocumentIngestion.writtenToCollection("v")} AS by_collection
+           |  FROM $vectors v JOIN llm4s_collections c ON c.id = v.collection_id
+           |  WHERE ${DocumentIngestion.byEarlierVersion("v.metadata->>'docId'")}
+           |), missing AS (
+           |  SELECT * FROM held WHERE doc IS NOT NULL AND NOT EXISTS (SELECT 1 FROM document_registry WHERE document_id = doc)
+           |), registered AS (
+           |  INSERT INTO document_registry (document_id, content_hash, collection, readable_by)
+           |  SELECT DISTINCT ON (doc) doc, '${DocumentIngestion.IncompleteHash}', collection, readable_by
+           |  FROM missing WHERE NOT by_collection ORDER BY doc
+           |  ON CONFLICT DO NOTHING RETURNING document_id
+           |) SELECT ARRAY(SELECT document_id FROM registered),
+           |  ARRAY(SELECT doc FROM missing EXCEPT SELECT document_id FROM registered),
+           |  ARRAY(SELECT document_id FROM document_registry r
+           |    WHERE r.collection IS DISTINCT FROM '${DocumentIngestion.MovingCollection}' AND r.document_id IN (SELECT doc FROM held)
+           |    AND NOT EXISTS (SELECT 1 FROM held
+           |      WHERE doc = r.document_id AND collection IS NOT DISTINCT FROM NULLIF(r.collection, '$DefaultCollection')))""".stripMargin
+      )) { stmt =>
+        Using.resource(stmt.executeQuery()) { rs =>
+          rs.next()
+          def ids(column: Int): Seq[String] = rs.getArray(column).getArray.asInstanceOf[Array[String]].toSeq
+          (ids(1), ids(2), ids(3))
         }
-      }.flatMap { case (registered, deleted, elsewhere) =>
-        def log(ids: Seq[String], what: String) =
-          IO.whenA(ids.nonEmpty)(IO(DocumentIngestion.logger.warn(s"${ids.size} documents $what: ${ids.sorted.take(10).mkString(", ")}")))
-        log(registered, "were indexed by an earlier version without being registered, and are registered now") *>
-          log(deleted, "have vectors but are not registered: they were deleted, or their first ingest did not finish. Searches do not " +
-            "find them. Delete them by id to remove the vectors, or send them again") *>
-          log(elsewhere, "are registered in another collection than their vectors are in. Searches do not find them. Delete them by " +
-            "id and send them again: sent again only, they can count as unchanged")
       }
+    }.flatMap { case (registered, deleted, elsewhere) =>
+      def log(ids: Seq[String], what: String) =
+        IO.whenA(ids.nonEmpty)(IO(DocumentIngestion.logger.warn(s"${ids.size} documents $what: ${ids.sorted.take(10).mkString(", ")}")))
+      log(registered, "were indexed by an earlier version without being registered, and are registered now") *>
+        log(deleted, "have vectors but are not registered: they were deleted, or their first ingest did not finish. Searches do not " +
+          "find them. Delete them by id to remove the vectors, or send them again") *>
+        log(elsewhere, "are registered in another collection than their vectors are in. Searches do not find them. Delete them by " +
+          "id and send them again: sent again only, they can count as unchanged")
     }
 
   /**
@@ -642,44 +726,39 @@ final class DocumentIngestion(
    * is not detected, so its entry may admit the old readers until it finishes.
    */
   private def repairIncomplete: IO[Int] =
-    dataSource.fold(IO.pure(0)) { ds =>
-      ConnectionPool.withTransaction(ds) { conn =>
-        val vectors = config.database.tableName
-        val entries = s"r.content_hash = '${DocumentIngestion.IncompleteHash}' AND ${DocumentIngestion.byEarlierVersion("r.document_id")}"
-        // What moveDocument adds to each chunk's metadata is left out: docId, chunkIndex and chunk.*
-        val repair =
-          s"""UPDATE document_registry r SET
-             |  collection = NULLIF(v.path, '$DefaultCollection'),
-             |  readable_by = v.readable_by,
-             |  chunk_count = v.chunks,
-             |  metadata = (SELECT COALESCE(jsonb_object_agg(m.key, m.value), '{}') FROM jsonb_each(v.metadata) m
-             |              WHERE m.key NOT IN ('docId', 'chunkIndex') AND NOT starts_with(m.key, 'chunk.'))
-             |             || CASE v.path WHEN '$DefaultCollection' THEN '{}' ELSE jsonb_build_object('collection', v.path) END
-             |FROM document_registry i CROSS JOIN LATERAL (
-             |  SELECT MIN(c.path) AS path, MIN(e.readable_by) AS readable_by, COUNT(*) AS chunks, (array_agg(e.metadata))[1] AS metadata
-             |  FROM $vectors e JOIN llm4s_collections c ON c.id = e.collection_id
-             |  WHERE e.metadata @> jsonb_build_object('docId', i.document_id)
-             |  HAVING MIN(c.path) = MAX(c.path) AND MIN(e.readable_by) = MAX(e.readable_by)
-             |) v
-             |WHERE i.document_id = r.document_id AND i.content_hash = r.content_hash AND $entries
-             |  AND COALESCE(r.collection, '$DefaultCollection') IN (v.path, '${DocumentIngestion.MovingCollection}')""".stripMargin
-        val removeUnindexed =
-          s"""DELETE FROM document_registry r WHERE r.chunk_count = 0 AND $entries
-             |  AND NOT EXISTS (SELECT 1 FROM $vectors e WHERE e.metadata @> jsonb_build_object('docId', r.document_id))""".stripMargin
-        Seq(repair, removeUnindexed).map(sql => Using.resource(conn.createStatement())(_.executeUpdate(sql))).sum
-      }
+    repairFirst(0) { (conn, vectors) =>
+      val entries = s"r.content_hash = '${DocumentIngestion.IncompleteHash}' AND ${DocumentIngestion.byEarlierVersion("r.document_id")}"
+      // What moveDocument adds to each chunk's metadata is left out: docId, chunkIndex and chunk.*
+      val repair =
+        s"""UPDATE document_registry r SET
+           |  collection = NULLIF(v.path, '$DefaultCollection'),
+           |  readable_by = v.readable_by,
+           |  chunk_count = v.chunks,
+           |  metadata = (SELECT COALESCE(jsonb_object_agg(m.key, m.value), '{}') FROM jsonb_each(v.metadata) m
+           |              WHERE m.key NOT IN ('docId', 'chunkIndex') AND NOT starts_with(m.key, 'chunk.'))
+           |             || CASE v.path WHEN '$DefaultCollection' THEN '{}' ELSE jsonb_build_object('collection', v.path) END
+           |FROM document_registry i CROSS JOIN LATERAL (
+           |  SELECT MIN(c.path) AS path, MIN(e.readable_by) AS readable_by, COUNT(*) AS chunks, (array_agg(e.metadata))[1] AS metadata
+           |  FROM $vectors e JOIN llm4s_collections c ON c.id = e.collection_id
+           |  WHERE e.metadata @> jsonb_build_object('docId', i.document_id)
+           |  HAVING MIN(c.path) = MAX(c.path) AND MIN(e.readable_by) = MAX(e.readable_by)
+           |) v
+           |WHERE i.document_id = r.document_id AND i.content_hash = r.content_hash AND $entries
+           |  AND COALESCE(r.collection, '$DefaultCollection') IN (v.path, '${DocumentIngestion.MovingCollection}')""".stripMargin
+      val removeUnindexed =
+        s"""DELETE FROM document_registry r WHERE r.chunk_count = 0 AND $entries
+           |  AND NOT EXISTS (SELECT 1 FROM $vectors e WHERE e.metadata @> jsonb_build_object('docId', r.document_id))""".stripMargin
+      Seq(repair, removeUnindexed).map(sql => Using.resource(conn.createStatement())(_.executeUpdate(sql))).sum
     }
 
   private def fillEmptyReaders: IO[Int] =
-    dataSource.fold(IO.pure(0)) { ds =>
-      ConnectionPool.withConnection(ds) { conn =>
-        Using.resource(conn.createStatement())(_.executeUpdate(
-          s"""UPDATE document_registry r SET readable_by = v.readable_by
-             |FROM ${config.database.tableName} v
-             |WHERE r.document_id = v.metadata->>'docId' AND r.readable_by = '{}'
-             |  AND cardinality(v.readable_by) > 0 AND ${DocumentIngestion.byEarlierVersion("r.document_id")}""".stripMargin
-        ))
-      }
+    repairFirst(0) { (conn, vectors) =>
+      Using.resource(conn.createStatement())(_.executeUpdate(
+        s"""UPDATE document_registry r SET readable_by = v.readable_by
+           |FROM $vectors v
+           |WHERE r.document_id = v.metadata->>'docId' AND r.readable_by = '{}'
+           |  AND cardinality(v.readable_by) > 0 AND ${DocumentIngestion.byEarlierVersion("r.document_id")}""".stripMargin
+      ))
     }
 }
 
@@ -746,7 +825,7 @@ object DocumentIngestion {
 
   /** SQL: whether the document `id` was last written by an earlier version, so that its entry can be repaired from its vectors. */
   private def byEarlierVersion(id: String): String =
-    s"NOT EXISTS (SELECT 1 FROM document_index i WHERE i.index_id = ${PgIndexRegistry.TheIndex} AND i.document_id = $id)"
+    s"NOT EXISTS (SELECT 1 FROM index_documents i WHERE i.index_id = ${PgIndexRegistry.First} AND i.document_id = $id)"
 
   /** SQL: whether the vector `v` (an alias) has the id llm4s gives it when it is written into its collection. */
   private def writtenToCollection(v: String): String =

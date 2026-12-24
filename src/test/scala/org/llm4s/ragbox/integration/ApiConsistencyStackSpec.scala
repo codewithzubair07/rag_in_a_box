@@ -191,7 +191,7 @@ class ApiConsistencyStackSpec extends AnyFlatSpec with Matchers with PgVectorFix
     val distribution = pool(db).use { ds =>
       for {
         store <- PgChunkStore(ds)
-        _ <- store.store("doc", chunks)
+        _ <- store.store(1, "doc", chunks)
         d <- store.getChunkSizeDistribution()
       } yield d
     }.unsafeRunSync()

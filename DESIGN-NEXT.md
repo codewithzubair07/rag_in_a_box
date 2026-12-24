@@ -192,8 +192,9 @@ Each step is released and useful by itself.
    **Done, but for the clean-up:** each document is stored first, and indexed from what is stored; every server finishes
    what failed (`document_index`). What is left: the startup repairs for documents of
    earlier versions, and their hash `incomplete`.
-3. Index versions and rebuild (#183). **The first part is done:** the index has a record of its settings (`search_indexes`), and its
-   embedding model is used whatever is configured. What is left: building a second index and switching to it, and the admin UI.
+3. Index versions and rebuild (#183). **Done, but for the admin UI:** the index has a record of its settings (`search_indexes`), and its
+   embedding model is used whatever is configured. A second index is built next to it from the stored texts, and the servers switch without downtime
+   (`/api/v1/index`).
 4. Split into modules (#185), when the code that would have moved twice is gone.
 5. Connector contract, Git, Confluence (llm4s/llm4s#4290, #172, #188, #189).
 6. Schedules for each source and run history (#174).

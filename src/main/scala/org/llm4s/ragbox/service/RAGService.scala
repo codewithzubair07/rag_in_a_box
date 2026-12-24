@@ -36,7 +36,7 @@ import scala.concurrent.duration._
  * Its methods are what tests override (`MockRAGService`), so the composite ones go through the
  * overridable ones.
  *
- * @param searchIndex       llm4s's index of the documents, with their collections and readers
+ * @param openIndex         llm4s's view of an index of the documents, with their collections and readers, by its id and table
  * @param providerRegistry  where the embedding provider is resolved; tests pass one holding a
  *                          deterministic in-process embedder
  * @param dataSource        the application's shared connection pool, for the
@@ -54,7 +54,7 @@ class RAGService(
   config: AppConfig,
   documentRegistry: DocumentRegistry,
   chunkStore: ChunkStore,
-  val searchIndex: SearchIndex,
+  openIndex: (Int, String) => SearchIndex,
   providerRegistry: ProviderRegistry = ProviderRegistry.default,
   dataSource: Option[DataSource] = None,
   runtimeSettings: Option[RuntimeSettings] = None,
@@ -65,11 +65,15 @@ class RAGService(
 ) {
 
   private val index = indexRecords.map(new ActiveIndex(config, providerRegistry, runtimeSettings.getOrElse(RuntimeSettings.fixed(config)), _))
-  private val pipelines = new RagPipelines(config, providerRegistry, searchIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm), index)
+  private val pipelines = new RagPipelines(config, providerRegistry, openIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm), index)
   private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
+  private val rebuild = (index, dataSource).mapN(new IndexRebuild(_, pipelines, _))
   private val queries = new QueryService(pipelines, metrics)
   private val stats = new StatsService(pipelines, documentRegistry, chunkStore)
   private val system = new SystemInfoService(config, pipelines, documentRegistry)
+
+  /** llm4s's view of the active index, as it was read last. */
+  def searchIndex: SearchIndex = pipelines.searchIndex
 
   /** PrincipalStore for user/group ids. */
   def principals: PrincipalStore = searchIndex.principals
@@ -219,7 +223,8 @@ class RAGService(
   def clearAll: IO[Unit] = documents.clearAll
 
   /** Index what waits, forever (see [[DocumentIngestion.indexWaiting]]). */
-  def indexWaiting(poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds): IO[Nothing] = documents.indexWaiting(poll, pause)
+  def indexWaiting(poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds): IO[Nothing] =
+    documents.indexWaiting(poll, pause, on => rebuild.fold(IO.pure(false))(_.finish(on)))
 
   def upsertSourceDocument(
     sourceId: String,
@@ -382,7 +387,15 @@ class RAGService(
 
   def getConfigInfo: IO[ConfigResponse] = system.configInfo
 
-  /** The index, and whether its settings are the configured ones; none without its record. */
+  /** What administrators do with the indexes. */
+  def indexes: IO[IndexRebuild] = IO.fromOption(rebuild)(NotFoundError("There is no record of the index"))
+
+  def indexStatuses: IO[Seq[IndexStatus]] = rebuild.fold(IO.pure(Seq.empty[IndexStatus]))(_.list)
+
+  /** Before an empty collection is deleted: indexes that are not searched may still have vectors in it. */
+  def clearLeftovers(path: CollectionPath): IO[Unit] = index.traverse_(_.records.deleteLeftovers(path.value))
+
+  /** The active index, and whether its settings are the configured ones; none without its record. */
   def indexInfo: IO[Option[IndexInfo]] = index.traverse(_.info)
 
   def getDetailedConfig: IO[DetailedConfigResponse] = system.detailedConfig
@@ -487,8 +500,7 @@ object RAGService {
    * shared connection pool.
    *
    * @param config Application configuration
-   * @param dataSource The shared connection pool
-   * @param searchIndex the llm4s search index, with its schema initialized
+   * @param dataSource The shared connection pool. The schema of the active index is initialized
    * @param runtimeSettings the runtime-modifiable settings (see the class description)
    * @param collectionConfigs per-collection chunking configs
    * @param documentLock one writer per document; by default PostgreSQL advisory locks over
@@ -498,7 +510,6 @@ object RAGService {
   def create(
     config: AppConfig,
     dataSource: DataSource,
-    searchIndex: SearchIndex,
     providerRegistry: ProviderRegistry = ProviderRegistry.default,
     runtimeSettings: Option[RuntimeSettings] = None,
     collectionConfigs: Option[CollectionConfigRegistry] = None,
@@ -509,11 +520,13 @@ object RAGService {
       registry <- PgDocumentRegistry(dataSource)
       chunks <- PgChunkStore(dataSource)
       lock <- documentLock.fold(DocumentLock.forDatabase(config.database, metrics.map(_.poolTracker)))(IO.pure)
-      index <- RagPipelines.blockingResult(VectorIndex.forSearches(
-        searchIndex, dataSource, config.database.tableName, registry, count => metrics.foreach(_.searchChunksDropped(count))
-      ))
-      service = new RAGService(config, registry, chunks, index, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics,
+      open = (id: Int, vectors: String) =>
+        VectorIndex.forSearches(dataSource, id, vectors, registry, count => metrics.foreach(_.searchChunksDropped(count)))
+          .fold(e => throw new IllegalStateException(e.message), identity)
+      service = new RAGService(config, registry, chunks, open, providerRegistry, Some(dataSource), runtimeSettings, collectionConfigs, lock, metrics,
         Some(new PgIndexRegistry(dataSource, config.database.tableName)))
+      // A new version of llm4s may have changed it
+      _ <- service.pipelines.indexes.flatMap(_.filterNot(_.isActive).traverse_(on => RagPipelines.blockingResult(service.pipelines.searchIndex(on).initializeSchema())))
       // Ingests that name no collection need the default one, and vectors left without a
       // collection by earlier versions are unsearchable until moved into one.
       migrated <- service.ensureDefaultCollection
@@ -529,14 +542,17 @@ object RAGService {
     } yield service
 
   /**
-   * `config` with the vector table of the index, which can only be named before the first start: with another
+   * `config` with the vector table of the active index. The first index's can only be named before the first start: with another
    * one, the documents would count as indexed, and not be found.
    */
   def withIndexTable(config: AppConfig, dataSource: DataSource): IO[AppConfig] = {
     val configured = config.database.tableName
-    PgIndexRegistry.vectorTable(dataSource, configured).flatTap(table => IO.whenA(table != configured)(
-      IO(logger.warn(s"PG_TABLE_NAME is '$configured', but the index is in '$table'. That is used, and PG_TABLE_NAME has no effect"))
-    )).map(table => config.copy(database = config.database.copy(tableName = table)))
+    for {
+      table <- PgIndexRegistry.vectorTable(dataSource, configured)
+      first <- new PgIndexRegistry(dataSource, configured).get(PgIndexRegistry.First)
+      _ <- first.map(_.vectors).filter(_ != configured).traverse_(used =>
+        IO(logger.warn(s"PG_TABLE_NAME is '$configured', but the index is in '$used'. That is used, and PG_TABLE_NAME has no effect")))
+    } yield config.copy(database = config.database.copy(tableName = table))
   }
 
   /**

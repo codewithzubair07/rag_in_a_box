@@ -2,7 +2,7 @@
 layout: page
 title: WebSocket API
 parent: API Reference
-nav_order: 14
+nav_order: 15
 ---
 
 # WebSocket API

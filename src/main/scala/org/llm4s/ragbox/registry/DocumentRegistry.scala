@@ -31,7 +31,7 @@ import scala.concurrent.duration.FiniteDuration
  * @param textStored Whether the text of the version `contentHash` names is stored. This and the following are
  *                   read only: [[DocumentRegistry.put]] ignores them
  * @param revision A number that changes with every [[DocumentRegistry.store]]; none for a document without a text
- * @param waitingSince Since when the document waits to be indexed; none if it is
+ * @param waitingSince Since when the document waits to be indexed in the active index; none if it is
  * @param indexingError Why it could not be indexed the last time, in a few words without its text
  */
 final case class DocumentEntry(
@@ -131,33 +131,33 @@ trait DocumentRegistry {
   def stored(documentId: String): IO[Option[StoredDocument]]
 
   /**
-   * Record that `revision` is indexed, in `chunks` chunks.
+   * Record that `revision` is indexed in `index`, in `chunks` chunks.
    *
    * @return false, with nothing changed, if it is no longer the document's revision
    */
-  def indexed(documentId: String, revision: Long, chunks: Int): IO[Boolean]
+  def indexed(index: Int, documentId: String, revision: Long, chunks: Int): IO[Boolean]
 
   /**
-   * Record that indexing a document, or deleting its vectors, failed. It is due again after a time that
+   * Record that indexing a document in `index`, or deleting its vectors there, failed. It is due again after a time that
    * doubles with every failure, up to `maxDelay`.
    *
    * @param nothingIndexed whether its vectors and chunks are gone
    */
-  def indexingFailed(documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit]
+  def indexingFailed(index: Int, documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit]
 
-  /** Ids of documents that wait to be indexed, or for their vectors to be deleted, and are due; only `documentId`, if given. */
-  def due(limit: Int, documentId: Option[String] = None): IO[Seq[String]]
+  /** Ids of documents that wait to be indexed in `index`, or for their vectors to be deleted there, and are due; only `documentId`, if given. */
+  def due(index: Int, limit: Int, documentId: Option[String] = None): IO[Seq[String]]
 
-  /** What is not indexed. */
+  /** What is not indexed in the active index. */
   def backlog(): IO[IndexBacklog]
 
   /**
-   * Delete a document entry with its text. Its vectors and chunks wait to be deleted, until [[removed]].
+   * Delete a document entry with its text. Its vectors and chunks wait to be deleted, until [[removed]] from each index.
    */
   def remove(documentId: String): IO[Unit]
 
-  /** Record that the vectors and chunks of a deleted document, or with `None` of all deleted ones, are gone. */
-  def removed(documentId: Option[String]): IO[Unit]
+  /** Record that the vectors and chunks of a deleted document, or with `None` of all deleted ones, are gone from `index`. */
+  def removed(index: Int, documentId: Option[String]): IO[Unit]
 
   /**
    * Check if a document exists in the registry.

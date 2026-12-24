@@ -158,8 +158,9 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
   ): Resource[IO, RAGService] =
     for {
       ds <- pool(db)
-      index <- searchIndex(ds, db)
-      service <- Resource.make(RAGService.create(configure(testConfig(db, llm)), ds, index, registryFor(embeddings, llm)))(_.close())
+      config <- Resource.eval(RAGService.withIndexTable(configure(testConfig(db, llm)), ds))
+      _ <- searchIndex(ds, config.database)
+      service <- Resource.make(RAGService.create(config, ds, registryFor(embeddings, llm)))(_.close())
     } yield service
 
   /**
@@ -176,14 +177,14 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
     provider: Option[ProviderDescriptor] = None
   ): Resource[IO, LiveService] = {
     val registry = provider.foldLeft(registryFor(embeddings, llm))(_ withProvider _)
-    val config = configure(testConfig(db, llm))
     for {
       ds <- pool(db, metrics = metrics)
+      config <- Resource.eval(RAGService.withIndexTable(configure(testConfig(db, llm)), ds))
       runtime <- Resource.eval(RuntimeConfigManager(config, ds))
       collections <- Resource.eval(PgCollectionConfigRegistry(ds))
-      index <- searchIndex(ds, db)
+      _ <- searchIndex(ds, config.database)
       service <- Resource.make(
-        RAGService.create(config, ds, index, registry, Some(runtime), Some(collections), metrics = metrics)
+        RAGService.create(config, ds, registry, Some(runtime), Some(collections), metrics = metrics)
       )(_.close())
     } yield LiveService(service, runtime, collections, ds)
   }
@@ -213,6 +214,15 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
 }
 
 object PgVectorFixture {
+
+  /** SQL: the schema of V9 as V8 left it, with what is in the first index. */
+  val UndoV9: String =
+    """DROP TRIGGER wait_in_other_indexes ON document_registry; DROP FUNCTION wait_in_other_indexes();
+      |ALTER TABLE index_documents DETACH PARTITION document_index; ALTER TABLE index_chunks DETACH PARTITION chunk_registry;
+      |DROP TABLE index_documents, index_chunks;
+      |ALTER TABLE document_index ADD CONSTRAINT document_index_index_id_fkey FOREIGN KEY (index_id) REFERENCES search_indexes(id);
+      |ALTER TABLE chunk_registry DROP COLUMN index_id;
+      |ALTER TABLE search_indexes DROP CONSTRAINT search_indexes_one_building, DROP COLUMN paused, DROP COLUMN state_since;""".stripMargin
 
   /** Major version of the test databases; CI also runs the integration specs on the oldest supported one. */
   val PgVersion: String = sys.env.getOrElse("TEST_PG_VERSION", "18")

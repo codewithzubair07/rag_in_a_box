@@ -241,8 +241,36 @@ EMBEDDING_DIMENSIONS=768
 
 ### Changing the embedding model {#changing-embedding-model}
 
+To change the model without downtime, rebuild the index:
+
+1. Set the new model (and its key), and restart every server. Nothing changes yet: searches go on with the old model.
+2. Ask what a rebuild takes, and which provider gets the text of every document:
+
+   ```bash
+   curl -H "X-API-Key: $API_KEY" http://localhost:8080/api/v1/index/estimate
+   ```
+
+3. Start it. This sends every document to the new provider, which can cost money:
+
+   ```bash
+   curl -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/index/rebuild
+   ```
+
+4. Watch it with `GET /api/v1/index`. The servers build a second index from the stored texts, in the background. Searches, answers and
+   writes go on with the old one. When the new index is complete, every server switches to it by itself.
+5. When you are satisfied, remove the old index with `DELETE /api/v1/index/{id}`. **Until then every new or changed document is embedded twice, once by
+   each provider**, and the old index needs its disk space. In return, you can go back at once with `PUT /api/v1/index/{id}/activate`.
+
+The database needs room for both indexes. The same steps rebuild the index with other default [chunking](#chunking).
+All details, such as pausing, cancelling and documents that the new provider refuses: [Index Rebuild API](/api/rebuild).
+
+**Documents without a stored text** cannot be rebuilt. Those are documents that an old version of the server indexed. The estimate counts them. Send them again before
+you start, or tell the server to go on without them.
+
+#### Until the index is rebuilt {#old-model}
+
 Vectors of different models cannot be compared, so the server remembers which provider, model and dimensions the index was built
-with. **If you configure another model, it is not used yet:** questions and new documents are still embedded with the
+with. **If you configure another model, it is not used until you rebuild the index:** questions and new documents are still embedded with the
 index's model. The server logs a warning, and shows it in
 [`GET /api/v1/visibility/config`](/api/visibility#config) and the [metric](/api/health#metrics) `ragbox_index_matches_configuration`.
 
@@ -259,19 +287,14 @@ more once you configure another one.
 If the old provider is not called, or cannot be, searches use keywords only and new documents wait, although the server reports that it is ready.
 
 An index without vectors follows the configuration at each start, so on a new installation you can try models freely.
-For now, this is also the only way to change the model later:
 
-1. Make sure you can send every document again. The next step deletes their stored texts too.
-2. [Delete all documents](/api/documents#clear).
-3. Set the new model, and restart every server.
-4. Run the sources, and send the other documents again.
-
-Other default [chunking](#chunking) needs none of this: new documents get it, and documents indexed before keep their chunks. The
-server warns about that too. Sending an unchanged document again does not chunk it again.
+Other default [chunking](#chunking) works without a rebuild too: new documents get it, and documents indexed before keep their chunks until you rebuild. The
+server warns about that. Sending an unchanged document again does not chunk it again.
 
 #### Stop using the old provider {#stop-old-provider}
 
-Either way, searches then use keywords only and new documents wait, until you finish the steps above or configure the old provider again.
+Either way, searches then use keywords only and new documents wait, until the index is rebuilt or you configure the old provider again.
+After a rebuild, the old provider still gets every document you write, until you remove the old index. The same two ways stop that at once.
 
 - **Remove its key** (such as `OPENAI_API_KEY`) and restart every server.
 - **If the LLM needs the same key, or the provider needs none** (such as Ollama), run this in the database:

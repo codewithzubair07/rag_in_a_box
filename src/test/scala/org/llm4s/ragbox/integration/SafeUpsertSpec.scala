@@ -122,9 +122,9 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       f.upsert(oldText)
 
       // The vectors are written, then the chunk store fails
-      f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+      f.execute("ALTER TABLE index_chunks RENAME TO index_chunks_gone")
       f.onlyStored(newText)
-      f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+      f.execute("ALTER TABLE index_chunks_gone RENAME TO index_chunks")
       f.vectorRows shouldBe Seq(newText)
 
       f.upsert(retry) shouldBe action
@@ -152,9 +152,9 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       withFixture(freshDatabase(pg)) { f =>
         f.upsert(oldText)
 
-        f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+        f.execute("ALTER TABLE index_chunks RENAME TO index_chunks_gone")
         delete(f.service).unsafeRunSync()
-        f.execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+        f.execute("ALTER TABLE index_chunks_gone RENAME TO index_chunks")
         f.vectorRows shouldBe Seq(oldText)
         (f.entry, f.found(oldText), f.chunks) shouldBe (None, Nil, Nil)
 

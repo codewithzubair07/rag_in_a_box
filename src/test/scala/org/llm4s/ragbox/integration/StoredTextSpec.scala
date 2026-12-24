@@ -244,7 +244,7 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     f.upsert(oldText)
     f.upsert(newText, "other")
     val other = f.all("other")
-    f.execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+    f.execute("ALTER TABLE index_chunks RENAME TO index_chunks_gone")
     f.service.deleteDocument("doc").unsafeRunSync()
     f.all shouldBe Map("other" -> other)
     f.service.clearAll.unsafeRunSync()
@@ -294,7 +294,7 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     f.execute(
       """DO $$ BEGIN
         |  CREATE ROLE no_text LOGIN PASSWORD 'no_text';
-        |  GRANT SELECT ON document_index TO no_text;
+        |  GRANT SELECT ON index_documents, search_indexes TO no_text;
         |  EXECUTE (SELECT format('GRANT SELECT (%s) ON document_registry TO no_text', string_agg(quote_ident(column_name), ', '))
         |           FROM information_schema.columns WHERE table_name = 'document_registry' AND column_name <> 'full_text');
         |END $$""".stripMargin)
@@ -308,7 +308,7 @@ class StoredTextSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       registry.get("doc"), registry.contains("doc"), registry.listIds(), registry.listEntries(), registry.listEntriesSince(Instant.EPOCH),
       registry.listEntriesPage(None, all, 0, 10), registry.listReadablePage(all, UserAuthorization.Anonymous, None, Some("doc"), 0, 10),
       registry.ingestionTimes(), registry.getMultiple(Seq("doc")), registry.listIdsByCollection("default"), registry.listIdsBySource("api"),
-      registry.due(10), registry.backlog(), registry.listCollections(), registry.count(), registry.countByCollection("default"), registry.countsByCollection(),
+      registry.due(1, 10), registry.backlog(), registry.listCollections(), registry.count(), registry.countByCollection("default"), registry.countsByCollection(),
       registry.readableCounts(UserAuthorization.Anonymous), registry.findOrphans(Set.empty, all, None)
     )
     noException should be thrownBy reads.sequence_.unsafeRunSync()

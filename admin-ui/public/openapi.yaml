@@ -86,6 +86,8 @@ tags:
     description: Chunking preview and comparison
   - name: Ingestion
     description: Server-side ingestion from directories, URLs and configured sources
+  - name: Index
+    description: Rebuild the search index with other settings, and switch to it
   - name: Visibility
     description: Inspect chunks, statistics and effective configuration
   - name: Analytics
@@ -2147,6 +2149,194 @@ paths:
           $ref: '#/components/responses/Forbidden'
 
   # ============================================================
+  # Index
+  # ============================================================
+  /api/v1/index:
+    get:
+      tags: [Index]
+      summary: The search indexes, and how far each is
+      description: "Auth: admin."
+      responses:
+        '200':
+          description: The indexes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/index/estimate:
+    get:
+      tags: [Index]
+      summary: What rebuilding the index with the configured settings would take
+      description: "Auth: admin. Names the provider and the address the text of every document would be sent to. Starts nothing."
+      responses:
+        '200':
+          description: The estimate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RebuildEstimate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/index/rebuild:
+    post:
+      tags: [Index]
+      summary: Rebuild the index with the configured settings, next to the active one
+      description: "Auth: admin. Sends every document to the configured embedding provider. The servers switch to the new index when it is complete."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                acceptMissingDocuments:
+                  type: boolean
+                  default: false
+                  description: Go on without the documents whose text is not stored
+      responses:
+        '202':
+          description: The new index
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/index/{id}:
+    delete:
+      tags: [Index]
+      summary: Cancel a rebuild, or remove a retired index
+      description: "Auth: admin."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '204':
+          description: Removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/index/{id}/pause:
+    put:
+      tags: [Index]
+      summary: Pause a rebuild
+      description: "Auth: admin."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The index
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/index/{id}/resume:
+    put:
+      tags: [Index]
+      summary: Go on with a paused rebuild
+      description: "Auth: admin."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The index
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/v1/index/{id}/activate:
+    put:
+      tags: [Index]
+      summary: Switch to an index, or go back to a retired one
+      description: "Auth: admin."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                evenIfIncomplete:
+                  type: boolean
+                  default: false
+                  description: Switch although documents wait in it
+      responses:
+        '200':
+          description: The index
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ============================================================
   # Visibility
   # ============================================================
   /api/v1/visibility/config:
@@ -2912,6 +3102,94 @@ components:
             details: limit=100; window=60s; retryAfter=60
 
   schemas:
+    IndexList:
+      type: object
+      properties:
+        indexes:
+          type: array
+          items:
+            $ref: '#/components/schemas/IndexStatus'
+
+    IndexStatus:
+      type: object
+      properties:
+        id:
+          type: integer
+        state:
+          type: string
+          enum: [building, active, retired]
+        paused:
+          type: boolean
+        since:
+          type: string
+          format: date-time
+        done:
+          type: integer
+          description: Documents that are up to date in this index
+        waiting:
+          type: integer
+          description: Documents that are not, or are deleted but not yet from it
+        failed:
+          type: integer
+          description: How many of the waiting ones failed at least once
+        withoutText:
+          type: integer
+          description: Documents that cannot be indexed until they are sent again, as their text is not stored
+        oldestWaitingSince:
+          type: string
+          format: date-time
+          nullable: true
+        failures:
+          type: array
+          description: Up to 10 of the failed documents
+          items:
+            type: object
+            properties:
+              documentId:
+                type: string
+              error:
+                type: string
+        index:
+          type: object
+          description: The settings it was built with, compared with the configured ones
+
+    RebuildEstimate:
+      type: object
+      properties:
+        embeddingProvider:
+          type: string
+        address:
+          type: string
+          description: Where the text of every document would be sent
+        embeddingModel:
+          type: string
+        embeddingDimensions:
+          type: integer
+          nullable: true
+        chunkingStrategy:
+          type: string
+        chunkSize:
+          type: integer
+        chunkOverlap:
+          type: integer
+        documents:
+          type: integer
+        characters:
+          type: integer
+        chunks:
+          type: integer
+          description: Roughly
+        embeddingCalls:
+          type: integer
+          description: Roughly
+        documentsWithoutText:
+          type: integer
+          description: Documents the new index would not have
+        withoutTextExamples:
+          type: array
+          items:
+            type: string
+
     ErrorResponse:
       type: object
       required: [error, message]

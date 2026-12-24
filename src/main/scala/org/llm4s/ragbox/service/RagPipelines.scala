@@ -18,9 +18,11 @@ import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.llm4s.ragbox.config.{AppConfig, EmbeddingConfig, RuntimeSettings}
 import org.llm4s.ragbox.model.RuntimeConfig
+import org.llm4s.ragbox.registry.{IndexRecord, PgIndexRegistry}
 import org.llm4s.ragbox.service.ActiveIndex.EmbeddingUnavailable
 import org.llm4s.ragbox.service.Llm4sPipeline.PipelineSettings
 
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration._
@@ -42,16 +44,18 @@ import scala.concurrent.duration._
  * most once per [[RAGService.RetryCooldownMillis]] - instead of the service staying broken until
  * restart.
  *
- * '''The embedding model''' is that of the index ([[ActiveIndex]]), which is not always the configured one. A pipeline
- * is built for one model, too.
+ * '''The indexes.''' A search uses the index that is active when it begins ([[active]]), to its end: a pipeline is built for one
+ * index and its embedding model, which is not always the configured one ([[ActiveIndex]]).
  *
  * All llm4s calls are synchronous (embedding and LLM HTTP calls, JDBC), so they run on the
  * blocking pool through [[RagPipelines.blockingResult]], never on the compute pool.
+ *
+ * @param openIndex llm4s's view of an index, by its id and vector table
  */
 final class RagPipelines(
   config: AppConfig,
   val providerRegistry: ProviderRegistry,
-  val searchIndex: SearchIndex,
+  openIndex: (Int, String) => SearchIndex,
   runtimeSettings: Option[RuntimeSettings],
   llmMetrics: MetricsCollector,
   val index: Option[ActiveIndex] = None
@@ -96,20 +100,49 @@ final class RagPipelines(
   /** The runtime settings in effect now. */
   def current: RuntimeConfig = settings.current
 
-  /** What to embed with: the index's model, or why there is none. */
-  private def embedding: IO[Either[String, EmbeddingConfig]] = index.fold(IO.pure(Right(config.embedding)))(_.embedding)
+  private val withoutRecords = IndexRecord(
+    PgIndexRegistry.First, IndexRecord.Active, config.database.tableName, None, None, Instant.EPOCH, Instant.EPOCH, paused = false
+  )
 
-  private def requireEmbedding: IO[EmbeddingConfig] = embedding.flatMap(_.fold(reason => IO.raiseError(new EmbeddingUnavailable(reason)), IO.pure))
+  // As it was read last
+  @volatile private var lastActive: IndexRecord = withoutRecords
+
+  /** All indexes, as they are now. */
+  def indexes: IO[List[IndexRecord]] =
+    index.fold(IO.pure(List(withoutRecords)))(_.records.all).flatTap(all => IO { all.find(_.isActive).foreach(lastActive = _) })
+
+  /** The index that is searched now. */
+  def active: IO[IndexRecord] = index.fold(IO.pure(withoutRecords))(_.records.active).flatTap(now => IO { lastActive = now })
+
+  private val searchIndexes = TrieMap.empty[Int, SearchIndex]
+
+  /** llm4s's view of `on`: its table, with the collections and principals that all indexes share. */
+  def searchIndex(on: IndexRecord): SearchIndex = searchIndex(on.id, on.vectors)
+
+  def searchIndex(id: Int, vectors: String): SearchIndex = searchIndexes.getOrElseUpdate(id, openIndex(id, vectors))
+
+  /** The vector table of the active index, as it was read last. */
+  def vectorTable: String = lastActive.vectors
+
+  /** [[searchIndex]] of the active index, as it was read last. For what does not depend on it, or can be a few seconds old. */
+  def searchIndex: SearchIndex = searchIndex(lastActive)
+
+  /** What to embed with: the index's model, or why there is none. */
+  private def embedding(on: IndexRecord): Either[String, EmbeddingConfig] = index.fold(Right(config.embedding))(_.embedding(on))
+
+  private def requireEmbedding(on: IndexRecord): IO[EmbeddingConfig] =
+    IO(embedding(on)).flatMap(_.fold(reason => IO.raiseError(new EmbeddingUnavailable(reason)), IO.pure))
 
   /** Build the llm4s pipeline for `key` (blocking: it connects to the stores). Without a model it searches by keywords only. */
   private def buildRag(key: PipelineKey): IO[RAG] =
     IO.blocking {
       val (embedding, providers) = key.embedding.fold(Llm4sPipeline.withoutEmbeddings, (_, providerRegistry))
-      val effective = key.settings.applyTo(config).copy(embedding = embedding)
+      // llm4s's own stores create their table
+      val effective = key.settings.applyTo(config).copy(embedding = embedding, database = config.database.copy(tableName = key.vectors))
       scala.util.Try(
         for {
           registry <- modelRegistry
-          ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex, llmClient, metricsTracing)
+          ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex(key.index, key.vectors), llmClient, metricsTracing)
           rag <- {
             given ModelRegistryService = registry
             given ProviderRegistry = providers
@@ -138,9 +171,9 @@ final class RagPipelines(
       .copy(fusionStrategy = now.fusionStrategy, rrfK = now.rrfK, systemPrompt = now.systemPrompt)
   }
 
-  // shortcut: an index that takes another model while a question is embedded, and gets documents before that ends, is searched
-  // with the old model's vector once; this ends when each index has a table of its own (#183)
-  private def currentKey: IO[PipelineKey] = embedding.map(PipelineKey(currentPipelineSettings, _))
+  private def key(on: IndexRecord, settings: PipelineSettings): PipelineKey = PipelineKey(on.id, on.vectors, settings, embedding(on))
+
+  private def currentKey: IO[PipelineKey] = active.map(key(_, currentPipelineSettings))
 
   // The pipeline that was selected last, so that it is retired when another one is
   private val lastCurrentKey = new AtomicReference[Option[PipelineKey]](None)
@@ -151,7 +184,10 @@ final class RagPipelines(
    * previous settings is retired: it takes no new requests and is closed when the ones still
    * using it finish.
    */
-  def withCurrent[B](f: RAG => IO[B]): IO[B] = currentKey.flatMap { selected =>
+  def withCurrent[B](f: RAG => IO[B]): IO[B] = active.flatMap(withIndex(_)(f))
+
+  /** [[withCurrent]] for `on`, which was the active index when it was read. */
+  def withIndex[B](on: IndexRecord)(f: RAG => IO[B]): IO[B] = IO(key(on, currentPipelineSettings)).flatMap { selected =>
     IO(lastCurrentKey.getAndSet(Some(selected)))
       .flatMap(_.filter(_ != selected).traverse_(pipelines.retire)) *>
       pipelines.use(selected)(f)
@@ -186,7 +222,7 @@ final class RagPipelines(
   /** Run `f` with the pipeline `overrides` select (the current one when they change nothing). */
   def withOverrides[B](overrides: RAGService.SettingsOverride)(f: RAG => IO[B]): IO[B] =
     IO.fromEither(settingsFor(overrides)).flatMap { selected =>
-      if (selected == currentPipelineSettings) withCurrent(f) else embedding.flatMap(model => pipelines.use(PipelineKey(selected, model))(f))
+      if (selected == currentPipelineSettings) withCurrent(f) else active.flatMap(on => pipelines.use(key(on, selected))(f))
     }
 
   /**
@@ -201,9 +237,9 @@ final class RagPipelines(
   // Chunkers by strategy, once built, and by embedding model, which the semantic one needs
   private val chunkers = TrieMap.empty[(ChunkerFactory.Strategy, EmbeddingConfig), DocumentChunker]
 
-  def chunkerFor(strategyName: String): IO[DocumentChunker] =
+  def chunkerFor(on: IndexRecord, strategyName: String): IO[DocumentChunker] =
     IO.fromEither(Llm4sPipeline.chunkerStrategy(strategyName).left.map(e => new RuntimeException(e.message))).flatMap { strategy =>
-      (if (strategy == ChunkerFactory.Strategy.Semantic) requireEmbedding else IO.pure(config.embedding)).flatMap { model =>
+      (if (strategy == ChunkerFactory.Strategy.Semantic) requireEmbedding(on) else IO.pure(config.embedding)).flatMap { model =>
         chunkers.get((strategy, model)) match {
           case Some(chunker) => IO.pure(chunker)
           case None =>
@@ -220,20 +256,19 @@ final class RagPipelines(
 
   /**
    * Embed a document's chunks as a pipeline does (same provider, model and batching), for
-   * `SearchIndex.moveDocument`, which takes chunks already embedded. Fails if the vectors are not those of the index's
-   * model; that stays its model while the caller holds the document's lock.
+   * `SearchIndex.moveDocument`, which takes chunks already embedded. Fails if the vectors are not those of `on`'s model.
    */
-  def embed(texts: Seq[String]): IO[Seq[Array[Float]]] =
+  def embed(on: IndexRecord, texts: Seq[String]): IO[Seq[Array[Float]]] =
     for {
-      model <- requireEmbedding
+      model <- requireEmbedding(on)
       vectors <- embedWith(model, texts)
       _ <- vectors.find(v => model.dimensions.exists(_ != v.length)).traverse_(v => IO.raiseError(new EmbeddingUnavailable(
         s"${model.provider}/${model.model} returned vectors of ${v.length} dimensions, but those of the index have ${model.dimensions.mkString}. " +
           "If EMBEDDING_DIMENSIONS is set, check it"
       )))
-      // Only if the lock was lost
-      now <- requireEmbedding
-      _ <- IO.raiseUnless(now == model)(new EmbeddingUnavailable("the index got another embedding model meanwhile"))
+      // The model changes only while the index is empty, and no document is locked
+      now <- index.fold(IO.pure(Option(on)))(_.records.get(on.id))
+      _ <- IO.raiseUnless(now.exists(embedding(_) == Right(model)))(new EmbeddingUnavailable("the index got another embedding model meanwhile, or was removed"))
     } yield vectors
 
   private def embedWith(embedding: EmbeddingConfig, texts: Seq[String]): IO[Seq[Array[Float]]] =
@@ -266,8 +301,8 @@ final class RagPipelines(
 
 object RagPipelines {
 
-  /** What a pipeline is built for: its settings, and the embedding model or why there is none. */
-  private final case class PipelineKey(settings: PipelineSettings, embedding: Either[String, EmbeddingConfig])
+  /** What a pipeline is built for: its index and settings, and the embedding model or why there is none. */
+  private final case class PipelineKey(index: Int, vectors: String, settings: PipelineSettings, embedding: Either[String, EmbeddingConfig])
 
   /** An error that llm4s returned. */
   final class Llm4sFailure(val error: LLMError) extends RuntimeException(error.message)

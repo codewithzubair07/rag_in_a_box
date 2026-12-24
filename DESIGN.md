@@ -63,7 +63,7 @@ is planned, the [ROADMAP](ROADMAP.md) and [DESIGN-NEXT.md](DESIGN-NEXT.md); for 
    `--migrate-only` runs them and exits, for deploy jobs.
 4. Create the llm4s **`PgSearchIndex`** over the same pool, with its tables (collections, principals).
    If that fails, the server does not start: every query depends on them for access control.
-   Its vector table is the one the index was first given (`search_indexes.table_name`), at first `PG_TABLE_NAME`.
+   Its vector table is that of the active index (`search_indexes.table_name`), at first `PG_TABLE_NAME`.
 5. Create `RuntimeConfigManager`, `PgCollectionConfigRegistry` and **`RAGService`**, which compares the index's settings
    with the configured ones ([`ActiveIndex`](#activeindex-the-settings-the-index-was-built-with)).
 6. `RagboxApp.resource` builds the rest (registries, services, OIDC components in oauth mode,
@@ -166,7 +166,7 @@ registered in the collection the chunk is in, and `readableTo` admits the caller
 - An access token searches as an administrator within its collections, so its limit is the collection check.
 - Until a new version is indexed, only readers of both versions find the old one, and after a move nobody does.
 - A document whose id was deleted before is left out until it is indexed, as the vectors can still be the deleted one's
-  (`document_index.indexed_revision` is null).
+  (`index_documents.indexed_revision` is null).
 - No registry entry means deleted. At startup `DocumentIngestion.registerUnregistered` registers what early
   versions indexed without an entry, and logs the documents whose entry names another collection than their vectors are in.
 - Dropped chunks are counted in `ragbox_search_chunks_dropped_total`. They are not replaced by others, so a search can
@@ -195,7 +195,7 @@ embedder in the registry.
 ### `ActiveIndex`: the settings the index was built with
 
 Vectors of two embedding models mean nothing to each other, also if they are equally long. So the embedding model belongs to
-the index, not to the server. `search_indexes` has a row for each index, for now only one: its embedding provider, model and
+the index, not to the server. `search_indexes` has a row for each index: its embedding provider, model and
 dimensions, its provider's address, its default chunking, its vector table and its state. Never a key, nor an address with a login, a query
 or a fragment. Exactly one row is active; the
 database enforces that.
@@ -213,14 +213,42 @@ database enforces that.
 - **An index from before V8** has no settings recorded. The first start takes the configured model if any vectors are as long as
   its own. Otherwise the model stays unknown, as if it could not be used.
 
-The record is read from the database for each search and write, as another server can change it while the index is empty. What
+The record is read from the database for each search and write, as another server can change it while the index is empty, or switch to another index. What
 does not match is logged once, and shown in `GET /api/v1/visibility/config` and the metric
 `ragbox_index_matches_configuration`.
+
+### `IndexRebuild`: a second index, and the switch
+
+An administrator starts a rebuild with the configured settings (`/api/v1/index`). It never starts by itself, as it sends every document to a provider.
+
+| State | Who writes to it | Which chunking | Ends |
+|---|---|---|---|
+| `building` (at most one) | the background task of every server | the default chunking recorded at its start | `active` when nothing waits, by a server; earlier only by an administrator. Or cancelled |
+| `active` (exactly one) | each request, and the background task what failed | the current one | `retired` when another becomes active |
+| `retired` | the background task of every server | as `building` | `active` again, or removed, by an administrator |
+
+- **Each index has its own vector table** (`<first table>_<id>`), HNSW index, rows in `index_documents` (what waits) and in `index_chunks`. Collections, principals and documents are
+  shared. `VectorIndex.forSearches` checks the results of each against the registry.
+- **A request only writes to the active index.** That the document waits in the others is recorded by a trigger on `document_registry`, in the same
+  transaction. So no server can forget it, not even one of an earlier version. A provider that is down for another index changes nothing for a request.
+- **The background task** has a loop for each index, each with its own pauses in an outage. Other indexes wait while the active one is behind: a document that is due there failed before, or waits for
+  more than 30 seconds, so it is not one that a request is indexing. They do not wait if the active one's provider is down.
+  In them it embeds a document *without* its `DocumentLock`, and takes the lock only to write, so a request never waits for the other provider. A claim (`next_attempt_at` in 5 minutes)
+  keeps two servers from embedding the same document. If the document changed meanwhile, its revision differs, nothing is written, and it is due again.
+- **The switch** is one transaction, which holds off writes to `document_registry` for a moment. It checks that nothing waits, and changes both states and the chunk counts. Documents
+  without a stored text do not count: the administrator accepted at the start that they are missing.
+- **Searches read which index is active when they begin**, and end on it: a pipeline is built for one index and its model, so vectors of two models never meet.
+- **An index that was active a minute ago cannot be removed**, as a search may still use it. Its rows are deleted before its table is dropped, as searches on
+  every index wait during the drop (it locks `llm4s_collections`).
+- **A deleted collection** may still have vectors in an index that has not caught up. They are deleted first, as the database would refuse otherwise.
+
+**Earlier versions** know only index 1, by the names `document_index` and `chunk_registry`. These tables are partitions of `index_documents` and `index_chunks`, with
+the keys and defaults they had, so statements of those servers go on working. Such a server searches and writes index 1 until it is updated, also after a switch. The trigger tells the others.
 
 ### `PipelinePool`
 
 An llm4s `RAG` fixes some settings when it is built (fusion, system prompt, reranker, query
-transform). `PipelinePool` keeps one built pipeline per `PipelineSettings` value and embedding model:
+transform). `PipelinePool` keeps one built pipeline per index, `PipelineSettings` value and embedding model:
 
 - built on first use, builds serialised, failures not cached (retried after a cooldown, so a
   provider that is down at startup does not break the server until restart);
@@ -299,7 +327,7 @@ retires the old pipeline in the pool.
 - **Flyway** (`db/Migrations`, `src/main/resources/db/migration`) owns ragbox's schema.
   Databases created before Flyway are baselined at version 0 and brought up to date by the
   idempotent `V1__baseline`. Replicas starting together are serialised by Flyway's lock.
-- **llm4s owns** its tables: the vector table (`PG_TABLE_NAME`, default `rag_embeddings`), the
+- **llm4s owns** its tables: the vector tables (the first is `PG_TABLE_NAME`, default `rag_embeddings`), the
   keyword table and the permission tables (`llm4s_collections`, `llm4s_principals`, ...). It
   creates them after the migrations run.
 - **`VectorIndex`** creates llm4s's HNSW index on an empty vector table at startup, under an
@@ -310,9 +338,9 @@ retires the old pipeline in the pool.
 | Table | Owner component |
 |---|---|
 | `document_registry`, `sync_status` | `PgDocumentRegistry` (content hashes, full texts, owning source, sync time) |
-| `document_index` | `PgDocumentRegistry` (which revision is indexed, and what waits) |
+| `index_documents` | `PgDocumentRegistry` (for each index: which revision is indexed, and what waits). Partitions: `document_index` for index 1, `index_documents_other` |
 | `search_indexes` | `PgIndexRegistry` (the settings each index was built with, and which one is active) |
-| `chunk_registry` | `PgChunkStore` |
+| `index_chunks` | `PgChunkStore`. Partitions: `chunk_registry` for index 1, `index_chunks_other` |
 | `runtime_config`, `config_history` | `RuntimeConfigManager` |
 | `collection_configs` | `PgCollectionConfigRegistry` |
 | `query_logs` | `QueryLogRegistry` |
@@ -335,7 +363,7 @@ sequence. Searches still use only the chunks; no endpoint returns the text.
 
 ### Documents that wait
 
-`document_index` has one row for each document (and index, of which there is one), written in the same transaction as the document. `waiting_since` is set
+`index_documents` has one row for each document and index, written in the same transaction as the document. `waiting_since` is set
 while there is something to do:
 
 | Registry entry | `waiting_since` | Meaning |
@@ -351,7 +379,7 @@ are in another collection or admit someone the entry does not are deleted.
 
 **`DocumentIngestion.indexWaiting`** runs on every server and finishes what is due:
 
-- One document at a time, under its `DocumentLock`. It only tries the lock, so servers share the work and never wait
+- One document at a time in each index, under its `DocumentLock` (for the others than the active one see [`IndexRebuild`](#indexrebuild-a-second-index-and-the-switch)). It only tries the lock, so servers share the work and never wait
   for each other or hold up a request. Under the lock it checks again that there is something to do.
 - Each failure doubles the time until that document's next attempt: from 30 seconds to 10 minutes, or to 6 hours if the document
   itself was refused.
@@ -367,7 +395,7 @@ server also dies between these two statements.
 
 **Rows of earlier versions** are repaired at startup from their vectors, as before: entries without readers, those of
 interrupted writes (hash `incomplete`, collection `(moving)`), and vectors without an entry or a collection. A document with
-a row in `document_index` is never touched by this, as its vectors can be older than its entry.
+a row for index 1 is never touched by this, as its vectors can be older than its entry.
 
 ## Evaluation
 

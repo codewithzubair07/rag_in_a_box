@@ -133,9 +133,10 @@ object CollectionPermissionRoutes {
   // which applies its own rule (the read-only preview is open to any authenticated user).
   // `documentsIn` counts a collection's documents: llm4s sees only those that are indexed.
   def routes(
-    collectionStore: CollectionStore,
+    collectionStore: => CollectionStore, // The active index's, which can change
     principalStore: PrincipalStore,
-    documentsIn: String => IO[Int] = _ => IO.pure(0)
+    documentsIn: String => IO[Int] = _ => IO.pure(0),
+    beforeDelete: CollectionPath => IO[Unit] = _ => IO.unit
   ): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(req =>
     Authz.mutating(req) && Authz.under("/api/v1/collections")(req) &&
       !CollectionRoute.isConfig(req.pathInfo) && !CollectionRoute.isConfigPreview(req.pathInfo)
@@ -201,7 +202,7 @@ object CollectionPermissionRoutes {
 
     // DELETE /api/v1/collections/{path} - Delete collection (404 if it does not exist)
     case DELETE -> "api" /: "v1" /: "collections" /: CollectionRoute.Bare(pathStr) as _ =>
-      parsePath(pathStr).flatMap(path => requireCollection(collectionStore, path) *> requireEmpty(path, documentsIn) *> store(collectionStore.delete(path))) *>
+      parsePath(pathStr).flatMap(path => requireCollection(collectionStore, path) *> requireEmpty(path, documentsIn) *> beforeDelete(path) *> store(collectionStore.delete(path))) *>
         NoContent()
 
     // GET /api/v1/collections/{path}/stats - Get collection statistics

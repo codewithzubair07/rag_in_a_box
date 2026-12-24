@@ -19,7 +19,7 @@ class RAGServiceLifecycleSpec extends AnyFlatSpec with Matchers {
       override def close(): IO[Unit] = IO(closed.set(true))
     }
     val service = new RAGService(
-      TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, new StubSearchIndex, documentLock = lock
+      TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, (_, _) => new StubSearchIndex, documentLock = lock
     )
 
     service.close().unsafeRunSync()
@@ -28,7 +28,7 @@ class RAGServiceLifecycleSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "stop the RAG instance from being built afterwards" in {
-    val service = new RAGService(TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, new StubSearchIndex)
+    val service = new RAGService(TestFixtures.testAppConfig, new InMemoryDocumentRegistry, new InMemoryChunkStore, (_, _) => new StubSearchIndex)
     service.close().unsafeRunSync()
 
     service.rag.attempt.unsafeRunSync().left.map(_.getMessage) shouldBe Left("RAG service is closed")

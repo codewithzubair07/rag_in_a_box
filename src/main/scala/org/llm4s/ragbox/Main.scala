@@ -121,7 +121,7 @@ object Main extends IOApp {
       )
 
       config <- Resource.eval(RAGService.withIndexTable(config, dbPool))
-      searchIndex <- createSearchIndex(config, dbPool)
+      _ <- createSearchIndex(config, dbPool)
 
       // Runtime settings (restored from the database) and per-collection chunking configs, which
       // the RAG service reads on every query and ingest
@@ -129,7 +129,7 @@ object Main extends IOApp {
       collectionConfigRegistry <- Resource.eval(PgCollectionConfigRegistry(dbPool))
 
       ragService <- Resource.make(RAGService.create(
-        config, dbPool, searchIndex, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry),
+        config, dbPool, runtimeSettings = Some(runtimeConfigManager), collectionConfigs = Some(collectionConfigRegistry),
         metrics = metrics
       ))(_.close())
 

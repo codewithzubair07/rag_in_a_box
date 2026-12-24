@@ -134,9 +134,9 @@ class PersistenceSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     run(pool(db).use { ds =>
       for {
         store <- PgChunkStore(ds)
-        _ <- store.store("doc", Seq(chunk("doc", 0, "first"), chunk("doc", 1, "second")))
+        _ <- store.store(1, "doc", Seq(chunk("doc", 0, "first"), chunk("doc", 1, "second")))
         // Two chunks with the same index violate UNIQUE(document_id, chunk_index) mid-batch
-        failed <- store.store("doc", Seq(chunk("doc", 0, "new"), chunk("doc", 0, "dup"))).attempt
+        failed <- store.store(1, "doc", Seq(chunk("doc", 0, "new"), chunk("doc", 0, "dup"))).attempt
         chunks <- store.getChunks("doc")
       } yield {
         failed.isLeft shouldBe true
@@ -151,7 +151,7 @@ class PersistenceSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       for {
         store <- PgChunkStore(ds)
         results <- (1 to 12).toList.parTraverse { n =>
-          store.store("doc", (0 until 5).map(i => chunk("doc", i, s"v$n-$i"))).attempt
+          store.store(1, "doc", (0 until 5).map(i => chunk("doc", i, s"v$n-$i"))).attempt
         }
         chunks <- store.getChunks("doc")
       } yield {
@@ -295,6 +295,7 @@ class PersistenceSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
           execute(db, s"UPDATE experiments SET status = 'running', started_at = NOW() - INTERVAL '1 hour' WHERE id = '${a.id}'")
           execute(db, s"UPDATE experiments SET status = 'running', started_at = NOW() WHERE id = '${b.id}'")
           // ...as a database created before Flyway, which the migrations adopt and upgrade
+          execute(db, PgVectorFixture.UndoV9)
           execute(db, "DROP TABLE flyway_schema_history")
         }
         _ <- Migrations.migrate(ds)

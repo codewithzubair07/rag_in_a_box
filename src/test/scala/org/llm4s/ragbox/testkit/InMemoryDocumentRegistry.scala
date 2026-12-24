@@ -37,16 +37,16 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
   override def stored(documentId: String): IO[Option[StoredDocument]] =
     IO((documents.get(documentId), texts.get(documentId)).mapN(StoredDocument(_, _)))
 
-  override def indexed(documentId: String, revision: Long, chunks: Int): IO[Boolean] = IO {
+  override def indexed(index: Int, documentId: String, revision: Long, chunks: Int): IO[Boolean] = IO {
     val current = documents.get(documentId).filter(_.revision.contains(revision))
     current.foreach(e => documents.update(documentId, e.copy(chunkCount = chunks, waitingSince = None, indexingError = None)))
     current.isDefined
   }
 
-  override def indexingFailed(documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] =
+  override def indexingFailed(index: Int, documentId: String, error: String, maxDelay: FiniteDuration, nothingIndexed: Boolean): IO[Unit] =
     IO(documents.updateWith(documentId)(_.map(_.copy(indexingError = Some(error))))).void
 
-  override def due(limit: Int, documentId: Option[String]): IO[Seq[String]] =
+  override def due(index: Int, limit: Int, documentId: Option[String]): IO[Seq[String]] =
     IO(documents.values.filter(e => e.waitingSince.isDefined && documentId.forall(_ == e.documentId)).map(_.documentId).take(limit).toSeq)
 
   override def backlog(): IO[IndexBacklog] = IO {
@@ -54,7 +54,7 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
     IndexBacklog(waiting.size, waiting.minOption, documents.values.count(!_.textStored))
   }
 
-  override def removed(documentId: Option[String]): IO[Unit] = IO.unit
+  override def removed(index: Int, documentId: Option[String]): IO[Unit] = IO.unit
 
   override def remove(documentId: String): IO[Unit] =
     IO(documents.remove(documentId)).void

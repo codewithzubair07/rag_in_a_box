@@ -105,7 +105,7 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     Change("a new document", None, "new" -> Set("alice"))
   )
 
-  private val stops = Seq("INSERT ON document_index" -> "it is stored", "INSERT ON vectors" -> "its vectors are written", "INSERT ON chunk_registry" -> "its chunks are written")
+  private val stops = Seq("INSERT ON index_documents" -> "it is stored", "INSERT ON vectors" -> "its vectors are written", "INSERT ON index_chunks" -> "its chunks are written")
 
   for (change <- changes; (event, after) <- stops)
     s"A server that stops after $after" should s"leave access to those of both versions, and finish after a restart: ${change.name}" in withContainers { pg =>
@@ -156,7 +156,7 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       }.unsafeRunSync()
     }
 
-  for (event <- Seq("DELETE ON document_registry", "DELETE ON chunk_registry", "DELETE ON vectors"))
+  for (event <- Seq("DELETE ON document_registry", "DELETE ON index_chunks", "DELETE ON vectors"))
     s"A delete that stops after its $event" should "have deleted the document, and be finished after a restart" in withContainers { pg =>
       val db = freshDatabase(pg)
       ragService(db).use(service =>
@@ -290,7 +290,7 @@ class IndexLaterSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     for {
       _ <- f.put(oldText)
       _ <- f.service.getDocumentRegistry.remove("doc") // as if the server had stopped
-      created <- stoppedAfter(f.db, "INSERT ON document_index")(f.put(newText)) *> f.sees(alice)
+      created <- stoppedAfter(f.db, "INSERT ON index_documents")(f.put(newText)) *> f.sees(alice)
       _ <- IO(created shouldBe ((Set(), Set(), true, true)))
       _ <- IO { f.embeddings.failing = true }
       again <- f.put(newText)
