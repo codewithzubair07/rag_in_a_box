@@ -257,6 +257,8 @@ To change the model without downtime, rebuild the index:
    curl -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/index/rebuild
    ```
 
+   To be sure that it goes where the estimate said, also if your servers are configured differently, [send that along](/api/rebuild#start).
+
 4. Watch it with `GET /api/v1/index`. The servers build a second index from the stored texts, in the background. Searches, answers and
    writes go on with the old one. When the new index is complete, every server switches to it by itself.
 5. When you are satisfied, remove the old index with `DELETE /api/v1/index/{id}`. **Until then every new or changed document is embedded twice, once by
