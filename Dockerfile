@@ -41,7 +41,8 @@ COPY build.sbt /app/
 RUN for i in 1 2 3; do sbt update scalaCompilerBridgeBinaryJar && exit 0; sleep 10; done; exit 1
 
 # Copy source code
-COPY src /app/src
+COPY ragbox-core /app/ragbox-core
+COPY ragbox-server /app/ragbox-server
 
 # Copy built admin-ui from first stage (SBT will bundle it into JAR)
 COPY --from=admin-builder /admin-ui/dist /app/admin-ui/dist

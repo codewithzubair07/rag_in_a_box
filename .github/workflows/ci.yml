@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/runtime-jars
-          sbt -batch scalaCompilerBridgeBinaryJar "export Runtime/managedClasspath" | grep '^/' | tr ':' '\n' > /tmp/jars.txt
+          sbt -batch scalaCompilerBridgeBinaryJar "export server/Runtime/managedClasspath" | grep '^/' | tr ':' '\n' > /tmp/jars.txt
           sed 's/\.jar$/.pom/' /tmp/jars.txt | cat /tmp/jars.txt - | xargs cp -t target/runtime-jars
 
       - name: Run dependency check

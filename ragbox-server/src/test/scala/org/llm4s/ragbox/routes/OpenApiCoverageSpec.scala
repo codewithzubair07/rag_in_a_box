@@ -19,7 +19,7 @@ import scala.jdk.CollectionConverters._
  */
 class OpenApiCoverageSpec extends AnyFlatSpec with Matchers {
 
-  private val routesDir = Paths.get("src/main/scala/org/llm4s/ragbox/routes")
+  private val routesDir = Paths.get("ragbox-server/src/main/scala/org/llm4s/ragbox/routes")
   private val specFile = Paths.get("admin-ui/public/openapi.yaml")
 
   /** Routes the spec does not describe: the admin UI's static files. */

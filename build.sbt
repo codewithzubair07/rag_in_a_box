@@ -1,6 +1,7 @@
 import sbt._
 
 val llm4sVersion = "1.1.0"
+val logbackVersion = "1.6.10"
 
 def isLicenseOrNotice(name: String): Boolean = {
   val lower = name.toLowerCase
@@ -20,47 +21,78 @@ ThisBuild / coverageHighlighting := true
 // BuildInfo. RagboxApp's wiring is measured - the full-stack specs build the real app with it.
 ThisBuild / coverageExcludedPackages := "<empty>;org\\.llm4s\\.ragbox\\.Main.*;org\\.llm4s\\.ragbox\\.BuildInfo.*"
 
+ThisBuild / organization := "org.llm4s"
+ThisBuild / scalaVersion := "3.9.0"
+// The version is derived from git tags by sbt-dynver (tag v0.2.0 -> 0.2.0). A build without git
+// metadata (the Docker image build: .git is not in the context) gets it from RAGBOX_VERSION, which
+// the release workflow passes as a build argument
+ThisBuild / version ~= (dynver => sys.env.get("RAGBOX_VERSION").map(_.trim).filter(_.nonEmpty).getOrElse(dynver))
+
+val commonSettings = Seq(
+  // Compiler options for Scala 3
+  scalacOptions ++= Seq(
+    "-deprecation",
+    "-encoding", "UTF-8",
+    "-feature",
+    "-unchecked"
+  ),
+
+  // Security fixes for libraries that others bring in (#120). Drop an entry once the library
+  // named here asks for at least that version itself.
+  dependencyOverrides ++= Seq(
+    // llm4s-rag
+    "org.postgresql" % "postgresql" % "42.7.15",
+    "org.jsoup" % "jsoup" % "1.24.1",
+    // llm4s-rag, through Apache POI
+    "org.apache.logging.log4j" % "log4j-api" % "2.26.1",
+    // llm4s-rag, through the AWS SDK (apache5-client)
+    "org.apache.httpcomponents.client5" % "httpclient5" % "5.7",
+    "org.apache.httpcomponents.core5" % "httpcore5" % "5.5.1",
+    "org.apache.httpcomponents.core5" % "httpcore5-h2" % "5.5.1",
+    // logstash-logback-encoder
+    "tools.jackson.core" % "jackson-core" % "3.3.1",
+    "tools.jackson.core" % "jackson-databind" % "3.3.1"
+  ) ++ Seq( // llm4s-rag, through the AWS SDK (netty-nio-client)
+    "buffer", "codec", "codec-http", "codec-http2", "common", "handler", "resolver", "transport",
+    "transport-classes-epoll", "transport-native-unix-common"
+  ).map(module => "io.netty" % s"netty-$module" % "4.1.138.Final")
+)
+
+// The LLM / embedding providers ragbox can be configured with
+val providers = Seq("openai", "openai-compatible", "anthropic", "voyage", "ollama")
+  .map(provider => "org.llm4s" %% s"llm4s-$provider" % llm4sVersion)
+
 lazy val root = (project in file("."))
-  .enablePlugins(BuildInfoPlugin)
+  .aggregate(core, server)
+  .disablePlugins(AssemblyPlugin, RevolverPlugin)
   .settings(
     name := "rag-in-a-box",
-    organization := "org.llm4s",
-    // version is derived from git tags by sbt-dynver (tag v0.2.0 -> 0.2.0)
-    scalaVersion := "3.9.0",
+    // `sbt run` starts the server
+    Compile / run := (server / Compile / run).evaluated
+  )
 
-    // A build without git metadata (the Docker image build: .git is not in the context) gets its
-    // version from RAGBOX_VERSION, which the release workflow passes as a build argument
-    version := sys.env.get("RAGBOX_VERSION").map(_.trim).filter(_.nonEmpty).getOrElse(version.value),
+// Documents, indexing, search, ingestion, users and permissions. No HTTP: CoreClasspathSpec checks that
+// http4s stays off its classpath
+lazy val core = (project in file("ragbox-core"))
+  .enablePlugins(BuildInfoPlugin)
+  .disablePlugins(AssemblyPlugin, RevolverPlugin)
+  .settings(commonSettings)
+  .settings(
+    name := "ragbox-core",
 
     // org.llm4s.ragbox.BuildInfo.version: the version reported by /health and /metrics
-    buildInfoKeys := Seq[BuildInfoKey](name, version),
+    buildInfoKeys := Seq[BuildInfoKey]("name" -> "rag-in-a-box", version),
     buildInfoPackage := "org.llm4s.ragbox",
 
-    // Compiler options for Scala 3
-    scalacOptions ++= Seq(
-      "-deprecation",
-      "-encoding", "UTF-8",
-      "-feature",
-      "-unchecked"
-    ),
-
-    // Dependencies
     libraryDependencies ++= Seq(
-      // LLM4s - RAG framework plus the LLM / embedding providers ragbox can be configured with
+      // LLM4s - RAG framework
       "org.llm4s" %% "llm4s-rag" % llm4sVersion,
-      "org.llm4s" %% "llm4s-openai" % llm4sVersion,
-      "org.llm4s" %% "llm4s-openai-compatible" % llm4sVersion,
-      "org.llm4s" %% "llm4s-anthropic" % llm4sVersion,
-      "org.llm4s" %% "llm4s-voyage" % llm4sVersion,
-      "org.llm4s" %% "llm4s-ollama" % llm4sVersion,
       // Prometheus metrics of the model calls, and the Prometheus client for ragbox's own
       "org.llm4s" %% "llm4s-observability-prometheus" % llm4sVersion,
 
-      // HTTP server
-      "org.http4s" %% "http4s-ember-server" % "0.23.39",
-      "org.http4s" %% "http4s-ember-client" % "0.23.39",
-      "org.http4s" %% "http4s-circe" % "0.23.39",
-      "org.http4s" %% "http4s-dsl" % "0.23.39",
+      // Streamed answers, and the addresses of trusted proxies in the configuration. The versions http4s asks for
+      "co.fs2" %% "fs2-core" % "3.15.0",
+      "com.comcast" %% "ip4s-core" % "3.8.0",
 
       // JSON
       "io.circe" %% "circe-core" % "0.14.17",
@@ -70,11 +102,8 @@ lazy val root = (project in file("."))
       // Configuration
       "com.typesafe" % "config" % "1.4.10",
 
-      // Logging
-      "ch.qos.logback" % "logback-classic" % "1.6.10",
+      // Logging: the API only, the server brings the backend
       "org.typelevel" %% "log4cats-slf4j" % "2.8.0",
-      // JSON structured logging (LOG_FORMAT=json)
-      "net.logstash.logback" % "logstash-logback-encoder" % "9.0",
 
       // Database connection pooling
       "com.zaxxer" % "HikariCP" % "7.1.0",
@@ -86,13 +115,8 @@ lazy val root = (project in file("."))
       // Cron expressions for the ingestion schedule (UNIX cron semantics, Sunday = 0)
       "com.cronutils" % "cron-utils" % "9.2.1",
 
-      // OAuth2/OIDC - JWT validation and JWKS
-      "com.auth0" % "java-jwt" % "4.6.2",
-      "com.auth0" % "jwks-rsa" % "0.24.3",
-
-      // Testing
-      // A fake token endpoint for the LLM's workload identity
-      "org.llm4s" %% "llm4s-provider-testkit" % llm4sVersion % Test,
+      // Testing (the server's tests get these too)
+      "ch.qos.logback" % "logback-classic" % logbackVersion % Test,
       "org.scalatest" %% "scalatest" % "3.2.20" % Test,
       "org.typelevel" %% "cats-effect-testing-scalatest" % "1.8.0" % Test,
       // TestControl: a virtual clock for the ingestion scheduler tests
@@ -100,30 +124,45 @@ lazy val root = (project in file("."))
       // Testcontainers for Docker-based integration tests
       "com.dimafeng" %% "testcontainers-scala-scalatest" % "0.44.1" % Test,
       "org.testcontainers" % "testcontainers" % "2.0.5" % Test
+    ) ++ providers.map(_ % Test)
+  )
+
+// HTTP, the admin UI, configuration loading, logging and the default program. The fat jar and the
+// image are built from it
+lazy val server = (project in file("ragbox-server"))
+  .dependsOn(core % "compile->compile;test->test")
+  .settings(commonSettings)
+  .settings(
+    name := "ragbox-server",
+
+    libraryDependencies ++= providers ++ Seq(
+      // HTTP server
+      "org.http4s" %% "http4s-ember-server" % "0.23.39",
+      "org.http4s" %% "http4s-ember-client" % "0.23.39",
+      "org.http4s" %% "http4s-circe" % "0.23.39",
+      "org.http4s" %% "http4s-dsl" % "0.23.39",
+
+      // Logging
+      "ch.qos.logback" % "logback-classic" % logbackVersion,
+      // JSON structured logging (LOG_FORMAT=json)
+      "net.logstash.logback" % "logstash-logback-encoder" % "9.0",
+
+      // OAuth2/OIDC - JWT validation and JWKS
+      "com.auth0" % "java-jwt" % "4.6.2",
+      "com.auth0" % "jwks-rsa" % "0.24.3",
+
+      // Testing
+      // A fake token endpoint for the LLM's workload identity
+      "org.llm4s" %% "llm4s-provider-testkit" % llm4sVersion % Test
     ),
 
-    // Security fixes for libraries that others bring in (#120). Drop an entry once the library
-    // named here asks for at least that version itself.
-    dependencyOverrides ++= Seq(
-      // llm4s-rag
-      "org.postgresql" % "postgresql" % "42.7.15",
-      "org.jsoup" % "jsoup" % "1.24.1",
-      // llm4s-rag, through Apache POI
-      "org.apache.logging.log4j" % "log4j-api" % "2.26.1",
-      // llm4s-rag, through the AWS SDK (apache5-client)
-      "org.apache.httpcomponents.client5" % "httpclient5" % "5.7",
-      "org.apache.httpcomponents.core5" % "httpcore5" % "5.5.1",
-      "org.apache.httpcomponents.core5" % "httpcore5-h2" % "5.5.1",
-      // logstash-logback-encoder
-      "tools.jackson.core" % "jackson-core" % "3.3.1",
-      "tools.jackson.core" % "jackson-databind" % "3.3.1"
-    ) ++ Seq( // llm4s-rag, through the AWS SDK (netty-nio-client)
-      "buffer", "codec", "codec-http", "codec-http2", "common", "handler", "resolver", "transport",
-      "transport-classes-epoll", "transport-native-unix-common"
-    ).map(module => "io.netty" % s"netty-$module" % "4.1.138.Final"),
+    // `sbt reStart` runs in the root, as `sbt run` does
+    reStart / baseDirectory := (ThisBuild / baseDirectory).value,
 
     // Assembly settings for fat JAR
-    assembly / assemblyJarName := "ragbox-assembly.jar",
+    // At the root, not in the module: the Dockerfile, the release workflow and the docs name this path
+    assembly / assemblyOutputPath :=
+      (ThisBuild / baseDirectory).value / "target" / s"scala-${scalaVersion.value}" / "ragbox-assembly.jar",
     assembly / assemblyMergeStrategy := {
       case PathList("META-INF", "MANIFEST.MF") => MergeStrategy.discard
       // Discard signature files from signed JARs (BouncyCastle, etc.)
@@ -150,7 +189,7 @@ lazy val root = (project in file("."))
 
     // Copy admin-ui dist to resources during build
     Compile / resourceGenerators += Def.task {
-      val adminUiDist = baseDirectory.value / "admin-ui" / "dist"
+      val adminUiDist = (ThisBuild / baseDirectory).value / "admin-ui" / "dist"
       val targetDir = (Compile / resourceManaged).value / "public" / "admin"
       if (adminUiDist.exists()) {
         IO.copyDirectory(adminUiDist, targetDir)
@@ -161,6 +200,5 @@ lazy val root = (project in file("."))
         println(s"[warn] Admin UI dist not found at $adminUiDist - skipping copy")
         Seq.empty[File]
       }
-    }.taskValue,
-
+    }.taskValue
   )

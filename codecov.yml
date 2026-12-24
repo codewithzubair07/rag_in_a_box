@@ -31,9 +31,9 @@ coverage:
         threshold: 0%
 
 ignore:
-  - "src/main/scala/org/llm4s/ragbox/Main.scala"
+  - "ragbox-server/src/main/scala/org/llm4s/ragbox/Main.scala"
   - "**/BuildInfo.scala"
-  - "src/test/**"
+  - "ragbox-*/src/test/**"
   - "admin-ui/**"
   - "sdk/**"
   - "docs/**"
