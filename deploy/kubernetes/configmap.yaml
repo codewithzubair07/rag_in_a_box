@@ -35,7 +35,8 @@ data:
   # Security
   AUTH_MODE: "basic"
 
-  # Production hardening
+  # Production hardening. Each replica counts requests and failed logins for itself, so the real
+  # limits are these times the number of replicas
   RATE_LIMIT_ENABLED: "true"
   RATE_LIMIT_MAX_REQUESTS: "100"
   RATE_LIMIT_WINDOW_SECONDS: "60"

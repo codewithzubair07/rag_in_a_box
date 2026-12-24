@@ -141,8 +141,8 @@ time, and settings are read again every few seconds.
 In a server with both roles, answers come first: indexing has its own small limits for threads, connections and
 calls to the embedding provider.
 
-State that still lives in one server's memory moves to the database
-([#187](https://github.com/llm4s/rag_in_a_box/issues/187)): sign-in sessions and live events. The ingestion status is there already (`ingestion_runs`).
+State that several servers need is in the database ([#187](https://github.com/llm4s/rag_in_a_box/issues/187)), **done**: sign-in sessions, the ingestion
+status, and live events, which pass through it. Rate limits and login throttling stay in each server, as sharing them would cost a write for each request.
 
 **The limit of this design is one PostgreSQL primary.** It serves searches, indexing and the queue. Read replicas for
 searches are a possible next step, but a replica lags, and withdrawn access must not. Measure before going there.
@@ -203,7 +203,7 @@ Each step is released and useful by itself.
 6. Schedules for each source and run history (#174). **Done, but for incremental runs:** `ingestion_runs` has each run, and status and metrics are
    read from it. `ingestion_schedules` has the schedule of each source, shared by all servers: one run for each due time, follow-up runs, pausing, cancelling. The page Ingestion in the admin UI shows and
    changes them. What is left: separate schedules for incremental runs, once the loaders support those (llm4s/llm4s#4290).
-7. Worker role, limits and the failed list (#175, #187).
+7. Worker role, limits and the failed list (#175, #187). The state that servers share is in the database already.
 
 **Upgrading existing installations:** documents indexed by an older version have no stored text. Configured sources bring
 theirs back with their next run. Documents pushed through the API have to be sent again. Users, tokens, collections,

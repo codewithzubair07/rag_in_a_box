@@ -59,7 +59,8 @@ POST /api/v1/auth/login
 **Auth:** Public. Only available when `AUTH_MODE=basic`; in other modes it answers `400`.
 Failed attempts are throttled per client IP and per username
 (`RATE_LIMIT_LOGIN_MAX_ATTEMPTS`, default 10 per `RATE_LIMIT_LOGIN_WINDOW_SECONDS`, default
-300), even when general rate limiting is off.
+300), even when general rate limiting is off. Each server
+[counts for itself](/guide/configuration#rate-limits-several-servers).
 
 ```json
 { "username": "admin", "password": "your-password" }

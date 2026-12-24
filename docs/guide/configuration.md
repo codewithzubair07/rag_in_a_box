@@ -535,7 +535,6 @@ configuration](../oauth-configuration.md) for provider walkthroughs.
 | `OAUTH_SCOPES` | provider preset (e.g. `openid profile email`) | Scopes to request, space- or comma-separated; must include `openid` |
 | `OAUTH_CLAIM_USER_ID` / `OAUTH_CLAIM_EMAIL` / `OAUTH_CLAIM_GROUPS` / `OAUTH_CLAIM_NAME` | `sub` / `email` / `groups` / `name` | ID-token claims mapped to the user |
 | `OAUTH_ADMIN_GROUPS` | - | Comma-separated groups whose members are administrators (none by default) |
-| `OAUTH_SESSION_STORAGE` | `memory` | Where sessions and login states live: `memory` or `postgres` (needed for more than one replica) |
 | `OAUTH_SESSION_COOKIE_NAME` | `ragbox_session` | Session cookie name |
 | `OAUTH_SESSION_COOKIE_SECURE` | `true` | `Secure` flag on the cookie (set `false` only for plain-HTTP development) |
 | `OAUTH_SESSION_MAX_AGE` | `86400` | Session lifetime in seconds |
@@ -558,11 +557,11 @@ The extension reads its own settings from `group-lookup.settings.<name>`, and sa
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `RATE_LIMIT_ENABLED` | `false` | Enable the per-client request limit |
-| `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per client per window |
+| `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per client per window, on each server |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Window size in seconds |
 | `RATE_LIMIT_TRUSTED_PROXIES` | - | Comma-separated IPs / CIDRs of reverse proxies whose `X-Forwarded-For` / `X-Real-IP` identify the client. From any other peer these headers are ignored |
 | `RATE_LIMIT_MAX_CLIENTS` | `10000` | Most clients tracked at once (the oldest windows are evicted beyond it) |
-| `RATE_LIMIT_LOGIN_MAX_ATTEMPTS` | `10` | Failed `POST /api/v1/auth/login` attempts allowed per client IP and per username per login window; `0` disables. Applies even with `RATE_LIMIT_ENABLED=false` |
+| `RATE_LIMIT_LOGIN_MAX_ATTEMPTS` | `10` | Failed `POST /api/v1/auth/login` attempts allowed per client IP and per username per login window, on each server; `0` disables. Applies even with `RATE_LIMIT_ENABLED=false` |
 | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `300` | Login throttling window |
 
 The limiter runs in front of authentication, so requests that fail authentication count too.
@@ -570,6 +569,18 @@ Health checks and `/metrics` are exempt. Without trusted proxies the client is t
 behind a proxy (an ingress controller, a load balancer) set `RATE_LIMIT_TRUSTED_PROXIES`, or
 every client shares the proxy's address and limit. Behind trusted proxies the client is the
 right-most `X-Forwarded-For` address that is not itself a trusted proxy.
+
+#### Several servers {#rate-limits-several-servers}
+
+**Each server counts for itself, in memory.** With N servers behind a load balancer, a client can make up to N times
+`RATE_LIMIT_MAX_REQUESTS` requests, and a restart begins the count anew.
+
+The same goes for guessing passwords: up to N times `RATE_LIMIT_LOGIN_MAX_ATTEMPTS` wrong passwords for one username in a window. With the
+defaults and 3 servers that is 30 in 5 minutes, or 8,640 a day, instead of 2,880. That is far too few for a random password, but not for a common one.
+
+- To keep the total, divide both limits by the number of servers (with autoscaling, the largest number).
+- For a strict limit on requests, set it in the load balancer or ingress, which sees all of them.
+- A user locked out on one server may still be let in by another.
 
 ### CORS
 
@@ -801,9 +812,9 @@ They also coordinate their ingestion runs, so schedules and
 - Each running run holds its lock on a **dedicated connection**, opened when the run starts and
   closed when it ends, outside the `DB_POOL_SIZE` pool (so a long run never ties up a pooled
   connection). Allow for them in PostgreSQL's `max_connections`: per replica, twice `DB_POOL_SIZE`
-  (the pool and the document locks) plus one per concurrent run of the configured sources (`INGEST_MAX_CONCURRENT_RUNS`, and one more for requests that are refused) plus one per concurrent one-shot directory
+  (the pool and the document locks) plus one that listens for the [events](../api/websocket.md) of other servers, plus one per concurrent run of the configured sources (`INGEST_MAX_CONCURRENT_RUNS`, and one more for requests that are refused) plus one per concurrent one-shot directory
   ingest. Connection poolers in transaction mode (e.g. PgBouncer `pool_mode = transaction`) do
-  not keep session-level locks; connect ragbox to PostgreSQL directly or in session mode.
+  not keep session-level locks, nor pass on events; connect ragbox to PostgreSQL directly or in session mode.
 - `GET /api/v1/ingest/status` and the [run history](#ingestion-history) are the same on every replica.
 
 ### Advanced Configuration (HOCON)

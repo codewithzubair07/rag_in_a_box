@@ -2,25 +2,23 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import cats.syntax.all.*
-import com.zaxxer.hikari.HikariDataSource
 import org.llm4s.ragbox.db.ConnectionPool
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
 import java.sql.{ResultSet, Timestamp}
+import javax.sql.DataSource
 
 /**
- * PostgreSQL-backed session registry for production use.
- *
- * Stores OAuth sessions and authorization states in the database
- * for multi-instance deployments where in-memory storage won't work.
+ * The session registry: OAuth sessions and authorization states are in the database, so every
+ * server knows them, and they survive a restart.
  *
  * Tables (created by the Flyway migrations, see [[org.llm4s.ragbox.db.Migrations]]):
  * - oauth_sessions: Stores authenticated user sessions
  * - oauth_auth_state: Stores temporary PKCE authorization states
  */
 class PgSessionRegistry private (
-    pool: HikariDataSource,
+    pool: DataSource,
     stateTtlSeconds: Int,
     logger: Logger[IO]
 ) extends SessionRegistry[IO]:
@@ -186,7 +184,7 @@ object PgSessionRegistry:
    *
    * @param stateTtlSeconds lifetime of a login state (`OAuthConfig.stateTtl`)
    */
-  def create(pool: HikariDataSource, stateTtlSeconds: Int): IO[PgSessionRegistry] =
+  def create(pool: DataSource, stateTtlSeconds: Int): IO[PgSessionRegistry] =
     for
       logger <- Slf4jLogger.create[IO]
       _ <- logger.info("Created PostgreSQL session registry")

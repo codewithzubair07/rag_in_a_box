@@ -110,6 +110,9 @@ final case class RagboxServer(
       _ <- IO.whenA(ConfigLoader.setsPermissionsRequiredFalse())(logger.warn(
         "PERMISSIONS_REQUIRED=false no longer has any effect: queries always apply permissions. Remove the setting"
       ))
+      _ <- IO.whenA(ConfigLoader.setsSessionStorage())(logger.warn(
+        "OAUTH_SESSION_STORAGE no longer has any effect: sign-in sessions are always in the database. Remove the setting"
+      ))
       _ <- logger.info(s"Server will listen on ${config.server.host}:${config.server.port}")
       _ <- logger.info(s"Embedding provider: ${config.embedding.provider}/${config.embedding.model}")
       _ <- logger.info(s"LLM model: ${config.llm.model}")

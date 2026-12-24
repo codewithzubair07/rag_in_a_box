@@ -16,7 +16,7 @@ import org.postgresql.ds.PGSimpleDataSource
 import org.llm4s.ragbox.service.RAGService
 import org.llm4s.llmconnect.spi.{ProviderDescriptor, ProviderRegistry}
 import org.llm4s.security.Secret
-import org.scalatest.TestSuite
+import org.scalatest.Suite
 import org.testcontainers.containers.wait.strategy.Wait
 
 import java.sql.{Connection, DriverManager}
@@ -41,7 +41,7 @@ import scala.util.Using
  * }
  * }}}
  */
-trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
+trait PgVectorFixture extends TestContainerForAll { self: Suite =>
 
   private val User = "ragbox"
   private val Password = "ragbox"
@@ -89,6 +89,9 @@ trait PgVectorFixture extends TestContainerForAll { self: TestSuite =>
     if (migrate) Migrations.migrate(dataSource(db)).unsafeRunSync()
     db
   }
+
+  /** [[freshDatabase]] in the suite's container, for tests in `IO`. */
+  def newDatabase: IO[DatabaseConfig] = IO.blocking(withContainers(freshDatabase(_)))
 
   /** A plain (unpooled) data source over `db`, e.g. for running migrations. */
   def dataSource(db: DatabaseConfig): DataSource = {

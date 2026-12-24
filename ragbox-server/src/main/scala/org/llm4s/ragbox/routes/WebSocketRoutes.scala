@@ -82,6 +82,9 @@ object WebSocketRoutes {
       subscribers.get.flatMap(_.values.filter(_.isAdmin).toList.traverse_(_.queue.tryOffer(frame).void))
     }
 
+    /** Whether anybody would get a message. */
+    def hasAdmins: IO[Boolean] = subscribers.get.map(_.values.exists(_.isAdmin))
+
     /** Register a client's queue; returns the key to [[unsubscribe]] it with. */
     def subscribe(queue: Queue[IO, WebSocketFrame], isAdmin: Boolean): IO[Unique.Token] =
       IO.unique.flatTap(token => subscribers.update(_ + (token -> Subscriber(queue, isAdmin))))

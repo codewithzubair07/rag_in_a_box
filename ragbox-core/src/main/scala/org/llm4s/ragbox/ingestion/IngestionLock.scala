@@ -58,7 +58,7 @@ object IngestionLock {
    * (ending its session, so releasing its locks) when the run ends. TCP keep-alive lets a dead
    * peer's session, and its locks, be noticed and ended.
    */
-  def dedicatedConnections(db: DatabaseConfig): DataSource = {
+  def dedicatedConnections(db: DatabaseConfig): PGSimpleDataSource = {
     val ds = new PGSimpleDataSource()
     ds.setURL(db.connectionString)
     ds.setUser(db.effectiveUser)

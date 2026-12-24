@@ -2,11 +2,14 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
-import org.llm4s.ragbox.testkit.{LogCapture, MockOidcServer}
+import org.llm4s.ragbox.testkit.{LogCapture, MockOidcServer, PgVectorFixture}
+import org.llm4s.ragbox.config.DatabaseConfig
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
-class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
+import scala.util.Using
+
+class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with PgVectorFixture:
 
   // Use port 9998 to avoid conflicts with OidcTokenValidatorSpec which uses 9999
   private val testPort = 9998
@@ -40,7 +43,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         )
 
         for
-          sessionRegistry <- InMemorySessionRegistry.create(300)
+          sessionRegistry <- newRegistry
           tokenValidator <- OidcTokenValidatorImpl.create(providerConfig)
           claimMapper <- ClaimMapperImpl.create()
           oidcService <- createOidcService(oauthConfig, tokenValidator, sessionRegistry, claimMapper)
@@ -86,7 +89,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         )
 
         for
-          sessionRegistry <- InMemorySessionRegistry.create(300)
+          sessionRegistry <- newRegistry
           tokenValidator <- OidcTokenValidatorImpl.create(providerConfig)
           claimMapper <- ClaimMapperImpl.create()
           oidcService <- createOidcService(oauthConfig, tokenValidator, sessionRegistry, claimMapper)
@@ -109,7 +112,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
   "OidcService.handleCallback" should {
 
     "create a session keyed on issuer + subject when state, browser binding and nonce all match" in {
-      withService { (mockServer, service, registry) =>
+      withService { (mockServer, service, storedSessions) =>
         for
           login <- service.initiateLogin(None)
           _ = mockServer.nextIdToken.set(Some(mockServer.generateIdToken(
@@ -119,20 +122,20 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
             nonce = Some(nonceFrom(login.authorizationUrl))
           )))
           result <- service.handleCallback("auth-code", login.state, login.browserBinding)
-          sessions <- registry.getStoredSessions
+          sessions <- storedSessions
         yield
           result shouldBe a[Right[?, ?]]
           val session = result.toOption.get.session
           session.userId shouldBe s"${mockServer.issuer}|user-1"
           session.groups shouldBe List("x,admins")
-          sessions.keySet shouldBe Set(session.sessionId)
+          sessions shouldBe List(session.sessionId)
           // PKCE verifier was sent to the token endpoint
           mockServer.tokenRequests.get.head.get("code_verifier") should not be empty
       }
     }
 
     "reject a callback whose browser binding does not match the state (login CSRF)" in {
-      withService { (mockServer, service, registry) =>
+      withService { (mockServer, service, storedSessions) =>
         for
           attackerLogin <- service.initiateLogin(None)
           victimLogin <- service.initiateLogin(None)
@@ -142,7 +145,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
           )))
           // Victim's browser carries its own binding cookie, but the attacker's state
           result <- service.handleCallback("attacker-code", attackerLogin.state, victimLogin.browserBinding)
-          sessions <- registry.getStoredSessions
+          sessions <- storedSessions
         yield
           result.left.toOption.get shouldBe a[OidcError.InvalidState]
           sessions shouldBe empty
@@ -167,7 +170,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
 
     "reject an ID token whose nonce does not match the stored nonce" in {
-      withService { (mockServer, service, registry) =>
+      withService { (mockServer, service, storedSessions) =>
         for
           login <- service.initiateLogin(None)
           _ = mockServer.nextIdToken.set(Some(mockServer.generateIdToken(
@@ -175,7 +178,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
             nonce = Some("some-other-nonce")
           )))
           result <- service.handleCallback("code", login.state, login.browserBinding)
-          sessions <- registry.getStoredSessions
+          sessions <- storedSessions
         yield
           result.left.toOption.get shouldBe a[OidcError.InvalidNonce]
           sessions shouldBe empty
@@ -215,7 +218,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "return session data for valid session" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create(300)
+        sessionRegistry <- newRegistry
         sessionData = OAuthSessionData(
           sessionId = "valid-session-123",
           userId = "user@example.com",
@@ -236,7 +239,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "return None for expired session" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create(300)
+        sessionRegistry <- newRegistry
         expiredSession = OAuthSessionData(
           sessionId = "expired-session",
           userId = "user@example.com",
@@ -257,7 +260,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "return None for non-existent session" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create(300)
+        sessionRegistry <- newRegistry
         result <- sessionRegistry.getSession("non-existent-session")
       yield
         result shouldBe None
@@ -268,7 +271,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "delete session from registry" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create(300)
+        sessionRegistry <- newRegistry
         sessionData = OAuthSessionData(
           sessionId = "session-to-logout",
           userId = "user@example.com",
@@ -289,61 +292,13 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
   }
 
-  "InMemorySessionRegistry" should {
+  private def newRegistry: IO[PgSessionRegistry] = newDatabase.flatMap(db => PgSessionRegistry.create(dataSource(db), 300))
 
-    "store and retrieve auth state" in {
-      for
-        sessionRegistry <- InMemorySessionRegistry.create(300)
-        authState = AuthorizationState(
-          state = "test-state-123",
-          codeVerifier = "test-verifier",
-          redirectAfterLogin = Some("/dashboard"),
-          createdAt = System.currentTimeMillis(),
-          nonce = "test-nonce",
-          browserBindingHash = "test-binding-hash"
-        )
-        _ <- sessionRegistry.storeAuthState(authState)
-        retrieved <- sessionRegistry.getAndRemoveAuthState("test-state-123")
-        secondRetrieval <- sessionRegistry.getAndRemoveAuthState("test-state-123")
-      yield
-        retrieved should not be empty
-        retrieved.get.state shouldBe "test-state-123"
-        retrieved.get.codeVerifier shouldBe "test-verifier"
-        // Should be removed after first retrieval
-        secondRetrieval shouldBe None
-    }
-
-    "return None for non-existent auth state" in {
-      for
-        sessionRegistry <- InMemorySessionRegistry.create(300)
-        result <- sessionRegistry.getAndRemoveAuthState("non-existent-state")
-      yield
-        result shouldBe None
-    }
-  }
-
-  "InMemorySessionRegistry.cleanupExpired" should {
-
-    "keep login states for the configured time" in {
-      def state(name: String, ageSeconds: Long) = AuthorizationState(
-        state = name,
-        codeVerifier = "test-verifier",
-        redirectAfterLogin = None,
-        createdAt = System.currentTimeMillis() - ageSeconds * 1000,
-        nonce = "test-nonce",
-        browserBindingHash = "test-binding-hash"
-      )
-      for
-        registry <- InMemorySessionRegistry.create(stateTtlSeconds = 900)
-        _ <- registry.storeAuthState(state("valid", ageSeconds = 600))
-        _ <- registry.storeAuthState(state("expired", ageSeconds = 1000))
-        removed <- registry.cleanupExpired()
-        left <- registry.getStoredStates
-      yield
-        removed shouldBe 1
-        left.keySet shouldBe Set("valid")
-    }
-  }
+  private def sessionIds(db: DatabaseConfig): IO[List[String]] =
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { st =>
+      val rs = st.executeQuery("SELECT session_id FROM oauth_sessions")
+      Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1)).toList
+    }))
 
   // Helper to create OidcService without making HTTP calls
   private def createOidcService(
@@ -364,9 +319,9 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         java.net.URLDecoder.decode(kv.stripPrefix("nonce="), "UTF-8")
     }.getOrElse(fail("no nonce in authorization URL"))
 
-  /** Runs a test against a real OidcServiceImpl wired to the mock OIDC server. */
+  /** Runs a test against a real OidcServiceImpl wired to the mock OIDC server, with the ids of the sessions in its database. */
   private def withService[A](
-      test: (MockOidcServer, OidcService[IO], InMemorySessionRegistry) => IO[A]
+      test: (MockOidcServer, OidcService[IO], IO[List[String]]) => IO[A]
   ): IO[A] =
     import org.http4s.ember.client.EmberClientBuilder
     (for
@@ -385,10 +340,11 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
       )
       val oauthConfig = OAuthConfig(provider = providerConfig)
       for
-        registry <- InMemorySessionRegistry.create(300)
+        db <- newDatabase
+        registry <- PgSessionRegistry.create(dataSource(db), 300)
         validator <- OidcTokenValidatorImpl.create(providerConfig)
         mapper <- ClaimMapperImpl.create()
         service <- OidcServiceImpl.create(oauthConfig, client, validator, registry, mapper)
-        result <- test(mockServer, service, registry)
+        result <- test(mockServer, service, sessionIds(db))
       yield result
     }

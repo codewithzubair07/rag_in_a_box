@@ -3,7 +3,6 @@ package org.llm4s.ragbox.integration
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
 import com.dimafeng.testcontainers.GenericContainer
-import com.dimafeng.testcontainers.scalatest.TestContainerForAll
 import io.circe.Json
 import org.http4s.{Method, Request, Response, Status, Uri, UrlForm}
 import org.http4s.circe.*
@@ -12,7 +11,7 @@ import org.http4s.headers.Location
 import org.http4s.implicits.*
 import org.llm4s.ragbox.routes.OAuthRoutes
 import org.llm4s.ragbox.auth.*
-import org.llm4s.ragbox.testkit.KeycloakAdminClient
+import org.llm4s.ragbox.testkit.{KeycloakAdminClient, PgVectorFixture}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 import org.testcontainers.containers.wait.strategy.Wait
@@ -40,9 +39,9 @@ class OAuthIntegrationSpec
     extends AsyncWordSpec
     with AsyncIOSpec
     with Matchers
-    with TestContainerForAll:
+    with PgVectorFixture:
 
-  override val containerDef: GenericContainer.Def[GenericContainer] = GenericContainer.Def(
+  private val keycloakDef: GenericContainer.Def[GenericContainer] = GenericContainer.Def(
     dockerImage = "quay.io/keycloak/keycloak:24.0",
     exposedPorts = Seq(8080),
     command = Seq("start-dev"),
@@ -55,6 +54,15 @@ class OAuthIntegrationSpec
       .forPort(8080)
       .withStartupTimeout(Duration.ofMinutes(2))
   )
+
+  // Beside the fixture's PostgreSQL, which has the sessions
+  @volatile private var keycloak: Option[GenericContainer] = None
+
+  override def afterContainersStart(postgres: GenericContainer): Unit = keycloak = Some(keycloakDef.start())
+
+  override def beforeContainersStop(postgres: GenericContainer): Unit = keycloak.foreach(_.stop())
+
+  private def withKeycloak[A](test: GenericContainer => A): A = test(keycloak.get)
 
   private def keycloakBaseUrl(container: GenericContainer): String =
     s"http://${container.container.getHost}:${container.container.getMappedPort(8080)}"
@@ -72,7 +80,7 @@ class OAuthIntegrationSpec
   "OAuth integration with Keycloak" should {
 
     "validate tokens issued by Keycloak" in {
-      withContainers { container =>
+      withKeycloak { container =>
         val baseUrl = keycloakBaseUrl(container)
         val issuer = keycloakIssuer(container)
 
@@ -120,7 +128,7 @@ class OAuthIntegrationSpec
     }
 
     "complete full session creation flow" in {
-      withContainers { container =>
+      withKeycloak { container =>
         val baseUrl = keycloakBaseUrl(container)
         val issuer = keycloakIssuer(container)
 
@@ -156,7 +164,7 @@ class OAuthIntegrationSpec
             )
             validator <- OidcTokenValidatorImpl.create(providerConfig)
             claimMapper <- ClaimMapperImpl.create()
-            sessionRegistry <- InMemorySessionRegistry.create(300)
+            sessionRegistry <- newDatabase.flatMap(db => PgSessionRegistry.create(dataSource(db), 300))
 
             // Validate token and create session
             idToken = tokenResponse.idToken.getOrElse(fail("No ID token in response"))
@@ -183,7 +191,7 @@ class OAuthIntegrationSpec
     }
 
     "map Keycloak user claims to internal authorization" in {
-      withContainers { container =>
+      withKeycloak { container =>
         val baseUrl = keycloakBaseUrl(container)
         val issuer = keycloakIssuer(container)
 
@@ -234,7 +242,7 @@ class OAuthIntegrationSpec
     }
 
     "handle session logout" in {
-      withContainers { container =>
+      withKeycloak { container =>
         val baseUrl = keycloakBaseUrl(container)
         val issuer = keycloakIssuer(container)
 
@@ -270,7 +278,7 @@ class OAuthIntegrationSpec
             )
             validator <- OidcTokenValidatorImpl.create(providerConfig)
             claimMapper <- ClaimMapperImpl.create()
-            sessionRegistry <- InMemorySessionRegistry.create(300)
+            sessionRegistry <- newDatabase.flatMap(db => PgSessionRegistry.create(dataSource(db), 300))
 
             // Create session
             idToken = tokenResponse.idToken.getOrElse(fail("No ID token in response"))
@@ -295,7 +303,7 @@ class OAuthIntegrationSpec
     }
 
     "reject tokens from wrong issuer" in {
-      withContainers { container =>
+      withKeycloak { container =>
         val baseUrl = keycloakBaseUrl(container)
         val issuer = keycloakIssuer(container)
 
@@ -341,7 +349,7 @@ class OAuthIntegrationSpec
       }
     }
     "complete the cookie-bound browser login flow through OAuthRoutes" in {
-      withContainers { container =>
+      withKeycloak { container =>
         val baseUrl = keycloakBaseUrl(container)
         val issuer = keycloakIssuer(container)
         val redirectUri = "http://localhost/callback"
@@ -369,7 +377,7 @@ class OAuthIntegrationSpec
 
             validator <- OidcTokenValidatorImpl.create(providerConfig)
             claimMapper <- ClaimMapperImpl.create()
-            sessionRegistry <- InMemorySessionRegistry.create(300)
+            sessionRegistry <- newDatabase.flatMap(db => PgSessionRegistry.create(dataSource(db), 300))
             oidcService <- OidcServiceImpl.create(oauthConfig, httpClient, validator, sessionRegistry, claimMapper)
             routes = OAuthRoutes(oidcService, sessionConfig).routes.orNotFound
 

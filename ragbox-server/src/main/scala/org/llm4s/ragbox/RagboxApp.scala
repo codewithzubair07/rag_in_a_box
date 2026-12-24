@@ -13,7 +13,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.api.GroupLookup
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
-import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionHistory, IngestionLock, IngestionScheduler, IngestionSchedules, IngestionService, PgIngestionSchedules}
+import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionEvents, IngestionHistory, IngestionLock, IngestionScheduler, IngestionSchedules, IngestionService, PgIngestionSchedules}
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
 import org.llm4s.ragbox.model.ExtensionInfo
@@ -214,9 +214,12 @@ object RagboxApp {
       appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
       ingestionHistory = new IngestionHistory(pool)
       ingestionSchedules = new PgIngestionSchedules(pool)
+      ingestionEvents = IngestionEvents.forDatabase(pool, config.database)
+      broadcast = broadcastIngestion(hub, ragService)
+      _ <- ingestionEvents.listen(broadcast)
       // Runs are coordinated with other replicas through advisory locks on dedicated connections
       ingestionService = IngestionService(
-        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics, Some(ingestionHistory),
+        ragService, config.ingestion, event => broadcast(event).guarantee(ingestionEvents.publish(event)), IngestionLock.forDatabase(config.database), appMetrics, Some(ingestionHistory),
         Some(ingestionSchedules)
       )
       _ <- Resource.eval(ingestionService.registerSchedules)
@@ -264,13 +267,13 @@ object RagboxApp {
       )
     }
 
-  /** Publish ingestion progress, and fresh stats when a run ends, to the administrators' WebSocket clients. */
+  /** Publish ingestion progress, and fresh stats when a run ends, to the administrators' WebSocket clients on this server. */
   private def broadcastIngestion(hub: BroadcastHub, ragService: RAGService)(event: IngestionEvent): IO[Unit] =
     hub.broadcastToAdmins(WebSocketRoutes.ingestionProgress(event)) *>
-      (if (event.status == "running") IO.unit
-       else ragService.getStats.flatMap { stats =>
-         hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(stats.documentCount, stats.chunkCount, stats.collections.size))
-       })
+      // Every server does this for each run, so only count if somebody is there to see it
+      hub.hasAdmins.map(_ && event.status != "running").ifM(ragService.getStats.flatMap { stats =>
+        hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(stats.documentCount, stats.chunkCount, stats.collections.size))
+      }, IO.unit)
 
   /** In oauth mode: session registry, token validator, claim mapper and OIDC service. */
   private def oidcComponents(
@@ -282,7 +285,7 @@ object RagboxApp {
       case (AuthMode.OAuth, Some(oauth)) =>
         for {
           client <- httpClient
-          sessions <- Resource.eval(SessionRegistry.create(oauth.sessionStorage, Some(pool), oauth.stateTtl))
+          sessions <- Resource.eval(PgSessionRegistry.create(pool, oauth.stateTtl))
           validator <- Resource.eval(OidcTokenValidatorImpl.create(oauth.provider, oauth.claimMapping))
           claimMapper <- Resource.eval(ClaimMapperImpl.create(oauth.claimMapping))
           service <- Resource.eval(OidcServiceImpl.create(oauth, client, validator, sessions, claimMapper))

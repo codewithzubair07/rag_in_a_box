@@ -2,7 +2,7 @@ package org.llm4s.ragbox
 
 import cats.effect.IO
 import com.typesafe.config.{Config, ConfigFactory, ConfigUtil}
-import org.llm4s.ragbox.auth.{ClaimMappingConfig, OAuthConfig, OAuthSessionConfig, OAuthSessionStorage, OidcProviders}
+import org.llm4s.ragbox.auth.{ClaimMappingConfig, OAuthConfig, OAuthSessionConfig, OidcProviders}
 import org.llm4s.ragbox.config._
 import org.llm4s.ragbox.ingestion.IngestionConfig
 import org.llm4s.security.Secret
@@ -24,6 +24,11 @@ object ConfigLoader {
   def setsPermissionsRequiredFalse(config: Config = ConfigFactory.load(), env: Map[String, String] = sys.env): Boolean =
     (env.get("PERMISSIONS_REQUIRED") ++ getOptionalString(config, "permissions.required"))
       .exists(value => Set("false", "no", "off").contains(value.trim.toLowerCase))
+
+  /** Whether the removed setting `OAUTH_SESSION_STORAGE` / `security.auth.oauth.session-storage` still asks for anything but the database. */
+  def setsSessionStorage(config: Config = ConfigFactory.load(), env: Map[String, String] = sys.env): Boolean =
+    (env.get("OAUTH_SESSION_STORAGE") ++ getOptionalString(config, "security.auth.oauth.session-storage"))
+      .exists(value => !Set("", "postgres", "postgresql").contains(value.trim.toLowerCase))
 
   private[ragbox] def parseConfig(config: Config): AppConfig = {
     AppConfig(
@@ -262,9 +267,6 @@ object ConfigLoader {
         claimMapping = claimMapping,
         session = sessionConfig,
         stateTtl = Try(config.getInt("security.auth.oauth.state-ttl")).getOrElse(300),
-        sessionStorage = getOptionalString(config, "security.auth.oauth.session-storage")
-          .map(OAuthSessionStorage.fromString(_).fold(e => throw new IllegalArgumentException(e), identity))
-          .getOrElse(OAuthSessionStorage.Memory),
         adminGroups = getOptionalString(config, "security.auth.oauth.admin-groups")
           .map(_.split(",").map(_.trim).filter(_.nonEmpty).toSet)
           .getOrElse(Set.empty)

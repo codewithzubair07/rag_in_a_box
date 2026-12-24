@@ -49,20 +49,6 @@ object OAuthSessionConfig:
   given Encoder[OAuthSessionConfig] = deriveEncoder
   given Decoder[OAuthSessionConfig] = deriveDecoder
 
-/** Where OAuth sessions and in-flight authorization states are stored */
-enum OAuthSessionStorage:
-  case Memory, Postgres
-
-object OAuthSessionStorage:
-  def fromString(s: String): Either[String, OAuthSessionStorage] =
-    s.trim.toLowerCase match
-      case "memory"                   => Right(Memory)
-      case "postgres" | "postgresql" => Right(Postgres)
-      case other                      => Left(s"Unknown OAuth session storage: $other. Use: memory or postgres")
-
-  given Encoder[OAuthSessionStorage] = Encoder.encodeString.contramap(_.toString.toLowerCase)
-  given Decoder[OAuthSessionStorage] = Decoder.decodeString.emap(fromString)
-
 /**
  * Complete OAuth configuration.
  *
@@ -74,7 +60,6 @@ case class OAuthConfig(
     claimMapping: ClaimMappingConfig = ClaimMappingConfig(),
     session: OAuthSessionConfig = OAuthSessionConfig(),
     stateTtl: Int = 300, // 5 minutes in seconds
-    sessionStorage: OAuthSessionStorage = OAuthSessionStorage.Memory,
     adminGroups: Set[String] = Set.empty // members of these groups are ragbox administrators
 )
 

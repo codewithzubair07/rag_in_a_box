@@ -55,8 +55,14 @@ ping, by the same rules as any request:
 So a client that loses its rights can receive messages for up to 30 seconds, or 40 if the database is
 slow to answer. For an access token, each check counts as a use (`lastUsedAt`).
 
-With several servers, these messages reach only the clients connected to the server that runs the
-ingestion; the others receive nothing about it.
+With several servers, it does not matter which one a client is connected to: the messages about a run reach the clients of every
+server, under the rules above. Between servers they travel through PostgreSQL (`NOTIFY`), so on the other servers:
+
+- error messages are shortened to 500 characters, with URLs and passwords in them masked, as in the [run history](/api/ingestion#runs)
+- messages are missed while a server has no connection to the database, or if that goes through a connection pooler in transaction mode
+
+**Use messages as hints, and read the [status](/api/ingestion) for what is true**, as the admin UI does every few seconds. No message is sent
+again.
 
 ## Messages
 

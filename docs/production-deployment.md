@@ -185,11 +185,11 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `RATE_LIMIT_ENABLED` | `false` | Enable the per-client rate limit |
-| `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window |
+| `RATE_LIMIT_MAX_REQUESTS` | `100` | Max requests per window, on each server |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Rate limit window duration |
 | `RATE_LIMIT_TRUSTED_PROXIES` | - | IPs / CIDRs of reverse proxies whose `X-Forwarded-For` is believed |
 | `RATE_LIMIT_MAX_CLIENTS` | `10000` | Most clients tracked at once |
-| `RATE_LIMIT_LOGIN_MAX_ATTEMPTS` | `10` | Failed logins per IP and per username per window (`0` disables) |
+| `RATE_LIMIT_LOGIN_MAX_ATTEMPTS` | `10` | Failed logins per IP and per username per window, on each server (`0` disables); see [Several servers](guide/configuration.md#rate-limits-several-servers) |
 | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `300` | Login throttling window |
 | `REQUEST_SIZE_ENABLED` | `true` | Enable request size limits |
 | `MAX_BODY_SIZE_MB` | `10` | Maximum request body size |
@@ -508,15 +508,17 @@ There is no bundled Grafana dashboard; useful alerts are:
 RAG in a Box supports horizontal scaling with shared PostgreSQL:
 
 1. Ensure `JWT_SECRET` is identical across all instances
-2. With `AUTH_MODE=oauth`, set `OAUTH_SESSION_STORAGE=postgres` so every replica sees the sessions (the default in-memory storage would need session affinity)
-3. Rate limits and login throttling are kept per instance, so the effective limit is multiplied by the replica count
+2. Sign-in sessions are in the database, so every replica knows them, and no session affinity is needed
+3. Rate limits and login throttling are counted by each instance for itself, so the effective limit is multiplied by the
+   replica count, also for guessing passwords: see [Several servers](guide/configuration.md#rate-limits-several-servers)
 4. Schema migrations at startup are safe with several replicas (Flyway serialises them with
    a database lock); or run them once with `--migrate-only` and set `DB_MIGRATE_ON_START=false`
 5. Schedules and `INGEST_ON_STARTUP` are safe on every replica: each due time is run once, by one
    of them, and a source never runs twice at the same time (see [Several replicas](guide/configuration.md#several-replicas))
 6. [Runtime settings](guide/configuration.md#runtime-settings) changed on one replica reach the
    others within about 5 seconds
-7. Scale API replicas:
+7. [Live events](api/websocket.md) reach the browsers connected to any replica. They need a direct or session-mode connection to PostgreSQL
+8. Scale API replicas:
 
 ```yaml
 # Kubernetes
@@ -541,7 +543,8 @@ database work rather than request concurrency.
 An ingestion run also holds one dedicated connection, outside the pool, for its cluster-wide
 lock (one for a run of the configured sources, one per concurrent one-shot directory ingest).
 Document writes hold their locks on a second pool of up to `DB_POOL_SIZE` connections.
-Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 2)` or more.
+One more dedicated connection listens for the events of other servers (`ragbox-events` in `pg_stat_activity`).
+Size PostgreSQL's `max_connections` for `replicas x (2 x DB_POOL_SIZE + 3)` or more.
 
 ## Backup and Recovery
 
@@ -658,6 +661,30 @@ When you have checked the result, delete the old volume (`$PV`).
 
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
 and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
+
+### Sign-ins and live events are shared by all servers {#shared-state}
+
+**Sign-in sessions (`AUTH_MODE=oauth`) are always in the database.** Before, they were in each server's memory unless `OAUTH_SESSION_STORAGE=postgres` was set.
+
+- **With `OAUTH_SESSION_STORAGE=postgres`**, which the Helm chart sets by default, nothing changes: everyone stays signed in.
+- **Otherwise everyone signs in once more** after the upgrade, as after every restart before. From then on, sessions survive restarts.
+- **Remove `OAUTH_SESSION_STORAGE`**, and `config.auth.oauth.sessionStorage` from your Helm values. They have no effect. The server still starts with any value, and
+  says so in the log unless it is `postgres`.
+- **The database now has these sessions:** user id, e-mail address, name and groups of everyone who is signed in. Protect it and its backups accordingly.
+- **To end all sessions**, run `DELETE FROM oauth_sessions;`. A restart no longer does it.
+- **While servers of both versions run**, a server that keeps sessions in memory does not know those of the others, so users can be asked to sign in again
+  until it is gone. To avoid that, set `OAUTH_SESSION_STORAGE=postgres` on the old servers first.
+
+**Live events reach the browsers on every server.** An administrator's [WebSocket](api/websocket.md) used to get only the events of the server it was connected to.
+
+- Each server needs **one more database connection**: see [Connection Pooling](#connection-pooling).
+- Servers of the previous version neither send nor receive the events of others.
+- Every database role that may connect to ragbox's database can listen to these events (source names and masked error messages). If others share
+  the PostgreSQL server, `REVOKE CONNECT ON DATABASE ragdb FROM PUBLIC` and grant it to ragbox's own user.
+
+**Rate limits have not changed:** each server counts for itself. The documentation now says [what that means](guide/configuration.md#rate-limits-several-servers).
+
+There is no migration.
 
 ### Each ingestion source has its own schedule {#source-schedules}
 

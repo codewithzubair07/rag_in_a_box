@@ -112,7 +112,7 @@ no delay for load balancers in the server; the Kubernetes deployments have a `pr
    neither the server's own origin nor allowed, since WebSockets bypass CORS.
 4. **Request size**: bodies over `MAX_BODY_SIZE_MB` are rejected with 413 while streaming.
 5. **Rate limiting**: an optional per-client limit, plus login throttling per IP and per
-   username; client IPs come from `X-Forwarded-For` only for `RATE_LIMIT_TRUSTED_PROXIES`.
+   username, both counted by each server for itself; client IPs come from `X-Forwarded-For` only for `RATE_LIMIT_TRUSTED_PROXIES`.
 6. **Error handling** (`routes/ErrorHandling`), around all routes: body decode failures → 400
    (`details` names the field), wrong media type → 415, typed `ServiceError`s
    (`InvalidRequestError` 400, `ForbiddenError` 403, `NotFoundError` 404, `ConflictError` 409, `UnavailableError` 503, `LlmUnavailableError`
@@ -136,7 +136,7 @@ One `Authenticator` turns a request's credentials into a `Principal` (`auth/Prin
 | static `API_KEY` | `X-API-Key`, or `Authorization: Bearer` | any mode where it is set |
 | `rat_` access token | `Authorization: Bearer` | all (validated against `access_tokens`, last use recorded) |
 | JWT | `Authorization: Bearer` | basic (HMAC-signed by `AuthService`; the user is re-read on every request, so deletions and demotions apply at once) |
-| OIDC session cookie | `ragbox_session` | oauth (`OidcService` + `SessionRegistry`, memory or PostgreSQL) |
+| OIDC session cookie | `ragbox_session` | oauth (`OidcService` + `SessionRegistry`: sessions and logins in progress are in PostgreSQL, so any server can finish a login) |
 | `?access_token=` | query string, `/ws` only | as the bearer credential it carries |
 
 The first credential found is used, and an invalid one is a 401 even if another would have been
@@ -334,8 +334,8 @@ retires the old pipeline in the pool.
   the **source that owns it**: a source's sync removes only its own documents that it no longer
   lists, so sources never delete each other's documents, and because the registry is in
   PostgreSQL this works across restarts. One run of a source at a time (409 otherwise), and up to
-  `INGEST_MAX_CONCURRENT_RUNS` sources at once on a server. Progress is
-  broadcast on `/ws`.
+  `INGEST_MAX_CONCURRENT_RUNS` sources at once on a server. Its start and end are
+  broadcast on `/ws`, on every server (see [Live events](#live-events)).
 - **`IngestionScheduler`** runs each source on its schedule, once for all servers, see [below](#schedules).
 - **`IngestionHistory`** records the runs, see [below](#run-history).
 - **`IngestionPolicy`**: directories only under allowed roots (`INGEST_ALLOWED_ROOTS`, default the
@@ -394,6 +394,25 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 - **The status** takes `running` from the locks alone, so it is right also for a server that writes no history.
 - **Old rows** are deleted daily (`INGEST_HISTORY_RETENTION_DAYS`), but never the last and the last successful run of a source.
 
+### Live events
+
+`/ws` tells administrators' browsers when a run starts and ends, on whichever server it runs. `IngestionEvents` passes that on:
+
+1. The server that runs the source gives the event to its own clients (`BroadcastHub`) directly.
+2. It sends the event with `pg_notify`, with its own random id, from the pool.
+3. Every server listens on one dedicated connection. It ignores its own events and what is not an event, and gives the others to
+   its own clients: only those who are administrators by *its* last check of their credentials.
+4. The totals after a run are not sent. Each server with an administrator connected reads them from the database.
+
+- **Events are hints.** The truth is in `ingestion_runs`, which the admin UI reads every few seconds with or without events. So a lost event
+  only makes a page a little later, and there is no polling fallback for connections that do not pass notifications (a pooler in transaction mode).
+- **Lost** are events while a server's listening connection is away (it is checked every 10 seconds, and opened again every 5), while the database cannot be
+  reached, and those of 8,000 bytes or more, which PostgreSQL refuses. A message has at most 500 characters, so only a very long name reaches that.
+- **Nothing fails because of an event**, neither a run nor the server.
+- **Any role that may connect to the database can listen and notify**, whatever its rights on tables. So messages are masked as in the run history, and a
+  forged event can only show a wrong line until the page reads the status.
+- **Load:** two notifications for each run, however many documents it has.
+
 ## Persistence
 
 - **One HikariCP pool** (`db/ConnectionPool`) is shared by every component, including the llm4s
@@ -424,7 +443,7 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 | `users`, `access_tokens` | `UserRegistry`, `AccessTokenRegistry` |
 | `experiments` | `ExperimentRegistry` |
 | `chat_sessions`, `chat_messages` | `ChatSessionRegistry` |
-| `oauth_sessions`, `oauth_auth_state` | `PgSessionRegistry` (`OAUTH_SESSION_STORAGE=postgresql`) |
+| `oauth_sessions`, `oauth_auth_state` | `PgSessionRegistry` |
 
 **The text of each document** is in `document_registry.full_text`, with a `revision` from a database
 sequence. Searches still use only the chunks; no endpoint returns the text.

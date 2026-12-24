@@ -209,19 +209,3 @@ class PgSessionRegistrySpec
       }
     }
   }
-
-  "SessionRegistry.create" should {
-
-    "build a PostgreSQL registry when storage is postgres" in {
-      withPool { pool =>
-        for
-          _ <- migratedSchema(pool)
-          registry <- SessionRegistry.create(OAuthSessionStorage.Postgres, Some(pool), 300)
-          _ <- registry.createSession(session("factory", List("g")))
-          loaded <- registry.getSession("factory")
-        yield
-          registry shouldBe a[PgSessionRegistry]
-          loaded.map(_.groups) shouldBe Some(List("g"))
-      }
-    }
-  }
