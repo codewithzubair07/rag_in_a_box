@@ -3,7 +3,7 @@ package org.llm4s.ragbox.service
 import cats.effect.IO
 import cats.syntax.all._
 import org.llm4s.chunking.{ChunkerFactory, DocumentChunker}
-import org.llm4s.error.{EmbeddingError, LLMError}
+import org.llm4s.error.{ConfigurationError, EmbeddingError, LLMError}
 import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
 import org.llm4s.llmconnect.config.EmbeddingModelConfig
 import org.llm4s.llmconnect.model.EmbeddingRequest
@@ -24,6 +24,7 @@ import org.llm4s.ragbox.service.Llm4sPipeline.PipelineSettings
 
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
+import javax.sql.DataSource
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration._
 
@@ -51,6 +52,7 @@ import scala.concurrent.duration._
  * blocking pool through [[RagPipelines.blockingResult]], never on the compute pool.
  *
  * @param openIndex llm4s's view of an index, by its id and vector table
+ * @param dataSource the application's shared connection pool, which the pipelines use too
  */
 final class RagPipelines(
   config: AppConfig,
@@ -58,6 +60,7 @@ final class RagPipelines(
   openIndex: (Int, String) => SearchIndex,
   runtimeSettings: Option[RuntimeSettings],
   llmMetrics: MetricsCollector,
+  dataSource: Option[DataSource],
   val index: Option[ActiveIndex] = None
 ) {
   import RagPipelines.{blockingResult, Llm4sFailure, PipelineKey}
@@ -137,12 +140,13 @@ final class RagPipelines(
   private def buildRag(key: PipelineKey): IO[RAG] =
     IO.blocking {
       val (embedding, providers) = key.embedding.fold(Llm4sPipeline.withoutEmbeddings, (_, providerRegistry))
-      // llm4s's own stores create their table
-      val effective = key.settings.applyTo(config).copy(embedding = embedding, database = config.database.copy(tableName = key.vectors))
+      val effective = key.settings.applyTo(config).copy(embedding = embedding)
       scala.util.Try(
         for {
           registry <- modelRegistry
-          ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex(key.index, key.vectors), llmClient, metricsTracing)
+          pool <- dataSource.toRight(ConfigurationError("The pipeline needs the application's connection pool"))
+          (vectorStore, keywordIndex) <- Llm4sPipeline.stores(pool, key.vectors)
+          ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex(key.index, key.vectors), vectorStore, keywordIndex, llmClient, metricsTracing)
           rag <- {
             given ModelRegistryService = registry
             given ProviderRegistry = providers

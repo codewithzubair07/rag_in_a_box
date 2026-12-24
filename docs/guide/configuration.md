@@ -341,7 +341,7 @@ embedding provider). See [Chunking](chunking.md).
 | `RAG_RRF_K` | `60` | RRF k parameter (for rrf strategy) |
 
 Search is hybrid: vectors in pgvector and BM25 keywords in PostgreSQL full-text search
-(llm4s `RAGConfig.withPgHybrid`), so the keyword index survives restarts.
+(llm4s `PgKeywordIndex`), so the keyword index survives restarts.
 
 ### Reranking
 

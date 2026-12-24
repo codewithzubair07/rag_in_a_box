@@ -273,7 +273,7 @@ register fake providers.
 ### 2. Pipeline Features
 
 `Llm4sPipeline.ragConfig` turns `AppConfig` into an llm4s `RAGConfig`: embeddings, chunking, top-k,
-fusion, system prompt, tracing, the PostgreSQL hybrid store (`withPgHybrid`), the permission-aware
+fusion, system prompt, tracing, the PostgreSQL stores on ragbox's own connection pool (`withVectorStore`, `withKeywordIndex`), the permission-aware
 `SearchIndex`, reranking (`withCohereReranking` / `withLLMReranking`) and query transformation
 (`withQueryTransformer(LLMQueryRewriter(...))`). That is the place to enable another llm4s
 `RAGConfig` option.
@@ -417,7 +417,7 @@ created by llm4s, not by the migrations.
 
 ### 8. Vector Store
 
-ragbox uses llm4s's PostgreSQL stores: `withPgHybrid` (pgvector plus PostgreSQL full-text) and
+ragbox uses llm4s's PostgreSQL stores: `PgVectorStore` (pgvector), `PgKeywordIndex` (PostgreSQL full-text) and
 llm4s's PostgreSQL `SearchIndex` with its collection and principal tables.
 llm4s supports other vector stores, but ragbox's registries, permissions and sync all assume
 PostgreSQL, so swapping the store means more than changing `Llm4sPipeline.ragConfig`.

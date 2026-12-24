@@ -423,8 +423,8 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 ## Persistence
 
 - **One HikariCP pool** (`db/ConnectionPool`) is shared by every component, including the llm4s
-  search index (`PgSearchIndex.fromDataSource`). Outside it are the document locks (a pool of their own), one connection for each ingestion run and one
-  for events, and the pool that llm4s opens in each pipeline of the `PipelinePool`, which only deletes use. `docs/production-deployment.md` (Connection Pooling) has the sum. Nothing holds a connection between operations;
+  search index (`PgSearchIndex.fromDataSource`) and the stores of each pipeline (`Llm4sPipeline.stores`), which only deletes use. Outside it are the
+  document locks (a pool of their own), one connection for each ingestion run and one for events. `docs/production-deployment.md` (Connection Pooling) has the sum. Nothing holds a connection between operations;
   `withConnection` / `withTransaction` run on the blocking pool.
 - **Flyway** (`db/Migrations`, `ragbox-core/src/main/resources/db/migration`) owns ragbox's schema.
   Databases created before Flyway are baselined at version 0 and brought up to date by the
