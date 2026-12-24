@@ -201,7 +201,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
 
   "OidcService.handleCallback" should {
 
-    "log a warning for an unknown state, without the full state" in {
+    "log a warning for an unknown state, without any of the state" in {
       withService { (_, service, _) =>
         LogCapture.of(classOf[OidcServiceImpl]).use { logs =>
           val state = "unknown-state-0123456789"
@@ -210,8 +210,8 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers with 
             messages <- logs.messages
           yield
             result shouldBe Left(OidcError.InvalidState("State not found or already used"))
-            messages should contain("Invalid or expired state: unknown-...")
-            messages.filter(_.contains(state)) shouldBe empty
+            messages should contain("OAuth callback with an invalid or expired state")
+            messages.filter(_.contains(state.take(4))) shouldBe empty
         }
       }
     }
