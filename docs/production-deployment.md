@@ -497,6 +497,8 @@ There is no bundled Grafana dashboard; useful alerts are:
 - `max by (source) (ragbox_ingestion_removals_held_back) > 0` - Removals wait for [an approval](guide/configuration.md#removal-limit)
 - `sum by (source) (increase(ragbox_ingestion_documents_total{result="failed"}[1h])) > 0` - Documents that could not be ingested
 - `max(ragbox_documents_oldest_waiting_seconds) > 900` - A document is stored but could not be indexed for 15 minutes, for example because the embedding provider is down, or because there are only [`api` servers](#server-roles)
+- `min(ragbox_index_matches_configuration{setting="embedding"}) == 0` for a day - The index was built with another embedding model than the configured one, and is [not rebuilt yet](guide/configuration.md#old-model). If the server cannot call the index's model, for example because its key was removed, **searches use keywords only and new documents wait, although the server reports that it is ready**
+- `increase(ragbox_queries_keyword_only_total[15m]) > 0` - Questions answered from keywords only, for this or another reason, such as an embedding provider that is down
 - `sum(rate(ragbox_queries_total{outcome="no_results"}[1h])) / sum(rate(ragbox_queries_total[1h])) > 0.2` - More queries without results; compare with your usual share
 - `sum(rate(ragbox_queries_total{outcome="error"}[5m])) / sum(rate(ragbox_queries_total[5m])) > 0.05` - Failing queries
 - `histogram_quantile(0.95, sum by (le) (rate(ragbox_query_stage_duration_seconds_bucket{stage="search"}[5m]))) > 1` - Slow search
