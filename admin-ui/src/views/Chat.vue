@@ -151,12 +151,9 @@ function toggleSidebar() {
       v-model="sidebarOpen"
       :width="280"
       :permanent="!mobile"
-      :rail="!mobile && !sidebarOpen"
-      :rail-width="56"
     >
       <div class="sidebar-header d-flex align-center pa-3">
         <v-btn
-          v-if="sidebarOpen"
           color="primary"
           variant="flat"
           block
@@ -165,21 +162,12 @@ function toggleSidebar() {
           <v-icon start>mdi-plus</v-icon>
           New Chat
         </v-btn>
-        <v-btn
-          v-else
-          icon
-          color="primary"
-          @click="handleNewChat"
-        >
-          <v-icon>mdi-plus</v-icon>
-          <v-tooltip activator="parent" location="right">New Chat</v-tooltip>
-        </v-btn>
       </div>
 
       <v-divider></v-divider>
 
       <!-- Sessions List -->
-      <v-list v-if="sidebarOpen" density="compact" nav class="sessions-list">
+      <v-list density="compact" nav class="sessions-list">
         <div v-if="chatStore.sessionsLoading" class="pa-4 text-center">
           <v-progress-circular indeterminate size="24"></v-progress-circular>
         </div>
@@ -252,21 +240,6 @@ function toggleSidebar() {
             </template>
           </v-list-item>
         </template>
-      </v-list>
-
-      <!-- Collapsed state icons -->
-      <v-list v-else density="compact" nav>
-        <v-list-item
-          v-for="session in chatStore.sessions.slice(0, 5)"
-          :key="session.id"
-          :active="chatStore.currentSession?.id === session.id"
-          @click="handleSelectSession(session)"
-        >
-          <v-icon size="small">mdi-chat-outline</v-icon>
-          <v-tooltip activator="parent" location="right">
-            {{ session.title || 'Untitled Chat' }}
-          </v-tooltip>
-        </v-list-item>
       </v-list>
     </v-navigation-drawer>
 
