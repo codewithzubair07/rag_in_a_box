@@ -168,6 +168,15 @@ for doc in docs:
 `result.indexed` is `False` if the server stored the document but could not index it yet, for example because the
 embedding provider is down. The server goes on trying, so you do not have to send it again.
 
+By default a call returns once the document is indexed. With `index_later=True`, `upload`, `upload_file`, `upsert` and
+`upsert_batch` return as soon as it is stored, and the server indexes it in the background:
+
+```python
+results = client.upsert_batch(docs, index_later=True)  # result.indexed is False for new and changed documents
+for doc in docs:
+    client.wait_until_indexed(doc.id)  # only if you need to know when they can be found
+```
+
 ## Sync and Prune
 
 After upserting all documents, you can prune orphaned documents. Pruning is scoped to one
@@ -208,11 +217,12 @@ client = RagBoxClient(base_url="http://localhost:8080", timeout=30, api_key=None
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `upload(content, filename, metadata, collection, readable_by)` | `POST /api/v1/documents` | Add a text document (server-assigned ID) |
-| `upload_file(file, filename, metadata, collection, readable_by)` | `POST /api/v1/documents/upload` | Upload a file (multipart) |
-| `upsert(doc: Document)` | `PUT /api/v1/documents/{id}` | Idempotent create/update |
-| `upsert_batch(docs)` | `PUT /api/v1/documents/{id}` | Upsert multiple documents |
+| `upload(content, filename, metadata, collection, readable_by, index_later)` | `POST /api/v1/documents` | Add a text document (server-assigned ID) |
+| `upload_file(file, filename, metadata, collection, readable_by, index_later)` | `POST /api/v1/documents/upload` | Upload a file (multipart) |
+| `upsert(doc: Document, index_later)` | `PUT /api/v1/documents/{id}` | Idempotent create/update |
+| `upsert_batch(docs, index_later)` | `PUT /api/v1/documents/{id}` | Upsert multiple documents |
 | `get_document(document_id)` | `GET /api/v1/documents/{id}` | A document's metadata |
+| `wait_until_indexed(document_id, timeout, poll_interval)` | `GET /api/v1/documents/{id}` | Ask until the document is searchable; `TimeoutError` after `timeout` seconds (default 300) |
 | `delete(document_id)` | `DELETE /api/v1/documents/{id}` | Delete a document |
 | `delete_batch(document_ids, dry_run)` | `DELETE /api/v1/documents` | Delete several documents |
 | `list_documents(page, page_size, collection, search)` | `GET /api/v1/documents` | One page of documents (`pageSize` default 50, max 500) |

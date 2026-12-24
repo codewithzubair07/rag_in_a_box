@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -344,6 +345,10 @@ def _sse_event(event: Optional[str], data_lines: List[str]) -> StreamEvent:
     return StreamEvent(event=event or "message", data=data)
 
 
+def _index_later(index_later: bool) -> Optional[Dict[str, str]]:
+    return {"indexLater": "true"} if index_later else None
+
+
 def _synced(doc: Dict[str, Any]) -> SyncedDocument:
     return SyncedDocument(
         id=doc["id"],
@@ -438,6 +443,7 @@ class RagBoxClient:
         metadata: Optional[Dict[str, str]] = None,
         collection: Optional[str] = None,
         readable_by: Optional[Sequence[str]] = None,
+        index_later: bool = False,
     ) -> Dict[str, Any]:
         """
         Add a text document (``POST /api/v1/documents``); the server assigns its ID.
@@ -451,6 +457,8 @@ class RagBoxClient:
             metadata: Optional metadata key-value pairs
             collection: Optional collection (default collection if omitted)
             readable_by: Optional principals allowed to read it
+            index_later: Do not wait until the document is indexed: the answer comes once it is stored, with
+                ``indexed`` False. See wait_until_indexed().
 
         Returns:
             ``{"documentId", "chunks", "message", "indexed"}``; ``indexed`` is False if the document is stored but
@@ -466,7 +474,7 @@ class RagBoxClient:
         if readable_by:
             data["readableBy"] = list(readable_by)
 
-        response = self._request("POST", "/api/v1/documents", json=data)
+        response = self._request("POST", "/api/v1/documents", json=data, params=_index_later(index_later))
         return response.json()
 
     def upload_file(
@@ -476,6 +484,7 @@ class RagBoxClient:
         metadata: Optional[Dict[str, str]] = None,
         collection: Optional[str] = None,
         readable_by: Optional[Sequence[str]] = None,
+        index_later: bool = False,
     ) -> Dict[str, Any]:
         """
         Upload a file (``POST /api/v1/documents/upload``, multipart/form-data).
@@ -489,6 +498,8 @@ class RagBoxClient:
             metadata: Optional metadata key-value pairs
             collection: Optional collection
             readable_by: Optional principals allowed to read it
+            index_later: Do not wait until the document is indexed: the answer comes once it is stored, with
+                ``indexed`` False. See wait_until_indexed().
 
         Returns:
             ``{"documentId", "chunks", "message", "indexed"}``; ``indexed`` is False if the document is stored but
@@ -514,10 +525,11 @@ class RagBoxClient:
         response = self._request(
             "POST", "/api/v1/documents/upload",
             files={"file": (filename, payload)}, data=form,
+            params=_index_later(index_later),
         )
         return response.json()
 
-    def upsert(self, doc: Document) -> UpsertResult:
+    def upsert(self, doc: Document, index_later: bool = False) -> UpsertResult:
         """
         Upsert a document (idempotent create/update, ``PUT /api/v1/documents/{id}``).
 
@@ -526,6 +538,8 @@ class RagBoxClient:
 
         Args:
             doc: Document to upsert
+            index_later: Do not wait until the document is indexed: the answer comes once it is stored, with
+                ``indexed`` False. See wait_until_indexed().
 
         Returns:
             UpsertResult with action taken ("created", "updated", "unchanged")
@@ -555,14 +569,15 @@ class RagBoxClient:
             data["source"] = self.source
 
         response = self._request(
-            "PUT", f"/api/v1/documents/{quote(doc.id, safe='')}", json=data
+            "PUT", f"/api/v1/documents/{quote(doc.id, safe='')}", json=data,
+            params=_index_later(index_later),
         )
         result = response.json()
 
         # Update local cache
         # An older server does not send it
         indexed = result.get("indexed", True)
-        # Sent again, a document that is not indexed yet is tried at once
+        # Sent again, a document that is not indexed yet is tried at once, or soon with index_later
         if indexed:
             self._pushed_docs[doc.id] = content_hash
         else:
@@ -576,9 +591,9 @@ class RagBoxClient:
             indexed=indexed,
         )
 
-    def upsert_batch(self, docs: Sequence[Document]) -> List[UpsertResult]:
-        """Upsert multiple documents, one request each."""
-        return [self.upsert(doc) for doc in docs]
+    def upsert_batch(self, docs: Sequence[Document], index_later: bool = False) -> List[UpsertResult]:
+        """Upsert multiple documents, one request each; ``index_later`` as for upsert()."""
+        return [self.upsert(doc, index_later=index_later) for doc in docs]
 
     def get_document(self, document_id: str) -> Dict[str, Any]:
         """
@@ -590,6 +605,35 @@ class RagBoxClient:
         """
         response = self._request("GET", f"/api/v1/documents/{quote(document_id, safe='')}")
         return response.json()
+
+    def wait_until_indexed(
+        self, document_id: str, timeout: float = 300, poll_interval: float = 2
+    ) -> Dict[str, Any]:
+        """
+        Wait until a stored document is searchable, by asking for it with get_document().
+
+        Args:
+            document_id: ID of the document
+            timeout: Give up after this many seconds. The server goes on trying.
+            poll_interval: Seconds between two requests
+
+        Returns:
+            What get_document() returns
+
+        Raises:
+            TimeoutError: If the document is still not indexed after ``timeout`` seconds
+            RagBoxError: As get_document(), such as 404 if the document was deleted or you may not read it
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            document = self.get_document(document_id)
+            # An older server does not send it
+            if document.get("indexed", True):
+                return document
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Document {document_id} is not indexed after {timeout} seconds")
+            time.sleep(min(poll_interval, remaining))
 
     def delete(self, document_id: str) -> None:
         """Delete a document by ID (``DELETE /api/v1/documents/{id}``)."""

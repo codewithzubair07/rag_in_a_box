@@ -8,13 +8,14 @@ import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.implicits._
+import org.http4s.multipart.{Multiparts, Part}
 import org.llm4s.error.RateLimitError
 import org.llm4s.rag.permissions._
-import org.llm4s.ragbox.auth.Principal
-import org.llm4s.ragbox.config.{AppConfig, DatabaseConfig}
+import org.llm4s.ragbox.auth.{Principal, TokenScope}
+import org.llm4s.ragbox.config.{AppConfig, DatabaseConfig, DocumentsConfig}
 import org.llm4s.ragbox.ingestion.{DirectorySourceConfig, IngestionConfig, IngestionService}
 import org.llm4s.ragbox.registry.DocumentEntry
-import org.llm4s.ragbox.routes.{IndexRoutes, IngestionRoutes}
+import org.llm4s.ragbox.routes.{DocumentRoutes, IndexRoutes, IngestionRoutes}
 import org.llm4s.ragbox.service.{DocumentIngestion, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture, TestAuth}
 import org.llm4s.ragbox.testkit.TestAuth.*
@@ -29,7 +30,7 @@ import scala.concurrent.duration._
 import scala.jdk.CollectionConverters._
 import scala.util.Using
 
-/** Sources only store their documents; the servers index them in the background, several at once (issue #175). */
+/** Sources, and clients that ask for it, only store their documents; the servers index them in the background, several at once (issue #175). */
 class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
   private val question = "electricity"
@@ -77,18 +78,30 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
 
     def call(principal: Principal, method: Method, path: String, body: Option[Json] = None): IO[(Status, Json)] =
       answer(IndexRoutes.routes(service), principal, method, path, body)
+
+    def documents(principal: Principal, method: Method, path: String, fields: (String, Json)*): IO[(Status, Json)] =
+      answer(DocumentRoutes.routes(service), principal, method, s"/api/v1/documents$path", Option.when(fields.nonEmpty)(Json.obj(fields*)))
+
+    def upload(principal: Principal, query: String, text: String, fields: (String, String)*): IO[(Status, Json)] =
+      Multiparts.forSync[IO].flatMap(_.multipart(
+        Part.fileData[IO]("file", "file.txt", fs2.Stream.emits(text.getBytes("UTF-8"))) +: fields.map((name, value) => Part.formData[IO](name, value)).toVector
+      )).flatMap(m => answer(DocumentRoutes.routes(service), principal,
+        Request[IO](Method.POST, Uri.unsafeFromString(s"/api/v1/documents/upload$query")).withEntity(m).withHeaders(m.headers)))
   }
 
   private def answer(routes: AuthedRoutes[Principal, IO], principal: Principal, method: Method, path: String, body: Option[Json] = None): IO[(Status, Json)] = {
     val request = Request[IO](method, Uri.unsafeFromString(path))
-    routes.asPrincipal(principal).orNotFound.run(body.fold(request)(request.withEntity(_)))
-      .flatMap(r => r.as[String].map(text => r.status -> io.circe.parser.parse(text).getOrElse(Json.Null)))
+    answer(routes, principal, body.fold(request)(request.withEntity(_)))
   }
 
-  private def withFixture(concurrent: Int = 4)(test: Fixture => IO[Any]): Unit = withContainers { pg =>
+  private def answer(routes: AuthedRoutes[Principal, IO], principal: Principal, request: Request[IO]): IO[(Status, Json)] =
+    routes.asPrincipal(principal).orNotFound.run(request)
+      .flatMap(r => r.as[String].map(text => r.status -> io.circe.parser.parse(text).getOrElse(Json.Null)))
+
+  private def withFixture(concurrent: Int = 4, maxTextMb: Int = DocumentsConfig.DefaultMaxTextMb)(test: Fixture => IO[Any]): Unit = withContainers { pg =>
     val db = freshDatabase(pg)
     val embeddings = FakeEmbeddings()
-    def configure(config: AppConfig) = config.copy(documents = config.documents.copy(maxConcurrentIndexing = concurrent))
+    def configure(config: AppConfig) = config.copy(documents = config.documents.copy(maxTextMb = maxTextMb, maxConcurrentIndexing = concurrent))
     ragService(db, embeddings, configure = configure)
       .use(service => createPublic(service, "team", "other") *> test(Fixture(service, embeddings, db)))
       .void.timeoutAndForget(2.minutes).unsafeRunSync()
@@ -322,6 +335,150 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       _ <- f.execute("UPDATE document_index SET next_attempt_at = now() WHERE attempts > 0")
       _ <- finishWaiting(f.service)
     } yield order.asScala.toList.take(12) shouldBe List("Wind", "Wind", "Wind", "Dam", "Wind", "Wind", "Wind", "Dam", "Wind", "Wind", "Dam", "Dam")
+  }
+
+  // ------------------------------------------------------------ requests that ask for it
+
+  private val (alice, bob) = (TestAuth.user("alice"), TestAuth.user("bob"))
+
+  private def state(answer: (Status, Json)): (Status, Option[String], Option[Boolean], Option[Int]) = {
+    val body = answer._2.hcursor
+    (answer._1, body.get[String]("action").toOption, body.get[Boolean]("indexed").toOption, body.get[Int]("chunks").toOption)
+  }
+
+  "A request with indexLater" should "be answered once the document is stored, at every endpoint, and others only once it is indexed" in withFixture(concurrent = 6) { f =>
+    val gate = Gate(f.embeddings, _.contains("gives"))
+    /** The three endpoints that write documents. */
+    def write(query: String, name: String): IO[List[(Status, Json)]] = List(
+      f.documents(alice, Method.POST, query, "content" -> s"Dam $name gives electricity.".asJson),
+      f.documents(alice, Method.PUT, s"/$name$query", "content" -> s"Wind $name gives electricity.".asJson),
+      f.upload(alice, query, s"Sun $name gives electricity.")
+    ).parSequence
+    for {
+      waitingForIt <- List(write("", "a"), write("?indexLater=false", "b")).parSequence.start
+      _ <- until(IO(gate.held == 6))
+      answers <- write("?indexLater=true", "c").timeout(20.seconds)
+      _ <- IO(answers.map(state) shouldBe List(None, Some("created"), None).map((Status.Accepted, _, Some(false), Some(0))))
+      _ <- IO(answers.flatMap(_._2.hcursor.get[String]("message").toOption).toSet shouldBe Set(DocumentIngestion.IndexedLater))
+      _ <- IO(gate.held shouldBe 6)
+      _ <- gate.open
+      indexed <- waitingForIt.joinWithNever
+      _ <- IO(indexed.flatten.map(state) shouldBe List.fill(2)(List(None, Some("created"), None)).flatten.map((Status.Created, _, Some(true), Some(1))))
+      _ <- f.waiting.map(_ shouldBe 3)
+      ids = answers.flatMap(_._2.hcursor.get[String]("documentId").toOption)
+      _ <- working(f.service)(ids.traverse_(id => until(f.documents(alice, Method.GET, s"/$id").map(_._2.hcursor.get[Boolean]("indexed") == Right(true)))))
+      found <- f.found()
+    } yield found should have size 9
+  }
+
+  it should "be refused at once, and store nothing, for whatever others are refused" in withFixture(maxTextMb = 1) { f =>
+    val text = "content" -> "Dam gives electricity.".asJson
+    val tooLong = "a" * (1024 * 1024 + 1)
+    val reader = TestAuth.token(Set(TokenScope.DocumentsRead))
+    val restricted = TestAuth.token(Set(TokenScope.DocumentsWrite), Some(Set("team")))
+    def refused(query: String): IO[List[Status]] = List(
+      f.documents(alice, Method.POST, query, "content" -> "".asJson),
+      f.documents(alice, Method.POST, query, "content" -> tooLong.asJson),
+      f.documents(alice, Method.PUT, s"/new$query", "content" -> tooLong.asJson),
+      f.upload(alice, query, tooLong),
+      f.documents(TestAuth.Admin, Method.POST, query, text, "collection" -> "none".asJson),
+      f.documents(TestAuth.Admin, Method.PUT, s"/new$query", text, "collection" -> "none".asJson),
+      f.upload(TestAuth.Admin, query, "Dam", "collection" -> "none"),
+      f.documents(reader, Method.POST, query, text),
+      f.documents(reader, Method.PUT, s"/new$query", text),
+      f.upload(reader, query, "Dam"),
+      f.documents(restricted, Method.POST, query, text, "collection" -> "other".asJson),
+      f.documents(restricted, Method.PUT, s"/new$query", text, "collection" -> "other".asJson),
+      f.upload(restricted, query, "Dam", "collection" -> "other"),
+      // Exists, and bob may not read it
+      f.documents(bob, Method.PUT, s"/hers$query", text)
+    ).traverse(_.map(_._1))
+    for {
+      _ <- f.documents(alice, Method.PUT, "/hers", text, "readableBy" -> Seq("user:alice").asJson)
+      later <- refused("?indexLater=true")
+      _ <- IO(later shouldBe List.fill(7)(Status.BadRequest) ++ List.fill(7)(Status.Forbidden))
+      _ <- refused("").map(_ shouldBe later)
+      unclear <- List(f.documents(alice, Method.POST, "?indexLater=maybe", text), f.documents(alice, Method.PUT, "/new?indexLater=maybe", text),
+        f.upload(alice, "?indexLater=maybe", "Dam")).sequence
+      _ <- IO(unclear.map(_._1).toSet shouldBe Set(Status.BadRequest))
+      ids <- f.service.getDocumentRegistry.listIds()
+    } yield ids shouldBe List("hers")
+  }
+
+  it should "take access away at once, before the document is indexed" in withFixture() { f =>
+    def finds(who: Principal, pattern: String = "*") = f.service.searchAs(who, question, pattern, None).map(_.results.map(_.content).toSet)
+    def put(text: String, collection: String, readers: String*) =
+      f.documents(TestAuth.Admin, Method.PUT, "/doc?indexLater=true", "content" -> text.asJson, "collection" -> collection.asJson, "readableBy" -> readers.asJson)
+        .map(state(_)._1 shouldBe Status.Accepted)
+    val vectors = f.rows(s"SELECT content FROM ${f.db.tableName}")
+    for {
+      _ <- put("Dam gives electricity.", "team", "user:alice", "user:bob") *> finishWaiting(f.service)
+      _ <- (finds(alice), finds(bob)).tupled.map(_ shouldBe (Set("Dam gives electricity."), Set("Dam gives electricity.")))
+      // From here on nothing is indexed until the end
+      _ <- put("Wind gives electricity.", "team", "user:alice")
+      _ <- (finds(bob), vectors, f.documents(bob, Method.GET, "/doc").map(_._1)).tupled.map(_ shouldBe (Set(), Nil, Status.NotFound))
+      _ <- finishWaiting(f.service) *> finds(alice, "team").map(_ shouldBe Set("Wind gives electricity."))
+      _ <- put("Wind gives electricity.", "other", "user:alice")
+      _ <- (finds(alice, "team"), vectors).tupled.map(_ shouldBe (Set(), Nil))
+      _ <- finishWaiting(f.service)
+      moved <- finds(alice, "other")
+    } yield moved shouldBe Set("Wind gives electricity.")
+  }
+
+  it should "let whoever may read the document see whether it is indexed, and nobody else that it exists" in withFixture() { f =>
+    def shown(who: Principal) = f.documents(who, Method.GET, "/doc").map { case (status, body) =>
+      val fields = body.hcursor
+      (status, fields.get[Boolean]("indexed").toOption, fields.get[String]("waitingSince").isRight, fields.get[String]("indexingError").toOption)
+    }
+    for {
+      sent <- f.documents(alice, Method.PUT, "/doc?indexLater=true", "content" -> "Dam gives electricity.".asJson, "readableBy" -> Seq("user:alice").asJson)
+      _ <- IO(sent._1 shouldBe Status.Accepted)
+      _ <- shown(alice).map(_ shouldBe (Status.Ok, Some(false), true, None))
+      _ <- IO { f.embeddings.failing = true }
+      _ <- working(f.service)(until(shown(TestAuth.Admin).map(_._4.contains("EmbeddingError"))))
+      _ <- shown(alice).map(_ shouldBe (Status.Ok, Some(false), true, None))
+      hidden <- f.documents(bob, Method.GET, "/doc")
+      missing <- f.documents(bob, Method.GET, "/none")
+      _ <- IO(hidden._2.noSpaces.replace("doc ", "none ") shouldBe missing._2.noSpaces)
+      _ <- IO((hidden._1, missing._1) shouldBe (Status.NotFound, Status.NotFound))
+      _ <- IO { f.embeddings.failing = false }
+      _ <- f.execute("UPDATE document_index SET next_attempt_at = now()") *> finishWaiting(f.service)
+      done <- shown(alice)
+    } yield done shouldBe (Status.Ok, Some(true), false, None)
+  }
+
+  it should "never index the document itself if it is sent again, but have it tried at once" in withFixture() { f =>
+    val gate = Gate(f.embeddings, _.startsWith("Dam"))
+    def put(query: String) = f.documents(alice, Method.PUT, s"/doc$query", "content" -> "Dam gives electricity.".asJson).timeout(20.seconds).map(state)
+    val waits = (Status.Accepted, Some("unchanged"), Some(false), Some(0))
+    val due = f.service.getDocumentRegistry.due(1, 10)
+    for {
+      _ <- put("?indexLater=true").map(_ shouldBe waits.copy(_2 = Some("created")))
+      _ <- put("?indexLater=true").map(_ shouldBe waits)
+      _ <- IO(gate.seen shouldBe Nil)
+      // As after a failure
+      _ <- f.execute("UPDATE document_index SET next_attempt_at = now() + interval '1 hour'")
+      _ <- due.map(_ shouldBe Nil)
+      _ <- put("?indexLater=true").map(_ shouldBe waits)
+      _ <- due.map(_ shouldBe List("doc"))
+      _ <- working(f.service)(for {
+        _ <- until(IO(gate.held == 1))
+        _ <- put("?indexLater=true").map(_ shouldBe waits)
+        _ <- gate.open *> until(f.waiting.map(_ == 0))
+      } yield ())
+      _ <- List("?indexLater=true", "").traverse_(put(_).map(_ shouldBe (Status.Ok, Some("unchanged"), Some(true), Some(1))))
+    } yield gate.seen should have size 1
+  }
+
+  it should "come before documents of a source's run, also for one that a run stored" in withFixture(concurrent = 1) { f =>
+    val order = new ConcurrentLinkedQueue[String]
+    def put(id: String, text: String) = f.documents(TestAuth.Admin, Method.PUT, s"/$id?indexLater=true", "content" -> text.asJson).map(state(_)._1 shouldBe Status.Accepted)
+    for {
+      _ <- f.dams(9)
+      _ <- put("wind-1", "Wind 1 gives electricity.") *> put("dam-9", "Dam 9 gives electricity.") *> put("wind-2", "Wind 2 gives electricity.")
+      _ <- IO { f.embeddings.failingOn = text => { order.add(text.stripSuffix(" gives electricity.")); false } }
+      _ <- finishWaiting(f.service)
+    } yield order.asScala.toList.take(5) shouldBe List("Wind 1", "Dam 9", "Wind 2", "Dam 1", "Dam 2")
   }
 
   // ------------------------------------------------------------ rate limits

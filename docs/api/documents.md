@@ -29,6 +29,12 @@ POST /api/v1/documents
 
 **Auth:** Authenticated; access tokens need `documents:write`. Non-admin callers must be allowed to use the target collection (tokens: their collection restriction; users: collections they can query).
 
+### Query Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `indexLater` | `false` | With `true` the answer comes as soon as the document is stored; see [Index Later](#index-later) |
+
 ### Request Body
 
 | Field | Type | Required | Description |
@@ -83,19 +89,48 @@ names such a collection, the answer is `400`.
 #### Stored, but not searchable yet {#not-indexed}
 
 The server stores the document first and then indexes it. If indexing fails, for example because the
-embedding provider is down, the document is accepted all the same: the status is `202`, `indexed` is `false` and
-`chunks` is 0. **Do not send it again.** The server goes on trying, less often the longer it fails, and
-`indexed` in [Get Document](#get) becomes `true` when it is done.
+embedding provider is down, or if the request asks to [index later](#index-later), the document is accepted all the same: the status is
+`202`, `indexed` is `false` and `chunks` is 0. **Do not send it again.** The server indexes it later. It goes on trying, less often the
+longer it fails, and `indexed` in [Get Document](#get) becomes `true` when it is done.
 
 - Until then, a search can still find the **previous version**, for callers who may read both that version and the new one.
   After a move to another collection, or if readers were taken away, it finds neither version.
 - Sending the same document again tries at once. It answers `200` with the action `unchanged` if that works, and else `202`. It is also `202` if the server is
-  indexing the document in the background at this moment.
+  indexing the document in the background at this moment, or if you send it with `indexLater=true`: then the background tries at once.
 - If the provider limits the rate, the document waits without an `indexingError`, as it has not failed.
 - What is wrong with the request (invalid fields, an unknown collection, a text that is too long) is refused with
   `400` before anything is stored.
 - A document that the embedding provider refuses every time is kept too, and tried a few times a day.
   Administrators see the reason in `indexingError`.
+
+#### Index Later {#index-later}
+
+By default the answer comes after indexing. With `?indexLater=true` it comes as soon as the document is stored, and the server
+indexes the document in the background. [Upload Document](#upload), [Upload File](#upload-file) and [Upsert Document](#upsert) take it.
+
+```bash
+curl -X PUT "http://localhost:8080/api/v1/documents/my-doc-001?indexLater=true" \
+  -H "Content-Type: application/json" \
+  -d '{"content": "Updated document content..."}'
+```
+
+```json
+{
+  "documentId": "my-doc-001",
+  "chunks": 0,
+  "action": "updated",
+  "message": "Stored, but not searchable yet: it is indexed in the background",
+  "indexed": false
+}
+```
+
+- The status is `202`. An upsert of an unchanged document that is indexed already answers `200` as usual.
+- To know when the document can be found, ask for it with [Get Document](#get) every few seconds until `indexed` is `true`. The caller must be
+  allowed to read the document; access tokens need `documents:read`.
+- The server looks for waiting documents every 5 seconds when it has nothing to do. These documents come before those of ingestion runs. It can take longer
+  if many documents wait, or if the embedding provider is down.
+- Everything that is refused without `indexLater` is refused in the same way, before anything is stored.
+- Taking readers away and moving to another collection take effect at once, before the document is indexed.
 
 ---
 
@@ -111,6 +146,12 @@ Upload a file as `multipart/form-data`. Its text is extracted with llm4s's
 `TikaDocumentExtractor`: PDF, DOCX, HTML, Markdown, JSON, XML, CSV and plain text are supported
 (not `.doc`, `.pptx`, `.xlsx` or scanned PDFs); the document is then ingested exactly like
 [Upload Document](#upload).
+
+### Query Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `indexLater` | `false` | With `true` the answer comes as soon as the document is stored; see [Index Later](#index-later) |
 
 ### Form Fields
 
@@ -156,6 +197,12 @@ PUT /api/v1/documents/:id
 | Parameter | Description |
 |-----------|-------------|
 | `id` | Document ID (string) |
+
+### Query Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `indexLater` | `false` | With `true` the answer comes as soon as the document is stored; see [Index Later](#index-later) |
 
 ### Request Body
 

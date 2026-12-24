@@ -119,6 +119,9 @@ Treat `202` as success. The server has stored the document and
 [indexes it later](/api/documents#not-indexed), for example when the embedding provider works again. From then on its hash
 counts as the stored one, so the next sync finds it unchanged. Send a document again only after an error status.
 
+Add `?indexLater=true` if you do not want to wait for the embedding of each document: the answer comes as soon as the
+document is stored. See [Index Later](/api/documents#index-later).
+
 `source` names your ingester (default `api`): the prune below only removes documents of that
 source. Use the same `source` on every upsert and on `POST /sync`, and one per ingester. It may
 not be the name of a configured ingestion source (or `api:url` / `api:directory:*`): that is a

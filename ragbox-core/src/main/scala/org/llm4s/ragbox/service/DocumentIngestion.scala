@@ -43,7 +43,7 @@ import scala.util.Using
  * metadata, collection, readers, hash and a new revision. From then on that is the document. The request goes on to
  * index it, from what was stored: the vectors, the chunk store, and last the record that this revision is indexed. If
  * that fails or stops anywhere, the document waits, and [[indexWaiting]] indexes it later, on any server. A source's run
- * only stores its documents, and leaves all of them to [[indexWaiting]]. Deleting is the same the other way round: the entry and
+ * only stores its documents, and leaves all of them to [[indexWaiting]], and so does a request that asks for it. Deleting is the same the other way round: the entry and
  * the text go first, then the vectors and chunks, at once also in a run.
  *
  * '''Several indexes.''' While an index is rebuilt ([[IndexRebuild]]), and after the switch, there is more than one. A request only
@@ -192,7 +192,7 @@ final class DocumentIngestion(
     outdated: Map[String, String] => Boolean = _ => false
   ): IO[DocumentUpsertResponse] =
     upsertWithPermissions(
-      metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata, sourceId = Some(sourceId), outdated = outdated, fromRun = true
+      metadata.getOrElse("collection", DefaultCollection), documentId, content, metadata, sourceId = Some(sourceId), outdated = outdated, fromRun = true, indexLater = true
     )
 
   /** IDs of the documents an ingestion source owns. */
@@ -260,27 +260,29 @@ final class DocumentIngestion(
    * @param collectionPath collection for the document; [[RAGService.DefaultCollection]] for
    *                       documents that name none
    * @param readableBy     principals who can read it (empty: inherit from the collection)
+   * @param indexLater     see [[upsertWithPermissions]]
    */
   def ingestWithPermissions(
     collectionPath: String,
     documentId: String,
     content: String,
     metadata: Map[String, String] = Map.empty,
-    readableBy: Set[PrincipalId] = Set.empty
+    readableBy: Set[PrincipalId] = Set.empty,
+    indexLater: Boolean = false
   ): IO[DocumentUploadResponse] =
     checkTextSize(content) *> documentLock.withLock(documentId) {
       DocumentIngestion.parsePath(collectionPath).flatMap { path =>
-        storeAndIndex(path, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None, fromRun = false).map { indexed =>
-          DocumentUploadResponse(documentId, indexed.getOrElse(0), ingested(path, indexed), indexed.isDefined)
+        storeAndIndex(path, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None, fromRun = false, indexLater).map { indexed =>
+          DocumentUploadResponse(documentId, indexed.getOrElse(0), ingested(path, indexed, indexLater), indexed.isDefined)
         }
       }
     }
 
-  private def ingested(path: CollectionPath, indexed: Option[Int]): String =
-    indexed.fold(DocumentIngestion.NotIndexed)(chunks => s"Successfully indexed $chunks chunks in ${path.value}")
+  private def ingested(path: CollectionPath, indexed: Option[Int], indexLater: Boolean): String =
+    indexed.fold(if (indexLater) DocumentIngestion.IndexedLater else DocumentIngestion.NotIndexed)(chunks => s"Successfully indexed $chunks chunks in ${path.value}")
 
   /**
-   * Store a document in the collection `path`, and index it, unless a source's run stores it.
+   * Store a document in the collection `path`, and index it, unless that is left for later.
    *
    * @return how many chunks were indexed, or `None` if the document waits
    */
@@ -292,7 +294,8 @@ final class DocumentIngestion(
     readableBy: Set[PrincipalId],
     contentHash: String,
     sourceId: Option[String],
-    fromRun: Boolean
+    fromRun: Boolean,
+    indexLater: Boolean
   ): IO[Option[Int]] = {
     // The registry records documents in the default collection with no collection, which is
     // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
@@ -306,7 +309,7 @@ final class DocumentIngestion(
       stored <- documentRegistry.store(DocumentEntry(
         documentId, contentHash, chunkCount = 0, metadata ++ collection.map("collection" -> _), collection, now, now, readableBy.map(_.value), sourceId
       ), content, fromRun = fromRun)
-      indexed <- if (fromRun) leaveForLater(documentId).as(None) else indexOrWait(stored)
+      indexed <- if (indexLater) leaveForLater(documentId).as(None) else indexOrWait(stored)
     } yield indexed
   }
 
@@ -522,12 +525,13 @@ final class DocumentIngestion(
    * The document is unchanged - and not re-indexed - only when its content hash, collection and
    * access list all match the registry. Otherwise it is re-ingested, which replaces it in
    * whichever collection holds it (see [[index]]). A client that provides the hash
-   * vouches that it changes with the content. An unchanged document that waits is indexed now, unless a server
-   * does so already.
+   * vouches that it changes with the content. An unchanged document that waits is indexed now, or due at
+   * once with `indexLater`, unless a server indexes it already.
    *
    * @param sourceId the ingestion source upserting the document, recorded as its owner
    * @param outdated see [[upsertSourceDocument]]
-   * @param fromRun  whether a source's run writes it: then it is only stored, and [[indexWaiting]] indexes it
+   * @param fromRun  whether a source's run writes it: then it lets changes through the API pass
+   * @param indexLater whether it is only stored, and [[indexWaiting]] indexes it
    */
   def upsertWithPermissions(
     collectionPath: String,
@@ -539,7 +543,8 @@ final class DocumentIngestion(
     sourceId: Option[String] = None,
     check: DocumentCheck = DocumentCheck.none,
     outdated: Map[String, String] => Boolean = _ => false,
-    fromRun: Boolean = false
+    fromRun: Boolean = false,
+    indexLater: Boolean = false
   ): IO[DocumentUpsertResponse] = {
     val contentHash = providedHash.getOrElse(DocumentIngestion.contentHash(content))
 
@@ -549,10 +554,13 @@ final class DocumentIngestion(
       val owned = existing.copy(sourceId = sourceId.orElse(existing.sourceId))
       val waits = existing.waitingSince.isDefined
       for {
+        claimed <- if (waits && !fromRun) pipelines.active.flatMap(on => documentRegistry.claimed(on.id, documentId)) else IO.pure(false)
+        later = waits && (indexLater || claimed)
+        // Stored again, it is due at once, and before what the runs stored
+        first = later && !claimed && !fromRun
         // One that an earlier version wrote may have no text yet
-        _ <- if (existing.textStored) IO.unlessA(owned == existing)(documentRegistry.put(owned))
+        _ <- if (existing.textStored && !first) IO.unlessA(owned == existing)(documentRegistry.put(owned))
           else documentRegistry.store(owned, content, indexed = !waits, fromRun = fromRun)
-        later <- if (!waits || fromRun) IO.pure(waits) else pipelines.active.flatMap(on => documentRegistry.claimed(on.id, documentId))
         indexed <- if (!waits) IO.pure(Some(existing.chunkCount)) else if (later) IO.none
           else documentRegistry.stored(documentId).flatMap(_.flatTraverse(indexOrWait))
       } yield DocumentUpsertResponse(
@@ -574,10 +582,10 @@ final class DocumentIngestion(
 
         case (path, existing) =>
           // Register the caller's hash, so the next upsert with the same hash is unchanged
-          storeAndIndex(path, documentId, content, metadata, readableBy, contentHash, sourceId, fromRun).map { indexed =>
+          storeAndIndex(path, documentId, content, metadata, readableBy, contentHash, sourceId, fromRun, indexLater).map { indexed =>
             DocumentUpsertResponse(
               documentId, indexed.getOrElse(0), if (existing.isDefined) "updated" else "created",
-              if (fromRun) DocumentIngestion.IndexedLater else ingested(path, indexed), indexed.isDefined
+              ingested(path, indexed, indexLater), indexed.isDefined
             )
           }
       }

@@ -183,10 +183,11 @@ class RAGService(
     content: String,
     metadata: Map[String, String],
     collection: Option[String],
-    readableBy: Option[Seq[String]]
+    readableBy: Option[Seq[String]],
+    indexLater: Boolean = false
   ): IO[DocumentUploadResponse] =
     RAGService.resolvePrincipals(readableBy.getOrElse(Nil), principals).flatMap { readers =>
-      ingestWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers)
+      ingestWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, indexLater)
     }
 
   /**
@@ -201,10 +202,11 @@ class RAGService(
     readableBy: Option[Seq[String]],
     providedHash: Option[String],
     sourceId: Option[String] = None,
-    check: DocumentCheck = DocumentCheck.none
+    check: DocumentCheck = DocumentCheck.none,
+    indexLater: Boolean = false
   ): IO[DocumentUpsertResponse] =
     RAGService.resolvePrincipals(readableBy.getOrElse(Nil), principals).flatMap { readers =>
-      upsertWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, providedHash, sourceId, check)
+      upsertWithPermissions(collection.getOrElse(RAGService.DefaultCollection), documentId, content, metadata, readers, providedHash, sourceId, check, indexLater)
     }
 
   // ============================================================
@@ -262,9 +264,10 @@ class RAGService(
     documentId: String,
     content: String,
     metadata: Map[String, String] = Map.empty,
-    readableBy: Set[PrincipalId] = Set.empty
+    readableBy: Set[PrincipalId] = Set.empty,
+    indexLater: Boolean = false
   ): IO[DocumentUploadResponse] =
-    documents.ingestWithPermissions(collectionPath, documentId, content, metadata, readableBy)
+    documents.ingestWithPermissions(collectionPath, documentId, content, metadata, readableBy, indexLater)
 
   def upsertWithPermissions(
     collectionPath: String,
@@ -274,9 +277,10 @@ class RAGService(
     readableBy: Set[PrincipalId] = Set.empty,
     providedHash: Option[String] = None,
     sourceId: Option[String] = None,
-    check: DocumentCheck = DocumentCheck.none
+    check: DocumentCheck = DocumentCheck.none,
+    indexLater: Boolean = false
   ): IO[DocumentUpsertResponse] =
-    documents.upsertWithPermissions(collectionPath, documentId, content, metadata, readableBy, providedHash, sourceId, check)
+    documents.upsertWithPermissions(collectionPath, documentId, content, metadata, readableBy, providedHash, sourceId, check, indexLater = indexLater)
 
   def ensureDefaultCollection: IO[Long] = documents.ensureDefaultCollection
 
