@@ -1,6 +1,3 @@
-{{- if and .Values.worker.enabled (eq (.Values.image.tag | default .Chart.AppVersion) "0c8cfdb") }}
-{{- fail "worker.enabled needs a newer image than the chart's default 0c8cfdb, which ignores SERVER_ROLE: its worker would be a full server. Set image.tag to a version with server roles" }}
-{{- end }}
 {{- range $component := ternary (list "api" "worker") (list "api") .Values.worker.enabled }}
 {{- $worker := eq $component "worker" }}
 {{- with $ }}

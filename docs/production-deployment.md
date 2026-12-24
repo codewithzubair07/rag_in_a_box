@@ -635,10 +635,27 @@ See [troubleshooting.md](troubleshooting.md) for common issues and solutions.
 
 ## Upgrading
 
+### From the image `0c8cfdb` {#from-0c8cfdb}
+
+The Helm chart 0.5.0 and the Kubernetes manifests used this image by default. Users, documents, collections and permissions stay, and search
+works during and after the upgrade. Back up the database first. The first new server migrates it. What to know:
+
+- **Leave the embedding model and its dimensions as they are** in this step: [the server now remembers them](#index-record).
+- **The database now stores the text of every document**: see [what that means](#document-text). Documents from before the upgrade have no text until they are
+  written again. They are found as before, but [a rebuild of the index](#index-rebuild) needs their texts.
+- **A client can get `202`** for a document that is [stored but not indexed yet](#stored-first).
+- **A finished ingestion run no longer means that its documents are found**: they are [indexed in the background](#background-indexing).
+- **Schedules** [belong to each source](#source-schedules), and the [run history](#run-history) starts empty.
+- **Sign-in with OAuth**: the Helm chart and the manifests [no longer set `OAUTH_SESSION_STORAGE`](#shared-state). Do you use the new ones with an older image
+  of your own? Then set it yourself, as said there.
+- **To go back**, first wait until [no document waits](#stored-first). Then `helm rollback` works, also on the migrated database, unless you have rebuilt the
+  index and [removed the first one](#index-rebuild). With OAuth, everyone signs in again.
+- **Separate workers**: first upgrade, then [turn them on](#server-roles).
+
 ### From the image `9e5427d` {#from-9e5427d}
 
 The Helm chart and the Kubernetes manifests used this image by default until December 2026. Before you
-upgrade from it, also check these settings:
+upgrade from it, also read the notes [for `0c8cfdb`](#from-0c8cfdb), and check these settings:
 
 - **`ADMIN_PASSWORD`** (Helm: `secrets.security.adminPassword`) must have 12 characters or more, and must not
   be a placeholder from the examples; the same goes for `JWT_SECRET`, with 32 characters. Otherwise the server
@@ -754,10 +771,12 @@ server still indexes its documents itself, and old servers still count a rate li
 
 **Sign-in sessions (`AUTH_MODE=oauth`) are always in the database.** Before, they were in each server's memory unless `OAUTH_SESSION_STORAGE=postgres` was set.
 
-- **With `OAUTH_SESSION_STORAGE=postgres`**, which the Helm chart sets by default, everyone stays signed in, apart from the time when both versions run (see below).
+- **With `OAUTH_SESSION_STORAGE=postgres`**, which the Helm chart set by default, everyone stays signed in, apart from the time when both versions run (see below).
 - **Otherwise everyone signs in once more** after the upgrade, as after every restart before. From then on, sessions survive restarts.
 - **`OAUTH_SESSION_STORAGE` has no effect on the new version.** Remove it only once all servers run the new version, as older ones need it. The server still starts
-  with any value, and says so in the log unless it is `postgres`. The Helm chart always sets `postgres`, so `config.auth.oauth.sessionStorage` can go from your values at once.
+  with any value, and says so in the log unless it is `postgres`.
+- **The Helm chart (from 0.6.0) and the manifests no longer set it**, and `config.auth.oauth.sessionStorage` has no effect. If you use them with an older image
+  of your own and several replicas, set `OAUTH_SESSION_STORAGE: postgres` yourself, with `extraEnv` or in `configmap.yaml`. Without it, sign-in fails now and then.
 - **Session ids are stored as hashes.** The migration replaces those of existing sessions; the browsers keep theirs.
 - **The database now has these sessions:** user id, e-mail address, name and groups of everyone who is signed in. Protect it and its backups accordingly.
 - **To end all sessions**, run `DELETE FROM oauth_sessions;`. A restart no longer does it.
@@ -917,9 +936,10 @@ embedding provider is down, the server keeps the document and goes on trying. Yo
   - an old server cannot repair its own interrupted update of a document that a new one wrote: the
     document keeps its narrower access until it is sent again
   - after going back, nothing indexes the documents that wait. Before you do, wait until `ragbox_documents_waiting` is 0,
-    or send those documents again with another content hash
+    or send those documents again with another content hash. In that case send them once more after the next upgrade: until then, the
+    new version does not find them
 
-### The text of each document is stored
+### The text of each document is stored {#document-text}
 
 From this version on, the database holds the [full text of every document](#stored-texts). Read what that
 means for encryption, backups and disk use before you upgrade. There is nothing to set, and answers of

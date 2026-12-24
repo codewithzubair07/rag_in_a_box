@@ -91,8 +91,8 @@ resources:
 # Separate servers for background work: indexing waiting documents and the ingestion schedules. The others then
 # only serve the API and the admin UI. See docs/guide/helm-deployment.md.
 worker:
-  # -- Deploy workers. Needs an image.tag that knows server roles (SERVER_ROLE): the default one does not, and is
-  # refused. An older one of your own would run as a full server
+  # -- Deploy workers. An older image.tag of your own that does not know server roles (SERVER_ROLE) would run as
+  # full servers
   enabled: false
   # -- Number of workers. They share the work; autoscaling does not apply to them
   replicaCount: 1

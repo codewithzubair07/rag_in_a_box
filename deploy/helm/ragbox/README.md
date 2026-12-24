@@ -62,7 +62,7 @@ See [values.yaml](values.yaml) for the full list of configurable parameters.
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `replicaCount` | Number of API replicas | `2` |
-| `worker.enabled` | Separate [workers](../../../docs/guide/helm-deployment.md#workers) for indexing and ingestion schedules; needs a newer `image.tag` than the default | `false` |
+| `worker.enabled` | Separate [workers](../../../docs/guide/helm-deployment.md#workers) for indexing and ingestion schedules | `false` |
 | `worker.replicaCount` / `worker.resources` | Number of workers, and their resources (empty: `resources`) | `1` / `{}` |
 | `image.repository` | Container image | `ghcr.io/llm4s/rag_in_a_box` |
 | `image.tag` | Image tag | `Chart.AppVersion` (a published commit-SHA tag) |
@@ -287,8 +287,10 @@ helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 
 The bundled PostgreSQL is now version 18. It does not start on the volume of an older version: first
 [move the data](../../../docs/production-deployment.md#postgres-18), or stay on 15 with
-`postgresql.image.tag: pg15`. If you come from the image `9e5427d`, also
-[check these settings](../../../docs/production-deployment.md#from-9e5427d).
+`postgresql.image.tag: pg15`.
+
+Before you upgrade, read the notes for the image you come from: [`0c8cfdb`](../../../docs/production-deployment.md#from-0c8cfdb)
+(chart 0.5.0) or [`9e5427d`](../../../docs/production-deployment.md#from-9e5427d) (chart 0.4.0).
 
 ## Uninstalling
 
