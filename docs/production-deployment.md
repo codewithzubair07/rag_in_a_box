@@ -651,6 +651,7 @@ works during and after the upgrade. Back up the database first. The first new se
 - **To go back**, first wait until [no document waits](#stored-first). Then `helm rollback` works, also on the migrated database, unless you have rebuilt the
   index and [removed the first one](#index-rebuild). With OAuth, everyone signs in again.
 - **Separate workers**: first upgrade, then [turn them on](#server-roles).
+- **Kubernetes manifests**: [delete the Deployment of PostgreSQL](#postgres-statefulset) before you apply the new `postgres.yaml`.
 
 ### From the image `9e5427d` {#from-9e5427d}
 
@@ -672,7 +673,7 @@ are incompatible with server`, the server does not start, and the data is not ch
 the data as below, or stay on 15 for now. An external database is not affected.
 
 **Stay on 15.** Compose: set the image to `pgvector/pgvector:pg15`. Helm: set `postgresql.image.tag: pg15`.
-Kubernetes manifests: set the image in `postgres.yaml`. Nothing else changes.
+Kubernetes manifests: set the image in `postgres.yaml`, and [delete the old Deployment](#postgres-statefulset).
 
 In the steps below, stop if a command fails. The commands use the default user `rag` and database `ragdb`.
 Rebuilding the vector index makes the restore of a large database slow.
@@ -738,7 +739,22 @@ helm upgrade ragbox ./deploy/helm/ragbox -f my-values.yaml
 When you have checked the result, delete the old volume (`$PV`).
 
 **Kubernetes manifests**: the same steps with `-n ragbox`, the deployments `ragbox-api` and `ragbox-postgres`,
-and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`.
+and the claim `ragbox-postgres-pvc`. In step 3 apply `postgres.yaml`, in step 4 `api.yaml`. The new PostgreSQL is a StatefulSet, with the pod `ragbox-postgres-0`.
+
+### Kubernetes manifests: PostgreSQL is a StatefulSet {#postgres-statefulset}
+
+It was a Deployment. If its pod was deleted, Kubernetes could start a new one while the old one still used the same volume, which can damage
+the data. The Helm chart always had a StatefulSet and is not affected. If you use the manifests, delete the Deployment, and then apply the new file:
+
+```bash
+kubectl delete deployment ragbox-postgres -n ragbox
+kubectl apply -f deploy/kubernetes/postgres.yaml
+kubectl rollout status statefulset/ragbox-postgres -n ragbox
+```
+
+The data stays, as it is in the claim `ragbox-postgres-pvc`: do not delete that. The server cannot answer until the new pod is ready.
+If you forget to delete the Deployment, the new pod does not start and the old PostgreSQL goes on, except on storage that several nodes can use at once, such as NFS. Your volume must still have the data of
+the same PostgreSQL version: [15 to 18](#postgres-18) needs its own steps.
 
 ### Ingestion runs store, and the servers index in the background {#background-indexing}
 

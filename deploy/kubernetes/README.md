@@ -42,8 +42,8 @@ PostgreSQL is now version 18, and does not start on the volume of an older versi
 Before you upgrade, read the notes for the image you come from: [`0c8cfdb`](../../docs/production-deployment.md#from-0c8cfdb)
 or [`9e5427d`](../../docs/production-deployment.md#from-9e5427d).
 
-To restart PostgreSQL, use `kubectl rollout restart deployment/ragbox-postgres -n ragbox`. Do not delete its pod: Kubernetes can then
-start the new one while the old one still uses the same volume.
+PostgreSQL is now a StatefulSet, so that two never run on the same volume. If yours is still a Deployment,
+[delete that first](../../docs/production-deployment.md#postgres-statefulset). The data stays.
 
 ## Files
 
@@ -52,7 +52,7 @@ start the new one while the old one still uses the same volume.
 | `namespace.yaml` | Creates the ragbox namespace |
 | `configmap.yaml` | Non-sensitive configuration |
 | `secret.yaml` | Template for secrets (don't commit with real values) |
-| `postgres.yaml` | PostgreSQL deployment with pgvector |
+| `postgres.yaml` | PostgreSQL StatefulSet with pgvector, its volume and service |
 | `api.yaml` | API deployment, service, and PDB |
 | `ingress.yaml` | Ingress templates (nginx, traefik, ALB) |
 
