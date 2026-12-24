@@ -51,6 +51,26 @@ test.describe('Documents', () => {
     await expect(page.getByText('No documents found')).toBeVisible()
   })
 
+  test('choose a file to upload with the keyboard', async ({ page }) => {
+    await page.goto('documents/upload')
+    await page.getByRole('tab', { name: 'File Upload' }).click()
+    const area = page.getByRole('button', { name: 'Drag & drop files here or click to browse' })
+    await expect(area).toBeVisible()
+    // The other tab takes the focus until it has moved out
+    await expect(page.getByLabel('Filename (optional)')).toBeHidden()
+    await page.keyboard.press('Tab')
+    await expect(area).toBeFocused()
+    await expect(area).toHaveCSS('outline-style', 'solid')
+
+    for (const key of ['Enter', 'Space']) {
+      const chooser = page.waitForEvent('filechooser')
+      await page.keyboard.press(key)
+      await (await chooser).setFiles({ name: `${key}.txt`, mimeType: 'text/plain', buffer: Buffer.from('Text') })
+      await expect(page.getByText(`${key}.txt`)).toBeVisible()
+    }
+    await expect(page.getByRole('button', { name: 'Upload 2 Files' })).toBeEnabled()
+  })
+
   test('rejects an empty document', async ({ page }) => {
     await page.goto('documents/upload')
     await page.getByRole('button', { name: 'Create Document' }).click()
