@@ -79,6 +79,26 @@ object AdvisoryLock {
       Resource.make(acquire)(_.fold(_ => IO.unit, release(dataSource, conn, _))).map(_.map(_ => conn))
     }
 
+  /**
+   * Take, without waiting, each of `keys` that no other session holds, all on one connection from `dataSource`.
+   *
+   * @return those taken, each with what releases it early; the rest are released when the resource is
+   */
+  def tryEach[A](dataSource: DataSource, keys: Map[A, Long]): Resource[IO, Map[A, IO[Unit]]] =
+    connection(dataSource).flatMap { conn =>
+      releasable(IO.blocking(keys.toSeq.collect { case (id, key) if call(conn, "pg_try_advisory_lock(?)", key) => id }))(
+        id => release(dataSource, conn, Seq(keys(id)))
+      )
+    }
+
+  /** What `acquire` took, each with what releases it early, once; the rest are released when the resource is. */
+  def releasable[A](acquire: IO[Seq[A]])(release: A => IO[Unit]): Resource[IO, Map[A, IO[Unit]]] =
+    Resource.make(acquire.flatMap(ids => IO.ref(ids.toSet).tupleLeft(ids))) { case (_, held) =>
+      held.getAndSet(Set.empty).flatMap(_.toSeq.traverse_(release))
+    }.map { case (ids, held) =>
+      ids.map(id => id -> held.modify(h => (h - id, h(id))).ifM(release(id), IO.unit).uncancelable).toMap
+    }
+
   private def connection(dataSource: DataSource): Resource[IO, Connection] =
     Resource.make(IO.blocking(dataSource.getConnection()))(conn => IO.blocking(conn.close()))
 

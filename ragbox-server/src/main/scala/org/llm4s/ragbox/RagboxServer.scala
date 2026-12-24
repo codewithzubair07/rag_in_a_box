@@ -229,8 +229,8 @@ final case class RagboxServer(
   }
 
   /**
-   * Run ingestion on startup if configured. Never fails: a run another replica already holds is
-   * skipped, and a failed run is logged. A scheduled run due meanwhile is skipped.
+   * Run ingestion on startup if configured. Never fails: a source that another replica is already
+   * running is skipped, and a failed run is logged. A source that comes due meanwhile runs once more afterwards.
    */
   private def runOnStartupIngestion(config: AppConfig, ingestionService: IngestionService): IO[Unit] = {
     if (config.ingestion.runOnStartup && config.ingestion.activeSources.isEmpty) {

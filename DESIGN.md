@@ -89,7 +89,7 @@ that does not work stops the start before the database is touched:
 7. The Ember server starts listening; before it, with `METRICS_PORT`, a second one that serves only
    `/metrics`, without sign-in.
 8. Background tasks start under a `Supervisor`: startup ingestion if configured, the ingestion
-   schedule, indexing the documents that wait, OAuth session cleanup, deleting old ingestion runs and, for metrics, reading the index's size, the readiness and the last ingestion runs.
+   schedules, indexing the documents that wait, OAuth session cleanup, deleting old ingestion runs and, for metrics, reading the index's size, the readiness and the last ingestion runs.
    None of them holds up the others or readiness.
 
 On shutdown the server stops first: it accepts no new connections and waits up to
@@ -203,7 +203,7 @@ registered in the collection the chunk is in, and `readableTo` admits the caller
 model calls to as well. It belongs to the `RagboxApp`, so one JVM can run several. A scrape reads
 memory only: a background task reads what needs the database. Labels come from fixed sets or the
 configuration, never from a request, and collection names are limited. `RAGService` counts queries,
-`IngestionService` its runs (the last success of each source is read from the run history, so it is right on every server) and the pools report through Hikari's tracker. The metrics are documented in
+`IngestionService` its runs (the last success of each source, and whether it is paused, are read from the database, so they are right on every server) and the pools report through Hikari's tracker. The metrics are documented in
 `docs/api/health.md`; `MetricsStackSpec` compares that list with `/metrics`.
 
 ## RAG pipeline
@@ -333,10 +333,10 @@ retires the old pipeline in the pool.
   one-shot `POST /ingest/directory` and `/ingest/url` requests. Every document is recorded with
   the **source that owns it**: a source's sync removes only its own documents that it no longer
   lists, so sources never delete each other's documents, and because the registry is in
-  PostgreSQL this works across restarts. One run at a time (409 otherwise). Progress is
+  PostgreSQL this works across restarts. One run of a source at a time (409 otherwise), and up to
+  `INGEST_MAX_CONCURRENT_RUNS` sources at once on a server. Progress is
   broadcast on `/ws`.
-- **`IngestionScheduler`** runs the sources on an interval (`INGEST_SCHEDULE`: `30m`, `6h`,
-  `daily`, ...).
+- **`IngestionScheduler`** runs each source on its schedule, once for all servers, see [below](#schedules).
 - **`IngestionHistory`** records the runs, see [below](#run-history).
 - **`IngestionPolicy`**: directories only under allowed roots (`INGEST_ALLOWED_ROOTS`, default the
   configured directory sources), never following symlinks out; URLs only http(s), optionally only
@@ -344,6 +344,28 @@ retires the old pipeline in the pool.
   `INGEST_URL_ALLOW_PRIVATE_NETWORKS=true` (checked with llm4s's `NetworkSecurity`). Violations
   are 400s.
 - **External ingesters** use the document and sync APIs with `rat_` tokens (see the Python SDK).
+
+### Schedules
+
+`ingestion_schedules` has a row for each source: the configured schedule, the one set through the API in its place, whether it is paused, what intervals
+count from, the next due time, and whether a run waits to begin. It is changed only in one step under a row lock (`IngestionSchedules.change`), as a pure function of
+the row and the database's clock. No decision uses a server's own clock.
+
+Every server looks every 5 seconds, and when the next run is due. A scheduled run then goes through these steps:
+
+| Step | In one transaction | If the server dies after it |
+|---|---|---|
+| Due | | Another server sees the same due time |
+| Claimed | `next_due_at` moves on, and `waiting` is set. Whoever comes later finds the next due time | The run waits until any server begins it |
+| Begun, with the source's `IngestionLock` held | `waiting` is cleared, and the row in `ingestion_runs` written | The run is shown as interrupted. The source runs again when it is due next |
+
+- **A trigger during a run is a waiting run.** There is one `waiting` for a source, so many triggers give one run. It is cleared before the source is read, so
+  what arrives later gives another. Any run that begins clears it, also a manual one.
+- **A due time seen more than a minute late was missed**, as a server that is there sees it within seconds. The scheduler skips it, or with `INGEST_RUN_MISSED` claims it as usual.
+- **The configured schedule** is written by each server when it starts, and only a schedule that differs moves the due time. All servers go by the row, so
+  servers with different configurations do not take turns moving it.
+- **A run beyond the limit of a server, or whose lock is held,** stays waiting, for any server.
+- **Cancelling** sets `cancel_requested` in the run's row. The server that runs it looks there every 2 seconds.
 
 ### Run history
 
@@ -355,7 +377,7 @@ passwords and ids masked before it is stored. The source is a name, not a refere
 | `running` | Before the source is read, once the run holds its source's `IngestionLock` | The server that runs it |
 | `succeeded`, `succeeded_with_failures` | When it reached its end | The same |
 | `failed` | When it stopped with an error | The same |
-| `cancelled` | When it was cancelled, as at shutdown | The same |
+| `cancelled` | When it was cancelled, through the API or at shutdown | The same |
 | `interrupted` | Never: each read finds it out | |
 
 So a run goes from `running` to one of the four ends, and nothing leaves an end. If its server dies, the row stays `running`, and is shown as `interrupted`.
@@ -398,6 +420,7 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 | `collection_configs` | `PgCollectionConfigRegistry` |
 | `query_logs` | `QueryLogRegistry` |
 | `ingestion_runs` | `IngestionHistory` |
+| `ingestion_schedules` | `IngestionSchedules` (a run that begins clears `waiting`: `IngestionHistory`) |
 | `users`, `access_tokens` | `UserRegistry`, `AccessTokenRegistry` |
 | `experiments` | `ExperimentRegistry` |
 | `chat_sessions`, `chat_messages` | `ChatSessionRegistry` |

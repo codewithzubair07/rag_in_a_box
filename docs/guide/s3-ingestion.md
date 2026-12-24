@@ -145,7 +145,7 @@ patterns = ["*.md", "*.txt", "*.pdf", "*.docx", "*.json", "*.xml", "*.html", "*.
 ingestion {
   enabled = true
   run-on-startup = true
-  schedule = "daily"  # every 24 hours from startup; see Configuration > Schedules
+  schedule = "daily"  # at midnight; a source can have its own. See Configuration > Schedules
 
   sources = [
     {
@@ -229,13 +229,16 @@ Response:
       "name": "engineering-docs",
       "sourceType": "s3",
       "enabled": true,
-      "config": {"bucket": "company-documentation", "prefix": "docs/engineering/", "region": "us-west-2", "patterns": "*.md,*.pdf,*.docx"}
+      "config": {"bucket": "company-documentation", "prefix": "docs/engineering/", "region": "us-west-2", "patterns": "*.md,*.pdf,*.docx"},
+      "running": false,
+      "lastRun": { ... },
+      "schedule": { "schedule": "daily", "nextRun": "2026-01-16T00:00:00Z", ... }
     }
   ]
 }
 ```
 
-`GET /api/v1/ingest/sources` lists the configured sources alone. Progress is also pushed to
+`GET /api/v1/ingest/sources` lists the configured sources alone. See the [API](/api/ingestion#sources) for the fields. Progress is also pushed to
 WebSocket clients (`/ws`, `ingestion_progress` messages).
 
 ## Best Practices

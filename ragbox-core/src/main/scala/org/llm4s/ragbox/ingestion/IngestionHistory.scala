@@ -32,11 +32,37 @@ enum IngestionTrigger(val label: String) {
 final class IngestionHistory(dataSource: DataSource) {
   import IngestionHistory._
 
-  /** Record the start of a run, whose lock is held; returns its id. */
+  /** Record the start of a run, whose lock is held; returns its id. It is also the run that waits to begin, if one does. */
   def started(source: String, sourceType: String, trigger: IngestionTrigger): IO[Long] =
-    ConnectionPool.withConnection(dataSource)(insert(_, source, sourceType, trigger, 0))
+    ConnectionPool.withTransaction(dataSource) { conn =>
+      clearWaiting(conn, source)
+      insert(conn, source, sourceType, trigger, 0)
+    }
 
-  /** Record how the run `id` ended. */
+  /**
+   * [[started]] for the run that waits to begin: None, and nothing recorded, if none does any more. In one step, so
+   * a server that dies leaves it either waiting, for another server, or in the history as interrupted.
+   */
+  def startedWaiting(source: String, sourceType: String, trigger: IngestionTrigger): IO[Option[Long]] =
+    ConnectionPool.withTransaction(dataSource)(conn =>
+      Option.when(clearWaiting(conn, source))(insert(conn, source, sourceType, trigger, 0)))
+
+  private def clearWaiting(conn: Connection, source: String): Boolean =
+    query(conn, "UPDATE ingestion_schedules SET waiting = NULL WHERE source = ? AND waiting IS NOT NULL RETURNING 1")(_.setString(1, source))(_ => true).nonEmpty
+
+  /** Ask whichever server runs `source` to stop. False if none does. */
+  def requestCancel(source: String): IO[Boolean] =
+    ConnectionPool.withConnection(dataSource)(conn => query(conn,
+      s"""UPDATE ingestion_runs r SET cancel_requested = true
+         |WHERE id = (SELECT max(id) FROM ingestion_runs WHERE source = ?) AND state = 'running' AND EXISTS (${held("r.lock_key")})
+         |RETURNING 1""".stripMargin
+    )(_.setString(1, source))(_ => true).nonEmpty)
+
+  def cancelRequested(id: Long): IO[Boolean] =
+    ConnectionPool.withConnection(dataSource)(conn =>
+      query(conn, "SELECT cancel_requested FROM ingestion_runs WHERE id = ?")(_.setLong(1, id))(_.getBoolean(1)).contains(true))
+
+  /** Record how the run `id` ended, unless that is recorded already. */
   def ended(id: Long, end: RunEnd): IO[Unit] =
     ConnectionPool.withConnection(dataSource)(update(_, id, end))
 
@@ -60,7 +86,7 @@ final class IngestionHistory(dataSource: DataSource) {
     Using.resource(conn.prepareStatement(
       """UPDATE ingestion_runs SET state = ?, ended_at = now(), documents_added = ?, documents_updated = ?, documents_deleted = ?,
         |  documents_unchanged = ?, documents_failed = ?, removals_held_back = ?, removals_held_back_reason = ?, error = ?
-        |WHERE id = ?""".stripMargin
+        |WHERE id = ? AND state = 'running'""".stripMargin
     )) { stmt =>
       stmt.setQueryTimeout(TimeoutSeconds)
       stmt.setString(1, end.state)
@@ -99,12 +125,13 @@ final class IngestionHistory(dataSource: DataSource) {
       )(_.setArray(1, conn.createArrayOf("text", sources.toArray[AnyRef])))
     }
 
-  /** Whether any server holds the lock of one of `sources`, also one that writes no history. */
-  def running(sources: Seq[String]): IO[Boolean] =
+  /** Those of `sources` whose lock a server holds, also one that writes no history. */
+  def running(sources: Seq[String]): IO[Set[String]] =
     ConnectionPool.withConnection(dataSource) { conn =>
-      query(conn, s"SELECT EXISTS (${held("ANY(?::bigint[])")})")(
-        _.setArray(1, conn.createArrayOf("bigint", sources.map(s => Long.box(IngestionLock.key(s))).toArray[AnyRef]))
-      )(_.getBoolean(1)).head
+      query(conn, s"SELECT name FROM unnest(?::text[], ?::bigint[]) AS wanted(name, key) WHERE EXISTS (${held("wanted.key")})") { stmt =>
+        stmt.setArray(1, conn.createArrayOf("text", sources.toArray[AnyRef]))
+        stmt.setArray(2, conn.createArrayOf("bigint", sources.map(s => Long.box(IngestionLock.key(s))).toArray[AnyRef]))
+      }(_.getString(1)).toSet
     }
 
   /**
@@ -186,6 +213,7 @@ object IngestionHistory {
       RunEnd(IngestionRun.Failed, None, Some(UrlPolicy.maskError(source, Option(error).getOrElse("Unknown error"))))
 
     def of(source: String, result: IngestionResult): RunEnd = result.error match {
+      case Some(error) if result.cancelled => RunEnd(IngestionRun.Cancelled, None, Some(error))
       case Some(error) => failed(source, error)
       case None =>
         RunEnd(if (result.documentsFailed > 0) IngestionRun.SucceededWithFailures else IngestionRun.Succeeded, Some(result), None)

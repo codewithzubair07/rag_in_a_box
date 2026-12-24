@@ -135,10 +135,17 @@ final class AppMetrics {
     .labelNames("source")
     .register(registry)
 
+  private val ingestionIsPaused = Gauge.builder()
+    .name("ragbox_ingestion_paused").help("Whether the source is paused (1) or not (0), on every server").labelNames("source")
+    .register(registry)
+
+  def ingestionPaused(source: String, paused: Boolean): IO[Unit] = record(ingestionIsPaused.labelValues(source).set(if (paused) 1 else 0))
+
   /** Start the counters of a configured source at 0, so that an alert on their increase sees its first run too. */
   def ingestionSource(source: String): Unit = safely {
     Seq(Outcome.Ok, Outcome.Error, Outcome.Cancelled).foreach(outcome => ingestionRuns.labelValues(source, outcome.label))
     Seq("added", "updated", "unchanged", "deleted", "failed").foreach(ingestionDocuments.labelValues(source, _))
+    ingestionIsPaused.labelValues(source)
   }
 
   /** @param source a configured source's name, or a fixed one: never what a request names */

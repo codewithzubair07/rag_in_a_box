@@ -13,7 +13,7 @@ import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.api.GroupLookup
 import org.llm4s.ragbox.auth._
 import org.llm4s.ragbox.config.{AppConfig, AuthMode, RuntimeConfigManager}
-import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionHistory, IngestionLock, IngestionScheduler, IngestionService}
+import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionHistory, IngestionLock, IngestionScheduler, IngestionSchedules, IngestionService, PgIngestionSchedules}
 import org.llm4s.ragbox.metrics.AppMetrics
 import org.llm4s.ragbox.middleware.{Authenticator, HttpMetrics, RateLimitMiddleware, RequestLogger, RequestSizeMiddleware}
 import org.llm4s.ragbox.model.ExtensionInfo
@@ -50,6 +50,7 @@ final class RagboxApp private (
   val metrics: Option[AppMetrics],
   queryLogRegistry: QueryLogRegistry,
   ingestionHistory: IngestionHistory,
+  ingestionSchedules: IngestionSchedules,
   routes: RagboxApp.Routes,
   limiters: RateLimitMiddleware.Limiters,
   logger: Logger[IO]
@@ -107,15 +108,11 @@ final class RagboxApp private (
    * Runs until `supervisor` is released. (The rate limiters bound and expire their own entries.)
    */
   def startBackgroundTasks(supervisor: Supervisor[IO]): IO[Unit] = {
-    // The schedule applies to every configured source. AppConfig.validate has rejected an invalid one.
-    val startScheduler = config.ingestion.parsedSchedule match {
-      case Some(Right(schedule)) if config.ingestion.activeSources.nonEmpty =>
-        IngestionScheduler(ingestionService, schedule).start(supervisor)
-      case Some(Right(schedule)) =>
-        logger.warn(s"Ingestion schedule (${schedule.describe}) ignored: no ingestion sources are configured and enabled")
-      case Some(Left(error)) => IO.raiseError(new IllegalArgumentException(error))
-      case None => IO.unit
-    }
+    // Also without a schedule: a run can be asked for, and a schedule set, through the API
+    val startScheduler =
+      if (config.ingestion.activeSources.nonEmpty) IngestionScheduler(ingestionService, ingestionSchedules, config.ingestion).start(supervisor)
+      else config.ingestion.schedule.traverse_(s =>
+        logger.warn(s"Ingestion schedule ($s) ignored: no ingestion sources are configured and enabled"))
 
     val sessionCleanup = oidc.traverse_ { o =>
       val interval = math.max(60, o.config.stateTtl).seconds
@@ -216,10 +213,13 @@ object RagboxApp {
       hub <- Resource.eval(BroadcastHub.create)
       appMetrics = metrics.orElse(Option.when(config.metrics.enabled)(new AppMetrics))
       ingestionHistory = new IngestionHistory(pool)
+      ingestionSchedules = new PgIngestionSchedules(pool)
       // Runs are coordinated with other replicas through advisory locks on dedicated connections
       ingestionService = IngestionService(
-        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics, Some(ingestionHistory)
+        ragService, config.ingestion, broadcastIngestion(hub, ragService), IngestionLock.forDatabase(config.database), appMetrics, Some(ingestionHistory),
+        Some(ingestionSchedules)
       )
+      _ <- Resource.eval(ingestionService.registerSchedules)
       chunkingService = ChunkingService(config, runtimeConfigManager)
       suggestionService = SuggestionService(queryLogRegistry, config, runtimeConfigManager, ragService.indexInfo)
       experimentRegistry <- Resource.eval(ExperimentRegistry(pool))
@@ -260,7 +260,7 @@ object RagboxApp {
 
       new RagboxApp(
         config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc, appMetrics,
-        queryLogRegistry, ingestionHistory, Routes(public, groupLookup.fold(authed)(withGroups(_)(authed))), limiters, logger
+        queryLogRegistry, ingestionHistory, ingestionSchedules, Routes(public, groupLookup.fold(authed)(withGroups(_)(authed))), limiters, logger
       )
     }
 

@@ -158,6 +158,8 @@ ingestion:
   scheduleTimeZone: Europe/London # INGEST_SCHEDULE_TZ
   onStartup: false                # INGEST_ON_STARTUP
   historyRetentionDays: 90        # INGEST_HISTORY_RETENTION_DAYS
+  runMissed: false                # INGEST_RUN_MISSED
+  maxConcurrentRuns: 2            # INGEST_MAX_CONCURRENT_RUNS, for each replica
   allowedRoots: []                # INGEST_ALLOWED_ROOTS (default: the directory sources)
   url:
     allowedHosts: ["docs.example.com", "*.example.org"]  # INGEST_URL_ALLOWED_HOSTS
@@ -174,10 +176,11 @@ extraVolumeMounts:
 ```
 
 List values may also be comma-separated strings. The schedule and startup ingestion are safe with
-any `replicaCount`: replicas coordinate through PostgreSQL advisory locks, so each source is
-synced by one replica at a time and the others skip the run. Triggering runs from outside instead
-(e.g. a CronJob calling `POST /api/v1/ingest/run`, with no `schedule`) still works; a call that
-lands while a run is in progress gets `409 Conflict`.
+any `replicaCount`: replicas coordinate through PostgreSQL, so each due time is run once, by one of
+them, and a source never runs twice at the same time. Triggering runs from outside instead (e.g. a CronJob
+calling `POST /api/v1/ingest/run`, with no `schedule`) still works; it runs the sources that are free,
+and gets `409 Conflict` if none is. The chart sets the schedule for all sources: change that of one with
+[the API](../../../docs/api/ingestion.md#schedule).
 
 ### Extra environment variables
 

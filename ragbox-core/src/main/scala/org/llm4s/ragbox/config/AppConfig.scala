@@ -171,6 +171,10 @@ final case class AppConfig(
       errors += s"INGEST_HISTORY_RETENTION_DAYS must be at least 1 (got ${ingestion.historyRetentionDays})"
     }
 
+    if (ingestion.maxConcurrentRuns < 1) {
+      errors += s"INGEST_MAX_CONCURRENT_RUNS must be at least 1 (got ${ingestion.maxConcurrentRuns})"
+    }
+
     if (documents.maxTextMb < 1 || documents.maxTextMb > DocumentsConfig.MaxTextMbLimit) {
       errors += s"MAX_DOCUMENT_TEXT_MB must be from 1 to ${DocumentsConfig.MaxTextMbLimit} (got ${documents.maxTextMb})"
     }

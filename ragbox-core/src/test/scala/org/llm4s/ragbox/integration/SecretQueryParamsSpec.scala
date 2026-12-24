@@ -51,7 +51,7 @@ class SecretQueryParamsSpec extends AnyFlatSpec with Matchers with PgVectorFixtu
 
   /** (added, updated, unchanged, deleted, failed) */
   private def run(service: RAGService, source: SourceConfig): (Int, Int, Int, Int, Int) = {
-    val r = ingestion(service, IngestionLock.none, source).runAll().unsafeRunSync().head
+    val r = ingestion(service, IngestionLock.inProcess, source).runAll().unsafeRunSync().head
     r.error shouldBe None
     (r.documentsAdded, r.documentsUpdated, r.documentsUnchanged, r.documentsDeleted, r.documentsFailed)
   }

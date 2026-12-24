@@ -498,4 +498,31 @@ class IngestionConfigSpec extends AnyFlatSpec with Matchers {
     errors(UrlSourceConfig("a", Seq(page, s"$page?token=1", s"$page?token=2")), UrlSourceConfig("b", Seq(page)),
       WebCrawlerSourceConfig("w", Seq(page, s"$page?token=1"))) shouldBe empty
   }
+
+  "The schedule of a source" should "be its own, or the default one, or off" in {
+    val config = IngestionConfig.fromConfig(ConfigFactory.parseString(
+      """ingestion { schedule = "daily", schedule-time-zone = "Europe/London", sources = [
+        |  { type = "url", name = "default", urls = [] }
+        |  { type = "url", name = "own", urls = [], schedule = " 30m " }
+        |  { type = "url", name = "zone", urls = [], schedule-time-zone = "UTC" }
+        |  { type = "url", name = "off", urls = [], schedule = off }
+        |  { type = "url", urls = [], schedule = "2h" }
+        |] }""".stripMargin
+    ))
+    config.scheduleOf("default") shouldBe ScheduleSetting("daily", "Europe/London")
+    config.scheduleOf("own") shouldBe ScheduleSetting("30m", "Europe/London")
+    config.scheduleOf("zone") shouldBe ScheduleSetting("daily", "UTC")
+    config.scheduleOf("off").parsed shouldBe Right(IngestionSchedule.Off)
+    config.scheduleOf("url").schedule shouldBe "2h"
+    config.scheduleErrors shouldBe empty
+    IngestionConfig().scheduleOf("x").parsed shouldBe Right(IngestionSchedule.Off)
+    // The environment sets the default only
+    IngestionConfig.withEnv(config, Map("INGEST_SCHEDULE" -> "6h")).scheduleOf("own").schedule shouldBe "30m"
+
+    val errors = config.copy(sourceSchedules = Map(
+      "a" -> SourceScheduleConfig(schedule = Some("often")), "b" -> SourceScheduleConfig(timeZone = Some("Mars"))
+    )).scheduleErrors
+    errors.map(_.takeWhile(_ != ':')) shouldBe Seq("Ingestion source 'a'", "Ingestion source 'b'")
+    errors.last should include("Invalid time zone 'Mars'")
+  }
 }
