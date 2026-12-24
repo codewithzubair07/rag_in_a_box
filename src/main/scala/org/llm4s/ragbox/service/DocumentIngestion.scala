@@ -464,12 +464,14 @@ final class DocumentIngestion(
     def failed(documentId: String)(e: Throwable): IO[Unit] = indexes.records.get(on.id).flatMap {
       case Some(_) if !e.isInstanceOf[ConflictError] =>
         documentLock.withLock(documentId)(indexingFailed(on, documentId, e)) *> IO.raiseUnless(DocumentIngestion.isOwnFault(e))(e)
-      // Written again meanwhile, and so due again; or the index was removed
-      case _ => IO.unit
+      // Written again meanwhile, and so due again
+      case Some(_) => IO.unit
+      // The index was removed, perhaps before these chunks were written
+      case None => chunkStore.clear(on.id)
     }
     // It has no text of a document, and is all that is needed to delete
     val onlyDeleted = indexes.embedding(on).isLeft
-    val first = if (activeInOutage) IO.pure(false) else indexes.records.active.flatMap(a => documentRegistry.due(a.id, 1)).map(_.nonEmpty)
+    val first = if (activeInOutage) IO.pure(false) else indexes.records.activeIsBehind
     if (on.paused) IO.pure(false)
     else first.ifM(IO.pure(false), indexes.records.claim(on.id, onlyDeleted).flatMap {
       case Some(id) => attempt(id).handleErrorWith(failed(id)).onCancel(indexes.records.release(on.id, id).handleError(_ => ())).as(true)

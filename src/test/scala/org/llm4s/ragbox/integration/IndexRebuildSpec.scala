@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.integration
 
-import cats.effect.IO
+import cats.effect.{FiberIO, IO}
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import org.llm4s.rag.permissions._
@@ -20,6 +20,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.sql.Connection
+import java.util.concurrent.CountDownLatch
 import scala.concurrent.duration._
 import scala.util.Using
 
@@ -111,21 +112,23 @@ class IndexRebuildSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   }
 
   /** Run `work` until its statement `event` is done, and nothing after it, as if the server had died. */
-  private def stoppedAfter(db: DatabaseConfig, event: String)(work: IO[Any]): IO[Unit] = connect(db).use { conn =>
+  private def stoppedAfter(db: DatabaseConfig, event: String)(work: IO[Any]): IO[Unit] =
+    heldAfter(db, event)(work)(server => server.cancel.start <* IO.sleep(100.millis)).flatMap(_.joinWithNever).void
+
+  /** Run `work`, and `during` while it is held up after its statement `event`. */
+  private def heldAfter[A](db: DatabaseConfig, event: String)(work: IO[Any])(during: FiberIO[Any] => IO[A]): IO[A] = connect(db).use { conn =>
     for {
       _ <- execute(conn,
-        s"""CREATE FUNCTION wait_here() RETURNS trigger LANGUAGE plpgsql AS
+        s"""CREATE FUNCTION wait_here() RETURNS trigger LANGUAGE plpgsql SET lock_timeout = 0 AS
            |  $$$$ BEGIN PERFORM pg_advisory_lock(42); PERFORM pg_advisory_unlock(42); RETURN NULL; END $$$$;
            |CREATE TRIGGER wait_here AFTER $event FOR EACH STATEMENT EXECUTE FUNCTION wait_here();
            |SELECT pg_advisory_lock(42)""".stripMargin)
       server <- work.start
       _ <- until(rows(conn, "SELECT 'waits' FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = 42").map(_.nonEmpty))
-      stopping <- server.cancel.start
-      _ <- IO.sleep(100.millis)
-      _ <- execute(conn, "SELECT pg_advisory_unlock(42)")
-      _ <- stopping.joinWithNever
+      result <- during(server).guarantee(execute(conn, "SELECT pg_advisory_unlock(42)"))
+      _ <- server.join
       _ <- execute(conn, "DROP FUNCTION wait_here() CASCADE")
-    } yield ()
+    } yield result
   }
 
   private def user(service: RAGService, name: String): IO[PrincipalId] =
@@ -412,6 +415,42 @@ class IndexRebuildSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         _ <- rows(db, s"SELECT table_name FROM search_indexes WHERE id = $next").map(_ shouldBe List(s"${db.tableName}_$next"))
       } yield succeed
     })).unsafeRunSync()
+  }
+
+  it should "not hold up searches while the rows of the old index are deleted" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    (server(db)(ingest(_)) *> server(db, model(OtherModel)) { service =>
+      for {
+        id <- start(service)
+        _ <- finishRebuild(db, service, id)
+        _ <- List("index_chunks", "search_indexes").traverse_ { table =>
+          minutePasses(db) *> heldAfter(db, s"DELETE ON $table")(remove(service, 1).attempt)(_ =>
+            modelOfSearch(service).start.flatMap(_.joinWithNever.timeout(10.seconds)).map(_ shouldBe OtherModel) <*
+              // The first time it is refused, so that nothing is removed
+              IO.whenA(table == "index_chunks")(execute(db, "UPDATE search_indexes SET state_since = now() WHERE id = 1"))
+          ) *> states(service).map(_ shouldBe (if (table == "index_chunks") Seq(1 -> IndexRecord.Retired, id -> IndexRecord.Active) else Seq(id -> IndexRecord.Active))) *>
+            settle(db, service) *> expectConsistent(db)
+        }
+        left <- rows(db, "SELECT 'left' FROM index_documents WHERE index_id = 1 UNION ALL SELECT 'left' FROM index_chunks WHERE index_id = 1")
+      } yield left shouldBe Nil
+    }).unsafeRunSync()
+  }
+
+  it should "go on while requests write to the active index" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val embeddings = FakeEmbeddings()
+    val slow = new CountDownLatch(1)
+    embeddings.failingOn = text => { if (text.contains("Rye")) slow.await(); false }
+    (server(db)(ingest(_)) *> server(db, model(OtherModel), embeddings) { service =>
+      for {
+        id <- start(service)
+        writing <- service.ingestDocument("Rye bread rises slowly.", "slow").start // An id that shares no queue of DocumentLock with the others
+        _ <- (until(service.getDocumentRegistry.contains("slow")) *> working(service)(until(index(service, id).map(_.done == 3)) *> IO(slow.countDown()))).guarantee(IO(slow.countDown()))
+        added <- writing.joinWithNever
+        _ <- IO(added.indexed shouldBe true)
+        _ <- finishRebuild(db, service, id) *> settle(db, service) *> expectConsistent(db)
+      } yield succeed
+    }).unsafeRunSync()
   }
 
   it should "work when only the chunking changed, and count the new chunks after the switch" in withContainers { pg =>

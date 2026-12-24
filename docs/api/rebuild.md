@@ -156,3 +156,5 @@ DELETE /api/v1/index/{id}
 
 Cancels a rebuild, or removes a retired index, with its vectors. The answer is `204`. The active index cannot be removed, nor one that was active
 until a minute ago, as a search on another server may still use it (`409`).
+
+Searches go on meanwhile. With a million chunks it takes some seconds, and writes wait for one or two of them.

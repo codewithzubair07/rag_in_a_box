@@ -231,13 +231,15 @@ An administrator starts a rebuild with the configured settings (`/api/v1/index`)
   shared. `VectorIndex.forSearches` checks the results of each against the registry.
 - **A request only writes to the active index.** That the document waits in the others is recorded by a trigger on `document_registry`, in the same
   transaction. So no server can forget it, not even one of an earlier version. A provider that is down for another index changes nothing for a request.
-- **The background task** has a loop for each index, each with its own pauses in an outage. Other indexes wait while anything is due in the active one, unless its provider is down.
+- **The background task** has a loop for each index, each with its own pauses in an outage. Other indexes wait while the active one is behind: a document that is due there failed before, or waits for
+  more than 30 seconds, so it is not one that a request is indexing. They do not wait if the active one's provider is down.
   In them it embeds a document *without* its `DocumentLock`, and takes the lock only to write, so a request never waits for the other provider. A claim (`next_attempt_at` in 5 minutes)
   keeps two servers from embedding the same document. If the document changed meanwhile, its revision differs, nothing is written, and it is due again.
 - **The switch** is one transaction, which holds off writes to `document_registry` for a moment. It checks that nothing waits, and changes both states and the chunk counts. Documents
   without a stored text do not count: the administrator accepted at the start that they are missing.
 - **Searches read which index is active when they begin**, and end on it: a pipeline is built for one index and its model, so vectors of two models never meet.
-- **An index that was active a minute ago cannot be removed**, as a search may still use it.
+- **An index that was active a minute ago cannot be removed**, as a search may still use it. Its rows are deleted before its table is dropped, as searches on
+  every index wait during the drop (it locks `llm4s_collections`).
 - **A deleted collection** may still have vectors in an index that has not caught up. They are deleted first, as the database would refuse otherwise.
 
 **Earlier versions** know only index 1, by the names `document_index` and `chunk_registry`. These tables are partitions of `index_documents` and `index_chunks`, with

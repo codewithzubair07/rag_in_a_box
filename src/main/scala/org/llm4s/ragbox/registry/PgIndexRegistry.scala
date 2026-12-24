@@ -194,17 +194,19 @@ final class PgIndexRegistry(dataSource: DataSource, firstVectors: String) {
    * @return whether it was removed
    */
   def remove(index: IndexRecord): IO[Boolean] = ConnectionPool.withTransaction(dataSource) { conn =>
-    // Dropping the table locks both, and searches use them: first the one that indexing a document locks first, and not for long
-    execute(conn, "SET LOCAL lock_timeout = '5s'")
+    val removable = s"""id = ? AND (state = '${IndexRecord.Building}'
+      |  OR state = '${IndexRecord.Retired}' AND state_since < now() - interval '$StillSearchedMinutes minutes')""".stripMargin
+    execute(conn, "SET LOCAL lock_timeout = '2s'")
+    // The order matters: what takes long comes before what others wait for. Only this index's background work writes these
+    if (single(conn, s"SELECT count(*) FROM search_indexes WHERE $removable", index.id) == 0) throw StillUsed
+    execute(conn, "DELETE FROM index_chunks WHERE index_id = ?", index.id)
+    // From here on writes wait, for this row and before they lock any of `index_documents`, which go with it
+    if (execute(conn, s"DELETE FROM search_indexes WHERE $removable", index.id) == 0) throw StillUsed
+    // What was added meanwhile goes with the row too, but not in the first index
+    if (index.id == First) execute(conn, "DELETE FROM index_chunks WHERE index_id = ?", index.id)
+    // From here on searches wait too. Dropping the table locks both: first the one that indexing a document locks first
     execute(conn, "LOCK TABLE llm4s_collections IN ACCESS EXCLUSIVE MODE")
     execute(conn, s"DROP TABLE IF EXISTS ${index.vectors}")
-    execute(conn, "DELETE FROM index_chunks WHERE index_id = ?", index.id)
-    execute(conn, "DELETE FROM index_documents WHERE index_id = ?", index.id)
-    // Last: writes wait for this row. What they added meanwhile goes with it
-    if (execute(conn,
-      s"""DELETE FROM search_indexes WHERE id = ? AND (state = '${IndexRecord.Building}'
-         |  OR state = '${IndexRecord.Retired}' AND state_since < now() - interval '$StillSearchedMinutes minutes')""".stripMargin, index.id
-    ) == 0) throw StillUsed
   }.as(true).recover {
     case StillUsed => false
     case e: SQLException if Busy(e.getSQLState) => false
@@ -263,6 +265,12 @@ final class PgIndexRegistry(dataSource: DataSource, firstVectors: String) {
        |  ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED
        |) RETURNING document_id""".stripMargin, id, id
   )(_.getString(1)).map(_.headOption)
+
+  /** Whether documents wait in the active index that no request is indexing now: they failed before, or wait for some time. */
+  def activeIsBehind: IO[Boolean] = query(dataSource,
+    s"""SELECT EXISTS (SELECT 1 FROM index_documents WHERE index_id = $Active AND waiting_since IS NOT NULL AND next_attempt_at <= now()
+       |  AND (attempts > 0 OR waiting_since < now() - interval '30 seconds'))""".stripMargin
+  )(_.getBoolean(1)).map(_.head)
 
   /** Give a document back that was taken with [[claim]]. */
   def release(id: Int, documentId: String): IO[Unit] =
