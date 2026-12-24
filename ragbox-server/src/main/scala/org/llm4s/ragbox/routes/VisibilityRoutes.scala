@@ -23,13 +23,13 @@ object VisibilityRoutes {
   val MaxPageSize: Int = 500
 
   // Visibility exposes raw chunk text of every document regardless of permissions: admin-only.
-  def routes(ragService: RAGService): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(Authz.under("/api/v1/visibility"))(AuthedRoutes.of[Principal, IO] {
+  def routes(ragService: RAGService, extensions: Seq[ExtensionInfo] = Nil): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(Authz.under("/api/v1/visibility"))(AuthedRoutes.of[Principal, IO] {
 
     // GET /api/v1/visibility/config - Get detailed configuration with changeability annotations
     case GET -> Root / "api" / "v1" / "visibility" / "config" as principal =>
       for {
         config <- ragService.getDetailedConfig
-        response <- Ok(config.asJson)
+        response <- Ok(config.copy(extensions = extensions).asJson)
       } yield response
 
     // GET /api/v1/visibility/chunks - List all chunks (paginated)

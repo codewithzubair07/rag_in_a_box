@@ -1,7 +1,7 @@
 package org.llm4s.ragbox
 
 import cats.effect.IO
-import com.typesafe.config.{Config, ConfigFactory}
+import com.typesafe.config.{Config, ConfigFactory, ConfigUtil}
 import org.llm4s.ragbox.auth.{ClaimMappingConfig, OAuthConfig, OAuthSessionConfig, OAuthSessionStorage, OidcProviders}
 import org.llm4s.ragbox.config._
 import org.llm4s.ragbox.ingestion.IngestionConfig
@@ -152,7 +152,11 @@ object ConfigLoader {
       ),
       documents = DocumentsConfig(
         maxTextMb = getOptionalString(config, "documents.max-text-mb").fold(DocumentsConfig.DefaultMaxTextMb)(_ => config.getInt("documents.max-text-mb"))
-      )
+      ),
+      groupLookup = Option.when(config.hasPath("group-lookup.name"))(config.getString("group-lookup.name").trim).filter(_.nonEmpty).map { name =>
+        val settings = ConfigUtil.joinPath("group-lookup", "settings", name)
+        GroupLookupConfig(name, if (config.hasPath(settings)) config.getConfig(settings) else ConfigFactory.empty())
+      }
     )
   }
 

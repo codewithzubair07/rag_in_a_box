@@ -29,7 +29,8 @@ final case class AppConfig(
   metrics: MetricsConfig,
   production: ProductionConfig,
   queryLog: QueryLogConfig = QueryLogConfig(),
-  documents: DocumentsConfig = DocumentsConfig()
+  documents: DocumentsConfig = DocumentsConfig(),
+  groupLookup: Option[GroupLookupConfig] = None
 ) {
   /**
    * Validate the configuration.
@@ -586,6 +587,16 @@ final case class MetricsConfig(
 final case class QueryLogConfig(
   retentionDays: Option[Int] = None
 )
+
+/**
+ * The group lookup of an extension that is switched on.
+ *
+ * @param name     the name its factory has
+ * @param settings the extension's own section. Which of them are secret, only the extension knows
+ */
+final case class GroupLookupConfig(name: String, settings: Config) {
+  override def toString: String = s"GroupLookupConfig($name, ***)"
+}
 
 /**
  * Document settings.

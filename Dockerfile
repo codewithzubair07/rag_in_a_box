@@ -68,6 +68,9 @@ RUN groupadd -r -g 10001 ragbox && useradd -r -u 10001 -g ragbox ragbox
 # Copy the built JAR
 COPY --from=builder --chown=10001:10001 /app/target/scala-*/ragbox-assembly.jar /app/app.jar
 
+# Jars of your own go here (docs/EXTENDING.md). Owned by root: the server cannot write to it
+RUN mkdir /app/extensions
+
 # Switch to non-root user
 USER 10001:10001
 
@@ -82,5 +85,6 @@ ENV JAVA_OPTS="-XX:MaxRAMPercentage=75"
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD curl -fsS http://localhost:8080/health/live || exit 1
 
-# Run the application (exec so java is PID 1 and receives SIGTERM)
-ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar \"$@\"", "--"]
+# Run the application (exec so java is PID 1 and receives SIGTERM). Not with -jar, which ignores the
+# extensions. The server's jar is first, so its classes win; java, not the shell, expands the quoted *
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -cp '/app/app.jar:/app/extensions/*' org.llm4s.ragbox.Main \"$@\"", "--"]

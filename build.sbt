@@ -91,7 +91,11 @@ lazy val api = (project in file("ragbox-api"))
   .settings(
     name := "ragbox-api",
     description := "Extension points of RAG in a Box",
-    libraryDependencies += "org.typelevel" %% "cats-effect" % "3.7.1"
+    libraryDependencies ++= Seq(
+      "org.typelevel" %% "cats-effect" % "3.7.1",
+      // An extension's settings
+      "com.typesafe" % "config" % "1.4.10"
+    )
   )
 
 // Documents, indexing, search, ingestion, users and permissions. No HTTP: CoreClasspathSpec checks that
@@ -123,9 +127,6 @@ lazy val core = (project in file("ragbox-core"))
       "io.circe" %% "circe-core" % "0.14.17",
       "io.circe" %% "circe-generic" % "0.14.17",
       "io.circe" %% "circe-parser" % "0.14.17",
-
-      // Configuration
-      "com.typesafe" % "config" % "1.4.10",
 
       // Logging: the API only, the server brings the backend
       "org.typelevel" %% "log4cats-slf4j" % "2.8.0",
