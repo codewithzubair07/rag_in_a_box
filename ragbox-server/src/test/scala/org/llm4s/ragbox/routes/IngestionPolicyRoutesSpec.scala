@@ -11,6 +11,7 @@ import org.http4s.circe._
 import org.http4s.implicits._
 import org.llm4s.ragbox.ingestion._
 import org.llm4s.ragbox.model.DocumentUpsertResponse
+import org.llm4s.ragbox.service.DocumentCheck
 import org.llm4s.ragbox.testkit.MockRAGService
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -29,7 +30,8 @@ class IngestionPolicyRoutesSpec extends AnyFlatSpec with Matchers {
       documentId: String,
       content: String,
       metadata: Map[String, String],
-      outdated: Map[String, String] => Boolean
+      outdated: Map[String, String] => Boolean,
+      check: DocumentCheck
     ): IO[DocumentUpsertResponse] =
       IO { upserted = upserted :+ content }.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
 

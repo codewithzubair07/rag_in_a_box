@@ -497,6 +497,31 @@ class IndexRebuildSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     }).unsafeRunSync()
   }
 
+  it should "not start if the documents would go elsewhere than the estimate said" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val url = "https://user:s3cret@gateway.internal/v1?key=s3cret"
+    (server(db)(ingest(_)) *> server(db, model(OtherModel) andThen (c => c.copy(embedding = c.embedding.copy(baseUrl = Some(url))))) { service =>
+      service.indexes.flatMap { indexes =>
+        for {
+          said <- indexes.estimate
+          (provider, address, name) = (Some(said.embeddingProvider), Some(said.address), Some(said.embeddingModel))
+          refused <- List(
+            (Some("other"), address, name), (provider, Some("https://user:hidden@other.internal"), name), (provider, address, Some(Model)), (None, None, Some(Model))
+          ).traverse { case (p, a, m) => indexes.start(false, p, a, m).attempt }
+          _ <- states(service).map(_ should have size 1)
+          _ <- indexes.start(false, provider, address, name)
+          _ <- states(service).map(_ should have size 2)
+        } yield refused.foreach { answer =>
+          val error = answer.left.toOption.get
+          error shouldBe a[ConflictError]
+          error.getMessage should include(s"to ${said.embeddingProvider} at https://gateway.internal, for the model $OtherModel")
+          error.getMessage should not include "s3cret"
+          error.getMessage should not include "other.internal"
+        }
+      }
+    }).unsafeRunSync()
+  }
+
   "The estimate" should "name the address without what can be secret in it" in withContainers { pg =>
     val db = freshDatabase(pg)
     Seq(

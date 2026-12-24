@@ -457,7 +457,7 @@ onMounted(() => {
             aria-label="Traffic Split (% to Variant)"
             :min="0"
             :max="1"
-            :step="0.1"
+            :step="0.01"
             thumb-label
             class="mb-4"
           >

@@ -74,6 +74,28 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     nullCollection shouldBe chunks.size
   }
 
+  "The pipelines" should "use the main pool only, even one of a single connection, and leave it open" in withContainers { pg =>
+    val db = freshDatabase(pg).copy(poolSize = 1)
+    def answer(service: RAGService)(rrfK: Int) =
+      service.queryWithAnswer("Which subject is described?", Some(3), RAGService.SettingsOverride(rrfK = Some(rrfK)))
+    val connections = run(ragService(db, llm = Some(FakeLLM())).use { service =>
+      for {
+        _ <- (1 to 6).toList.parTraverse_(i => service.ingestDocument(longDocument, s"doc-$i"))
+        // Each needs a pipeline of its own, more than are kept, so that some are closed. Documents are deleted meanwhile
+        _ <- ((1 to RAGService.MaxPipelines + 2).toList.parTraverse_(answer(service)), (1 to 5).toList.parTraverse_(i => service.deleteDocument(s"doc-$i"))).parTupled
+        found <- service.search("subject", Some(50))
+        _ = found.results.flatMap(_.documentId).distinct shouldBe Seq("doc-6")
+        open <- connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { stmt =>
+          val rs = stmt.executeQuery("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()")
+          rs.next()
+          rs.getInt(1)
+        }))
+      } yield open
+    })
+    // The other one is for the document locks
+    connections should be <= 2
+  }
+
   "Keyword search" should "survive a restart, since BM25 is kept in PostgreSQL" in withContainers { pg =>
     val db = freshDatabase(pg)
     val embeddings = FakeEmbeddings()

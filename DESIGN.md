@@ -423,8 +423,8 @@ So a run goes from `running` to one of the four ends, and nothing leaves an end.
 ## Persistence
 
 - **One HikariCP pool** (`db/ConnectionPool`) is shared by every component, including the llm4s
-  search index (`PgSearchIndex.fromDataSource`). Outside it are the document locks (a pool of their own), one connection for each ingestion run and one
-  for events, and the pool that llm4s opens in each pipeline of the `PipelinePool`, which only deletes use. `docs/production-deployment.md` (Connection Pooling) has the sum. Nothing holds a connection between operations;
+  search index (`PgSearchIndex.fromDataSource`) and the stores of each pipeline (`Llm4sPipeline.stores`), which only deletes use. Outside it are the
+  document locks (a pool of their own), one connection for each ingestion run and one for events. `docs/production-deployment.md` (Connection Pooling) has the sum. Nothing holds a connection between operations;
   `withConnection` / `withTransaction` run on the blocking pool.
 - **Flyway** (`db/Migrations`, `ragbox-core/src/main/resources/db/migration`) owns ragbox's schema.
   Databases created before Flyway are baselined at version 0 and brought up to date by the
@@ -488,7 +488,8 @@ the document for later, vectors that are in another collection or admit someone 
 - **A claim** keeps servers from embedding the same document: `next_attempt_at` goes 2 minutes ahead, and is extended while the server works on it. `claimed_until` has the
   same time, so that a claim can be told from a failure's delay. Whoever changes the document sets `next_attempt_at`, which ends the claim. The claim is taken under the
   document's lock, which is only tried: a request holds it from storing to indexing.
-- If the document changed meanwhile, its revision differs, nothing is written, and it is due again. A failure is then not recorded either.
+- If the document changed meanwhile, its revision differs, nothing is written, and it is due again. A server from before texts were stored leaves
+  the revision as it is, so the hash, collection and readers are compared too. A failure is then not recorded either.
 - Documents of a source's run (`from_run`) come after all others, but get every fourth turn.
 - On shutdown the calls to the provider are interrupted, and the claims given back.
 - Each failure doubles the time until that document's next attempt: from 30 seconds to 10 minutes, or to 6 hours if the document

@@ -76,8 +76,9 @@ watch(estimateDialog, (open) => {
 })
 
 async function startRebuild() {
-  const missing = (estimate.value?.documentsWithoutText ?? 0) > 0
-  const error = await run(() => indexApi.startRebuild(missing && acceptMissing.value))
+  const confirmed = estimate.value
+  if (!confirmed) return
+  const error = await run(() => indexApi.startRebuild(confirmed, confirmed.documentsWithoutText > 0 && acceptMissing.value))
   if (error) {
     // What was confirmed may not be true any more: starting needs a new estimate
     estimate.value = null

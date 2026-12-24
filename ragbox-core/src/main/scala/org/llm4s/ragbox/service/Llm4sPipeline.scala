@@ -18,7 +18,10 @@ import org.llm4s.reranker.{CohereReranker, RerankProviderConfig}
 import org.llm4s.trace.Tracing
 import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName, ProviderId}
 import org.llm4s.types.Result
+import org.llm4s.vectorstore.{KeywordIndex, PgKeywordIndex, PgVectorStore, VectorStore}
 import org.llm4s.ragbox.config.{ApiKeysConfig, AppConfig, EmbeddingConfig, LLMConfig, QueryTransformSettings, RerankingSettings}
+
+import javax.sql.DataSource
 
 /**
  * How ragbox assembles its llm4s pipeline from [[AppConfig]]: every provider is resolved through
@@ -136,17 +139,29 @@ object Llm4sPipeline {
     }
 
   /**
+   * The stores of a pipeline over the table `vectors`, on ragbox's own connections. They create their tables
+   * if need be. A pipeline does not close stores that it was given, nor do these close `dataSource`.
+   */
+  def stores(dataSource: DataSource, vectors: String): Result[(VectorStore, KeywordIndex)] =
+    for {
+      vectorStore <- PgVectorStore(dataSource, vectors)
+      keywordIndex <- PgKeywordIndex(dataSource, KeywordTableName)
+    } yield (vectorStore, keywordIndex)
+
+  /**
    * The llm4s [[RAGConfig]] for ragbox's settings.
    *
    * llm4s searches through the [[SearchIndex]] (`queryWithPermissions`): vectors in pgvector, and
-   * keywords by PostgreSQL full-text search over the same table. `withPgHybrid` keeps the pipeline's
-   * own stores, which hold no documents, in PostgreSQL too.
+   * keywords by PostgreSQL full-text search over the same table. Of the pipeline's own [[stores]],
+   * only deletes use anything.
    *
    * The answer temperature is not here: every answer passes its completion options with the call.
    */
   def ragConfig(
     config: AppConfig,
     searchIndex: SearchIndex,
+    vectorStore: VectorStore,
+    keywordIndex: KeywordIndex,
     llm: Option[LLMClient],
     tracing: Tracing
   ): Result[RAGConfig] = {
@@ -162,14 +177,7 @@ object Llm4sPipeline {
       .withSystemPrompt(config.rag.systemPrompt)
       .withTracing(tracing)
 
-    val db = config.database
-    val stored = base.withSearchIndex(searchIndex).withPgHybrid(
-      connectionString = db.connectionString,
-      user = db.effectiveUser,
-      password = db.effectivePassword,
-      vectorTableName = db.tableName,
-      keywordTableName = searchIndex.pgConfig.map(_.keywordTableName).getOrElse(KeywordTableName)
-    )
+    val stored = base.withSearchIndex(searchIndex).withVectorStore(vectorStore).withKeywordIndex(keywordIndex)
 
     def needsLlm(feature: String): Result[LLMClient] =
       llm.toRight(ConfigurationError(s"$feature needs the answer LLM, which is not available (see the LLM warning above)"))

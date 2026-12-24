@@ -191,7 +191,7 @@ describe('Experiments view: editing a draft', () => {
     expect(wrapper.find('[data-testid="experiment-dialog"]').exists()).toBe(false)
   })
 
-  it.each([[0, '0%'], [1, '100%']])('shows a traffic split of %d as %s, on the slider too', async (trafficSplit, percent) => {
+  it.each([[0, '0%'], [0.25, '25%'], [1, '100%']])('shows a traffic split of %d as %s, on the slider too', async (trafficSplit, percent) => {
     const wrapper = await mountView([experiment({ trafficSplit })])
 
     await wrapper.get('[data-testid="edit-experiment"]').trigger('click')

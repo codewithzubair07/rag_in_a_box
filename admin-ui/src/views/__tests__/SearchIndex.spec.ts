@@ -87,7 +87,7 @@ describe('Search Index view', () => {
       expect(api.startRebuild).not.toHaveBeenCalled()
 
       await click('Send the documents and rebuild')
-      expect(api.startRebuild).toHaveBeenCalledExactlyOnceWith(false)
+      expect(api.startRebuild).toHaveBeenCalledExactlyOnceWith(estimate, false)
       expect(wrapper.find('.dialog').exists()).toBe(false)
     })
 
@@ -104,7 +104,7 @@ describe('Search Index view', () => {
 
       await checkbox.setValue(true)
       await click('Send the documents and rebuild')
-      expect(api.startRebuild).toHaveBeenCalledExactlyOnceWith(true)
+      expect(api.startRebuild).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ documentsWithoutText: 3 }), true)
     })
 
     it('shows why there is no estimate, and offers no start', async () => {

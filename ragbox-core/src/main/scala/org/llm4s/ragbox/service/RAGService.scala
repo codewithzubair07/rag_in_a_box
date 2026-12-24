@@ -39,7 +39,7 @@ import scala.concurrent.duration._
  * @param openIndex         llm4s's view of an index of the documents, with their collections and readers, by its id and table
  * @param providerRegistry  where the embedding provider is resolved; tests pass one holding a
  *                          deterministic in-process embedder
- * @param dataSource        the application's shared connection pool, for the
+ * @param dataSource        the application's shared connection pool, for the pipelines and the
  *                          collection setup in [[ensureDefaultCollection]]
  * @param runtimeSettings   the runtime-modifiable settings; `Main` passes the
  *                          `RuntimeConfigManager`. By default the configuration file's, fixed.
@@ -65,7 +65,7 @@ class RAGService(
 ) {
 
   private val index = indexRecords.map(new ActiveIndex(config, providerRegistry, runtimeSettings.getOrElse(RuntimeSettings.fixed(config)), _))
-  private val pipelines = new RagPipelines(config, providerRegistry, openIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm), index)
+  private val pipelines = new RagPipelines(config, providerRegistry, openIndex, runtimeSettings, metrics.fold(MetricsCollector.noop)(_.llm), dataSource, index)
   private val documents = new DocumentIngestion(config, pipelines, documentRegistry, chunkStore, dataSource, collectionConfigs, documentLock)
   private val rebuild = (index, dataSource).mapN(new IndexRebuild(_, pipelines, _))
   private val queries = new QueryService(pipelines, metrics)
@@ -225,8 +225,10 @@ class RAGService(
   def clearAll: IO[Unit] = documents.clearAll
 
   /** Index what waits, forever (see [[DocumentIngestion.indexWaiting]]). */
-  def indexWaiting(poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds): IO[Nothing] =
-    documents.indexWaiting(poll, pause, on => rebuild.fold(IO.pure(false))(_.finish(on)))
+  def indexWaiting(
+    poll: FiniteDuration = 5.seconds, pause: FiniteDuration = 10.seconds, extendEvery: FiniteDuration = DocumentRegistry.ClaimedFor / 5
+  ): IO[Nothing] =
+    documents.indexWaiting(poll, pause, extendEvery, on => rebuild.fold(IO.pure(false))(_.finish(on)))
 
   /**
    * Notice, forever, that another index became the active one, and log if it does not match the configuration. [[indexWaiting]] does
@@ -240,9 +242,10 @@ class RAGService(
     documentId: String,
     content: String,
     metadata: Map[String, String],
-    outdated: Map[String, String] => Boolean = _ => false
+    outdated: Map[String, String] => Boolean = _ => false,
+    check: DocumentCheck = DocumentCheck.none
   ): IO[DocumentUpsertResponse] =
-    documents.upsertSourceDocument(sourceId, documentId, content, metadata, outdated)
+    documents.upsertSourceDocument(sourceId, documentId, content, metadata, outdated, check)
 
   def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = documents.listSourceDocumentIds(sourceId)
 
@@ -459,8 +462,7 @@ object RAGService {
 
   /**
    * How many pipelines are kept at once: the current settings' and, while an experiment runs,
-   * its variants'. Each holds its own store connections, so the least recently used one beyond
-   * this is closed.
+   * its variants'. The least recently used one beyond this is closed.
    */
   val MaxPipelines: Int = 4
 

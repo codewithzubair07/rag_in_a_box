@@ -331,12 +331,20 @@ function formatFileSize(bytes: number): string {
               @dragover="onDragOver"
               @dragleave="onDragLeave"
               @drop="onDrop"
+              role="button"
+              tabindex="0"
+              aria-labelledby="drop-zone-label"
+              aria-describedby="drop-zone-formats"
               @click="triggerFileInput"
+              @keydown.enter.prevent="triggerFileInput"
+              @keydown.space.prevent="triggerFileInput"
             >
               <v-icon size="48" color="grey">mdi-cloud-upload</v-icon>
-              <p class="text-title-large mt-4">Drag & drop files here</p>
-              <p class="text-body-medium text-medium-emphasis">or click to browse</p>
-              <p class="text-body-small text-medium-emphasis mt-2">
+              <div id="drop-zone-label">
+                <p class="text-title-large mt-4">Drag & drop files here</p>
+                <p class="text-body-medium text-medium-emphasis">or click to browse</p>
+              </div>
+              <p id="drop-zone-formats" class="text-body-small text-medium-emphasis mt-2">
                 PDF, Word (.docx), HTML, Markdown, JSON, XML, CSV and plain text
               </p>
             </div>
@@ -449,5 +457,10 @@ function formatFileSize(bytes: number): string {
 .drop-zone-active {
   border-color: rgb(var(--v-theme-primary));
   background-color: rgba(var(--v-theme-primary), 0.12);
+}
+
+/* The tab's window cuts off what is outside */
+.drop-zone:focus-visible {
+  outline-offset: -2px;
 }
 </style>

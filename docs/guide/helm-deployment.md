@@ -410,7 +410,7 @@ autoscaling:
   targetCPUUtilizationPercentage: 80
 ```
 
-PostgreSQL must allow the connections of all servers: with the defaults up to 42 for each, workers included. That is more than the 100 of the bundled PostgreSQL from three
+PostgreSQL must allow the connections of all servers: with the defaults up to 26 for each, workers included. That is more than the 100 of the bundled PostgreSQL from four
 servers on. See [Connection Pooling](../production-deployment.md#connection-pooling) for the sum and how to raise the limit.
 
 ### Workers {#workers}

@@ -616,6 +616,7 @@ class IngestionService(
       ownedBefore <- if (removeUnlisted) ragService.listSourceDocumentIds(sourceId).map(_.size) else IO.pure(0)
       results <- IO.blocking(loader.load().map(secrets.strip))
       resultCount <- IO.ref(0)
+      previousOwner <- IO.ref(Option.empty[String]) // of the document that is being stored
       state <- {
         def loop(state: SyncState): IO[SyncState] =
           IO.blocking(Option.when(results.hasNext)(results.next())).flatTap(_.traverse_(_ => resultCount.update(_ + 1))).flatMap {
@@ -624,9 +625,10 @@ class IngestionService(
             case Some(LoadResult.Success(doc)) =>
               ragService.upsertSourceDocument(
                 sourceId, doc.id, doc.content, doc.metadata,
-                outdated = _.values.exists(value => secrets.strip(value) != value)
+                outdated = _.values.exists(value => secrets.strip(value) != value),
+                check = existing => previousOwner.set(existing.flatMap(_.sourceId))
               ).attempt.flatMap {
-                case Right(response) => loop(state.seen(doc.id).stored(doc.id).record(response.action))
+                case Right(response) => previousOwner.get.flatMap(owner => loop(state.seen(doc.id).stored(doc.id).ownedBefore(owner).record(response.action)))
                 // Not ingested, but still at the source: keep its previous version
                 case Left(e) => recordFailure(sourceName, state.seen(doc.id), doc.id, String.valueOf(e.getMessage)).flatMap(loop)
               }
@@ -644,6 +646,7 @@ class IngestionService(
           }
         loop(SyncState())
       }
+      _ <- warnOfSharing(sourceId, sourceName, state.previousOwners)
       count <- resultCount.get
       replaced <-
         if (secrets.names.isEmpty) IO.pure(0)
@@ -688,6 +691,15 @@ class IngestionService(
         case _ => true
       })
     }
+  }
+
+  /** Sources that share documents take them from each other on every run. */
+  private def warnOfSharing(sourceId: String, sourceName: String, previousOwners: Map[String, Int]): IO[Unit] = {
+    val others = config.activeSources.map(_.name).filter(_ != sourceId).flatMap(name => previousOwners.get(name).map(count => s"$count of '$name'"))
+    IO.whenA(others.nonEmpty)(IO(logger.warn(
+      s"$sourceName: this run took over documents of other configured sources (${others.mkString(", ")}). Sources should not share documents: " +
+        "if their collections differ, each run moves the documents and embeds them again"
+    )))
   }
 
   /** Why a run may not remove `unlisted` of the `owned` documents its source had; None when it may. */
@@ -818,11 +830,15 @@ class IngestionService(
     seenIds: Set[String] = Set.empty,
     storedIds: Set[String] = Set.empty,
     unnamedFailures: Int = 0,
-    goneUrls: Set[String] = Set.empty // answered 404 or 410
+    goneUrls: Set[String] = Set.empty, // answered 404 or 410
+    previousOwners: Map[String, Int] = Map.empty // how many of the stored documents each source owned before
   ) {
     def seen(id: String): SyncState = copy(seenIds = seenIds + id)
 
     def stored(id: String): SyncState = copy(storedIds = storedIds + id)
+
+    def ownedBefore(owner: Option[String]): SyncState =
+      owner.fold(this)(o => copy(previousOwners = previousOwners.updated(o, previousOwners.getOrElse(o, 0) + 1)))
 
     def record(action: String): SyncState = action match {
       case "updated" => copy(updated = updated + 1)

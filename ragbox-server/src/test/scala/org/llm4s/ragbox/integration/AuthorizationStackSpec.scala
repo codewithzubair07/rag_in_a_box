@@ -247,7 +247,10 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       _ <- seed(f)
       estimate <- f.run(asAdmin(get("/api/v1/index/estimate")))
       _ <- IO((estimate._1, estimate._2.hcursor.get[Int]("documents"), estimate._2.hcursor.get[String]("address")) shouldBe (Status.Ok, Right(2), Right(FakeEmbeddings.DefaultUrl)))
-      started <- f.run(asAdmin(post("/api/v1/index/rebuild", Json.obj())))
+      said = List("embeddingProvider", "address", "embeddingModel").map(name => name -> estimate._2.hcursor.downField(name).focus.get)
+      elsewhere <- said.traverse { case (name, _) => f.status(asAdmin(post("/api/v1/index/rebuild", Json.obj(name -> "other".asJson)))) }
+      _ <- IO(elsewhere.distinct shouldBe List(Status.Conflict))
+      started <- f.run(asAdmin(post("/api/v1/index/rebuild", Json.obj(said*))))
       id = started._2.hcursor.get[Int]("id").toOption.get
       _ <- IO((started._1, started._2.hcursor.get[String]("state"), started._2.hcursor.get[Int]("waiting")) shouldBe (Status.Accepted, Right("building"), Right(2)))
       again <- f.status(asAdmin(post("/api/v1/index/rebuild", Json.obj())))

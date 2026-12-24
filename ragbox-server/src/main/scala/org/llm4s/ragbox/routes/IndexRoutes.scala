@@ -14,7 +14,12 @@ import org.llm4s.ragbox.service.RAGService
 /** Rebuilding the index next to the one that is searched, and switching (administrators only). See `IndexRebuild`. */
 object IndexRoutes {
 
-  final case class RebuildRequest(acceptMissingDocuments: Option[Boolean] = None) derives Decoder
+  final case class RebuildRequest(
+    acceptMissingDocuments: Option[Boolean] = None,
+    embeddingProvider: Option[String] = None,
+    address: Option[String] = None,
+    embeddingModel: Option[String] = None
+  ) derives Decoder
   final case class ActivateRequest(evenIfIncomplete: Option[Boolean] = None) derives Decoder
   final case class RetryRequest(documentId: Option[String] = None) derives Decoder
 
@@ -30,7 +35,9 @@ object IndexRoutes {
 
     // POST /api/v1/index/rebuild - Build an index with the configured settings
     case (req @ POST -> Root / "api" / "v1" / "index" / "rebuild") as _ =>
-      req.as[RebuildRequest].flatMap(body => ragService.indexes.flatMap(_.start(body.acceptMissingDocuments.contains(true)))).flatMap(started => Accepted(started.asJson))
+      req.as[RebuildRequest].flatMap(body => ragService.indexes.flatMap(
+        _.start(body.acceptMissingDocuments.contains(true), body.embeddingProvider, body.address, body.embeddingModel)
+      )).flatMap(started => Accepted(started.asJson))
 
     // PUT /api/v1/index/:id/pause - Stop filling it for now
     case PUT -> Root / "api" / "v1" / "index" / IntVar(id) / "pause" as _ =>

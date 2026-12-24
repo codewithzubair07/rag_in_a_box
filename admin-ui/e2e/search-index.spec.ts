@@ -30,7 +30,14 @@ test.describe('Search Index', () => {
       const dialog = page.getByRole('dialog')
       await expect(dialog).toContainText(/sent to openai at http:\/\/127\.0\.0\.1:\d+\/v1\. This can cost money/)
       await expect(dialog).toContainText(`size ${config.chunkSize + 40}`)
+      const start = page.waitForRequest((r) => r.url().endsWith('/index/rebuild'))
       await dialog.getByRole('button', { name: 'Send the documents and rebuild' }).click()
+      expect((await start).postDataJSON()).toEqual({
+        acceptMissingDocuments: false,
+        embeddingProvider: 'openai',
+        address: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/v1$/),
+        embeddingModel: expect.any(String)
+      })
       await expect(dialog).toBeHidden()
 
       // Without a click or a reload

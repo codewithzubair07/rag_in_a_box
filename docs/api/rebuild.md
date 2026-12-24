@@ -109,14 +109,23 @@ POST /api/v1/index/rebuild
 ```
 
 ```json
-{ "acceptMissingDocuments": false }
+{
+  "acceptMissingDocuments": false,
+  "embeddingProvider": "openai",
+  "address": "https://api.openai.com/v1",
+  "embeddingModel": "text-embedding-3-large"
+}
 ```
 
-The body is required, but can be `{}`. The answer is `202` with the new index, as in the [list](#list). From now on **every document is sent to the configured
+The body is required, but can be `{}`. Send `embeddingProvider`, `address` and `embeddingModel` as the [estimate](#estimate) gave them. Then the documents
+go nowhere else, also if a server with another configuration answers. Without them, the server uses its own configuration. The admin UI always sends them.
+
+The answer is `202` with the new index, as in the [list](#list). From now on **every document is sent to the configured
 embedding provider**, which can cost money. A rebuild never starts by itself, also not after a change of the configuration.
 
 `409` if:
 
+- the provider, address or model is not the one that this server would use. The message names the latter. Estimate again
 - an index is being built already
 - documents have no stored text. The message names some. Send them again first, or set `acceptMissingDocuments` to `true` to go on
   without them: they are then not found after the switch

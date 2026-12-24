@@ -21,7 +21,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{Files, Path}
-import java.time.Duration
+import java.time.{Duration, Instant}
 import scala.concurrent.duration._
 import scala.util.Using
 
@@ -49,7 +49,7 @@ class SourceSchedulesSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private final class Documents(val reached: Deferred[IO, Unit], val gate: Deferred[IO, Unit]) extends MockRAGService() {
     @volatile var deleted = 0
     override def upsertSourceDocument(
-      sourceId: String, documentId: String, content: String, metadata: Map[String, String], outdated: Map[String, String] => Boolean
+      sourceId: String, documentId: String, content: String, metadata: Map[String, String], outdated: Map[String, String] => Boolean, check: DocumentCheck
     ): IO[DocumentUpsertResponse] = reached.complete(()) *> gate.get.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
     override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure((1 to 50).map(n => s"old-$n"))
     override def deleteDocument(documentId: String, check: DocumentCheck): IO[Unit] = IO { deleted += 1 }
@@ -83,23 +83,43 @@ class SourceSchedulesSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       service.registerSchedules.as(new Server(service, schedules, config))
     }
 
+  private final case class Claim(due: Instant, waited: Boolean, at: Instant)
+
+  private def readClaims(db: DatabaseConfig): IO[List[Claim]] =
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { stmt =>
+      val rs = stmt.executeQuery("SELECT * FROM claims ORDER BY claimed_at")
+      Iterator.continually(rs).takeWhile(_.next()).map(r => Claim(r.getTimestamp(1).toInstant, r.getBoolean(2), r.getTimestamp(3).toInstant)).toList
+    }))
+
   private def makeDue(db: DatabaseConfig, source: String, ago: String = "0s"): IO[Unit] =
     execute(db, s"UPDATE ingestion_schedules SET next_due_at = now() - INTERVAL '$ago' WHERE source = '$source'")
 
   "Two servers" should "run each due time of an interval once, however short the run" in withContainers { pg =>
     val db = freshDatabase(pg)
     val cfg = config("docs" -> "1s")
-    val (first, last, runs) = run(documents(open = true).flatMap(d => (server(db, d, cfg), server(db, d, cfg)).tupled.use { case (a, b) =>
+    val (first, claims, last, runs) = run(documents(open = true).flatMap(d => (server(db, d, cfg), server(db, d, cfg)).tupled.use { case (a, b) =>
       for {
         first <- a.state("docs")
+        // Whenever a due time was claimed or a run began to wait: a slow machine skips due times, and answers several with one run
+        _ <- execute(db,
+          """CREATE TABLE claims (due TIMESTAMPTZ, waited BOOLEAN, claimed_at TIMESTAMPTZ);
+            |CREATE FUNCTION note_claim() RETURNS trigger LANGUAGE plpgsql AS
+            |  $$ BEGIN INSERT INTO claims VALUES (NEW.counted_from, OLD.waiting IS NOT NULL, now()); RETURN NULL; END $$;
+            |CREATE TRIGGER note_claim AFTER UPDATE ON ingestion_schedules FOR EACH ROW
+            |  WHEN (NEW.counted_from <> OLD.counted_from OR (OLD.waiting IS NULL AND NEW.waiting IS NOT NULL))
+            |  EXECUTE FUNCTION note_claim()""".stripMargin)
         _ <- (a.scheduling, b.scheduling).tupled.surround(eventually(b.runs)(_.size >= 4))
         // What was claimed last may not have begun
         last <- b.state("docs")
         runs <- a.runs
-      } yield (first, last, runs)
+        claims <- readClaims(db)
+      } yield (first, claims, last, runs)
     }))
     runs.map(r => (r.source, r.trigger)).distinct shouldBe Seq(("docs", "schedule"))
-    runs.size + last.waiting.size shouldBe Duration.between(first.countedFrom, last.countedFrom).toSeconds
+    runs.size + last.waiting.size shouldBe claims.count(!_.waited)
+    // Each is claimed once, and none is skipped that was still to come at the claim before
+    claims.map(_.due) shouldBe first.nextDue.toList ++
+      claims.init.map(c => first.countedFrom.plusSeconds(Duration.between(first.countedFrom, c.at).toSeconds + 1))
   }
 
   they should "run the due time of a cron schedule once" in withContainers { pg =>

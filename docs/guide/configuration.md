@@ -257,6 +257,8 @@ To change the model without downtime, rebuild the index:
    curl -X POST -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" -d '{}' http://localhost:8080/api/v1/index/rebuild
    ```
 
+   To be sure that it goes where the estimate said, also if your servers are configured differently, [send that along](/api/rebuild#start).
+
 4. Watch it with `GET /api/v1/index`. The servers build a second index from the stored texts, in the background. Searches, answers and
    writes go on with the old one. When the new index is complete, every server switches to it by itself.
 5. When you are satisfied, remove the old index with `DELETE /api/v1/index/{id}`. **Until then every new or changed document is embedded twice, once by
@@ -341,7 +343,7 @@ embedding provider). See [Chunking](chunking.md).
 | `RAG_RRF_K` | `60` | RRF k parameter (for rrf strategy) |
 
 Search is hybrid: vectors in pgvector and BM25 keywords in PostgreSQL full-text search
-(llm4s `RAGConfig.withPgHybrid`), so the keyword index survives restarts.
+(llm4s `PgKeywordIndex`), so the keyword index survives restarts.
 
 ### Reranking
 
@@ -1067,6 +1069,10 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   that source's next run.
 - **New `metadata` in a source's configuration reaches only new and changed documents.** Another
   `collection` moves the unchanged ones too, which embeds them again.
+- **Sources should not share documents.** A document belongs to the source that listed it last, so each run takes it
+  over from the other source. If the sources name different collections, each run also moves the document and embeds it
+  again, which costs money and makes it jump between the collections. Give each source its own files or pages, or name the same
+  collection in both. The log warns when a run takes over documents of another configured source, with their number.
 - **A document that fails to update keeps its indexed version** when it cannot be read or
   embedded. The source's next run tries it again.
 - **Source names must stay stable.** A source's `name` identifies its documents. If you rename

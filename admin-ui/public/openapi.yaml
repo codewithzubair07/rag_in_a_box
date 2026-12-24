@@ -2405,6 +2405,15 @@ paths:
                   type: boolean
                   default: false
                   description: Go on without the documents whose text is not stored
+                embeddingProvider:
+                  type: string
+                  description: That of the estimate. 409 if this server would use another one
+                address:
+                  type: string
+                  description: That of the estimate. 409 if this server would send the documents elsewhere
+                embeddingModel:
+                  type: string
+                  description: That of the estimate. 409 if this server would use another one
       responses:
         '202':
           description: The new index

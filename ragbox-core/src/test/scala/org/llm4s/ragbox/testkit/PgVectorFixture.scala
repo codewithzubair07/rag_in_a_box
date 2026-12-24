@@ -161,7 +161,7 @@ trait PgVectorFixture extends TestContainerForAll { self: Suite =>
     configure: AppConfig => AppConfig = identity
   ): Resource[IO, RAGService] =
     for {
-      ds <- pool(db)
+      ds <- pool(db, db.poolSize)
       config <- Resource.eval(RAGService.withIndexTable(configure(testConfig(db, llm)), ds))
       _ <- searchIndex(ds, config.database)
       service <- Resource.make(RAGService.create(config, ds, registryFor(embeddings, llm)))(_.close())

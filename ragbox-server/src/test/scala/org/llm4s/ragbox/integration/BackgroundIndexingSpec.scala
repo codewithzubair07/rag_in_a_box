@@ -14,7 +14,7 @@ import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.auth.{Principal, TokenScope}
 import org.llm4s.ragbox.config.{AppConfig, DatabaseConfig, DocumentsConfig}
 import org.llm4s.ragbox.ingestion.{DirectorySourceConfig, IngestionConfig, IngestionService}
-import org.llm4s.ragbox.registry.DocumentEntry
+import org.llm4s.ragbox.registry.{DocumentEntry, DocumentRegistry}
 import org.llm4s.ragbox.routes.{DocumentRoutes, IndexRoutes, IngestionRoutes}
 import org.llm4s.ragbox.service.{DocumentIngestion, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture, TestAuth}
@@ -107,8 +107,8 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       .void.timeoutAndForget(2.minutes).unsafeRunSync()
   }
 
-  private def working[A](service: RAGService, pause: FiniteDuration = 50.millis)(during: IO[A]): IO[A] =
-    service.indexWaiting(poll = 50.millis, pause = pause).background.surround(during)
+  private def working[A](service: RAGService, pause: FiniteDuration = 50.millis, extendEvery: FiniteDuration = DocumentRegistry.ClaimedFor / 5)(during: IO[A]): IO[A] =
+    service.indexWaiting(poll = 50.millis, pause = pause, extendEvery = extendEvery).background.surround(during)
 
   private def until(condition: IO[Boolean]): IO[Unit] = (IO.sleep(20.millis) *> condition).iterateUntil(identity).timeout(60.seconds).void
 
@@ -162,7 +162,7 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     val claimedFor = f.rows("SELECT extract(epoch FROM next_attempt_at - now()) FROM document_index").map(_.head.toDouble)
     for {
       _ <- f.dams(1)
-      _ <- working(f.service)(for {
+      _ <- working(f.service, extendEvery = 200.millis)(for {
         _ <- until(IO(gate.held == 1))
         first <- f.rows("SELECT next_attempt_at::text FROM document_index")
         _ <- until(f.rows("SELECT next_attempt_at::text FROM document_index").map(_ != first))
