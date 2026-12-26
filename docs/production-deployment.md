@@ -83,6 +83,10 @@ start the servers with `DB_MIGRATE_ON_START=false`:
 docker run --rm --env-file .env ragbox:latest --migrate-only
 ```
 
+Migrations at startup need `DB_POOL_SIZE` of at least 2. To run with `DB_POOL_SIZE=1`, migrate
+with `--migrate-only` first (it uses a pool of its own with two connections) and start the servers
+with `DB_MIGRATE_ON_START=false`.
+
 The database user needs permission to create tables and indexes in its schema.
 `scripts/init-db.sql` only creates the `vector` extension (which needs a superuser); everything
 else is created by the migrations and by llm4s.

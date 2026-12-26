@@ -41,6 +41,10 @@ final case class AppConfig(
 
     if (database.poolSize < 1) {
       errors += s"DB_POOL_SIZE must be at least 1 (got ${database.poolSize})"
+    } else if (database.poolSize == 1 && database.migrateOnStart) {
+      // Flyway holds its lock on one connection and migrates on another
+      errors += "DB_POOL_SIZE must be at least 2 when migrations run at startup. For a pool of 1, " +
+        "migrate first with --migrate-only, then start with DB_MIGRATE_ON_START=false"
     }
 
     // JWT secret is required when auth mode is Basic

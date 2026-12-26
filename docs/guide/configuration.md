@@ -53,7 +53,7 @@ PostgreSQL with pgvector is required for vector storage.
 | `PG_PASSWORD` | `rag` | Database password |
 | `PG_TABLE_NAME` | `rag_embeddings` | Table for vector embeddings. Read at the first start only: afterwards the server keeps to that table, and warns if another one is set |
 | `DATABASE_URL` | - | Alternative: full connection URL (overrides the settings above) |
-| `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)) |
+| `DB_POOL_SIZE` | `10` | Size of the connection pool shared by every component (document and ingestion locks use their own connections, see [Several replicas](#several-replicas)). At least `2` when migrations run at startup; `1` needs `DB_MIGRATE_ON_START=false` |
 | `DB_MIGRATE_ON_START` | `true` | Apply pending schema migrations at startup (see below) |
 
 ### Schema migrations
