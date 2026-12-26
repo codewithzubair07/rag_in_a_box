@@ -337,7 +337,8 @@ class IndexRecordSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     """ALTER TABLE document_index DROP CONSTRAINT document_index_document_id_key, DROP COLUMN index_id;
       |ALTER TABLE document_index ADD PRIMARY KEY (document_id);
       |DROP TABLE search_indexes; DROP FUNCTION search_indexes_require_active();
-      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9', '10', '11', '12', '13')""".stripMargin)
+      |DROP TABLE destination_key;
+      |DELETE FROM flyway_schema_history WHERE version IN ('8', '9', '10', '11', '12', '13', '14')""".stripMargin)
 
   private def upgrade(db: DatabaseConfig): IO[Unit] = Migrations.migrate(dataSource(db)).map(_.schemaVersion shouldBe Some("14")).void
 

@@ -149,7 +149,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     val again = migrate(db)
     again.applied shouldBe empty
     again.schemaVersion shouldBe Some("14")
-    history(db) should have size 13
+    history(db) should have size 14
     schema(db) shouldBe before
   }
 
@@ -260,7 +260,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
           |INSERT INTO collection_configs (collection, strategy) VALUES ('docs', 'markdown');
           |""".stripMargin)
 
-      val tables = RagboxTables.filterNot(t => t == "document_index" || t == "search_indexes" || t == "ingestion_runs" || t == "ingestion_schedules" || t.startsWith("index_")).toSeq.sorted
+      val tables = RagboxTables.filterNot(t => t == "document_index" || t == "search_indexes" || t == "ingestion_runs" || t == "ingestion_schedules" || t == "destination_key" || t.startsWith("index_")).toSeq.sorted
       def contents(): Seq[String] =
         tables.map { t =>
           // Without the columns V4, V6 and V9 add
@@ -280,6 +280,7 @@ class MigrationSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
 
       // Same schema as a fresh database, same data; llm4s's tables untouched
       val adopted = schema(db)
+      adopted.tables should contain("destination_key")
       Schema(
         tables = adopted.tables -- llm4sTables,
         columns = adopted.columns.filterNot(c => llm4sTables(c._1)),
