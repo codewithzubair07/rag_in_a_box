@@ -996,6 +996,7 @@
   },
   "RebuildEstimate" : {
     "address" : "https://api.openai.com/v1",
+    "destination" : "9f2c4e",
     "characters" : 12000,
     "chunkOverlap" : 150,
     "chunkSize" : 800,

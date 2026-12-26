@@ -40,7 +40,7 @@ function index(id: number, state: IndexStatus['state'], overrides: Partial<Index
 }
 
 const estimate: RebuildEstimate = {
-  embeddingProvider: 'voyage', address: 'https://voyage.example/v1', embeddingModel: 'voyage-3', embeddingDimensions: 1024,
+  embeddingProvider: 'voyage', address: 'https://voyage.example/v1', destination: '9f2c4e', embeddingModel: 'voyage-3', embeddingDimensions: 1024,
   chunkingStrategy: 'sentence', chunkSize: 800, chunkOverlap: 150, documents: 5, characters: 12000, chunks: 20,
   embeddingCalls: 6, documentsWithoutText: 0, withoutTextExamples: []
 }

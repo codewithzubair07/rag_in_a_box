@@ -262,7 +262,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
     entry("IndexStatus", indexStatus),
     entry("IndexesResponse", IndexesResponse(Seq(indexStatus))),
     entry("RebuildEstimate", RebuildEstimate(
-      embeddingProvider = "openai", address = "https://api.openai.com/v1", embeddingModel = "text-embedding-3-large",
+      embeddingProvider = "openai", address = "https://api.openai.com/v1", destination = "9f2c4e", embeddingModel = "text-embedding-3-large",
       embeddingDimensions = Some(3072), chunkingStrategy = "sentence", chunkSize = 800, chunkOverlap = 150, documents = 5,
       characters = 12000, chunks = 20, embeddingCalls = 6, documentsWithoutText = 1, withoutTextExamples = Seq("old-1")
     )),

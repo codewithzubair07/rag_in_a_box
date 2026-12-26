@@ -1180,6 +1180,8 @@ export interface RebuildEstimate {
   embeddingProvider: string
   /** Where the provider gets the text of every document. */
   address: string
+  /** Opaque name of the whole URL, sent back when starting. */
+  destination: string
   embeddingModel: string
   embeddingDimensions: number | null
   chunkingStrategy: string
