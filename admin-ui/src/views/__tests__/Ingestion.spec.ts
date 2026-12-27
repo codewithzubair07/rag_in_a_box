@@ -28,15 +28,16 @@ const failed = {
   error: null,
   removalsHeldBack: 0,
   notStarted: false,
-  cancelled: false
+  cancelled: false,
+  failures: [{ document: 'https://example.com/a', error: 'HTTP 404: Not Found' }]
 }
-const complete = { ...failed, documentsAdded: 2, documentsFailed: 0 }
+const complete = { ...failed, documentsAdded: 2, documentsFailed: 0, failures: [] }
 
 const run = (state: IngestionRun['state'], overrides: Partial<IngestionRun> = {}): IngestionRun => ({
   id: 1, source: 'docs/a', sourceType: 'url', trigger: 'schedule', state,
   startedAt: '2026-01-15T10:30:00Z', endedAt: '2026-01-15T10:30:05Z',
   documentsAdded: 0, documentsUpdated: 0, documentsDeleted: 0, documentsUnchanged: 7, documentsFailed: 0,
-  removalsHeldBack: 0, removalsHeldBackReason: null, error: null, ...overrides
+  removalsHeldBack: 0, removalsHeldBackReason: null, error: null, failures: [], ...overrides
 })
 const unknownCounts = {
   documentsAdded: null, documentsUpdated: null, documentsDeleted: null, documentsUnchanged: null, documentsFailed: null,
@@ -378,6 +379,20 @@ describe('Ingestion view', () => {
       expect(cells(1)[0]).toBe('Some documents failed')
       const icons = [4, 3, 2].map((id) => row(id).get('.v-chip .v-icon').classes().join(' '))
       expect(new Set(icons).size).toBe(3)
+    })
+
+    it('says why documents failed, for the run they failed in and on the card of the source', async () => {
+      const failures = [{ document: 'https://example.com/a', error: 'HTTP 404: Not Found' }]
+      const partly = run('succeeded_with_failures', { id: 2, documentsFailed: 12, failures })
+      serve([source({ lastRun: partly })], [partly, run('succeeded', { id: 1 })])
+      await mountPage()
+
+      for (const place of [row(2), wrapper.get('[data-testid="source-docs/a"]')]) {
+        expect(place.get('summary').text()).toBe('Why 12 document(s) failed')
+        expect(place.get('details').text()).toContain('https://example.com/a: HTTP 404: Not Found')
+        expect(place.get('details').text()).toContain('And 11 more.')
+      }
+      expect(row(1).find('details').exists()).toBe(false)
     })
 
     it('asks the server for one source, and for another page', async () => {

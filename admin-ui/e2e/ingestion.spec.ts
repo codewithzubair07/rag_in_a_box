@@ -62,4 +62,31 @@ test.describe('Ingestion', () => {
       await asConfigured(request)
     }
   })
+
+  test('says in the history which documents of a run failed, and why', async ({ page, request }) => {
+    const { config } = ((await (await request.get('/api/v1/ingest/sources')).json()) as { name: string; config: { path: string } }[])
+      .find((source) => source.name === SOURCE)!
+    // The directory can be read, but its documents cannot be stored in a collection that does not exist
+    const collection = 'e2e-no-such-collection'
+    const response = await request.post('/api/v1/ingest/directory', { data: { path: config.path, metadata: { collection } } })
+    expect(response.status(), await response.text()).toBe(200)
+    const result = (await response.json()) as { documentsAdded: number; documentsFailed: number; failures: { document: string; error: string }[] }
+    expect(result.documentsAdded).toBe(0)
+    expect(result.documentsFailed).toBeGreaterThan(0)
+    expect(result.failures[0]!.error).toContain(collection)
+
+    const { runs } = (await (await request.get(`/api/v1/ingest/runs?source=${encodeURIComponent(`api:directory:${config.path}`)}&pageSize=1`)).json()) as {
+      runs: { id: number; failures: unknown }[]
+    }
+    expect(runs[0]!.failures).toEqual(result.failures)
+
+    await page.goto('./ingestion')
+    const run = page.getByTestId(`run-${runs[0]!.id}`)
+    await expect(run).toContainText('Some documents failed')
+    const reason = run.getByText(result.failures[0]!.error).first()
+    await expect(reason).toBeHidden()
+    await run.getByText(`Why ${result.documentsFailed} document(s) failed`).click()
+    await expect(reason).toBeVisible()
+    await expect(run.getByText(result.failures[0]!.document).first()).toBeVisible()
+  })
 })

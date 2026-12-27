@@ -11,7 +11,7 @@ import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.ingestion._
 import org.llm4s.ragbox.metrics.AppMetrics
-import org.llm4s.ragbox.model.IngestionRun
+import org.llm4s.ragbox.model.{IngestionFailure, IngestionRun}
 import org.llm4s.ragbox.routes.IngestionRoutes
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, LogCapture, PgVectorFixture}
 import org.llm4s.ragbox.testkit.TestAuth.*
@@ -216,6 +216,78 @@ class IngestionHistorySpec extends AnyFlatSpec with Matchers with PgVectorFixtur
         status.lastResults.map(_.error) shouldBe Seq(history.head.error)
       }
     })
+  }
+
+  "The documents that failed" should "be named in the history and the status of every server, also after a restart" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val dir = handbook()
+    Files.writeString(dir.resolve("broken.txt"), "%PDF-1.4 and no more")
+    val cfg = config(db, dir)
+    run((server(db, cfg), server(db, cfg)).tupled.use { case (a, b) =>
+      for {
+        result <- a.runSource("docs").map(_.get)
+        shown <- runs(b, Some("docs"))
+        status <- b.getStatus
+        restarted <- server(db, cfg).use(runs(_, Some("docs")))
+        _ <- IO.blocking(Files.delete(dir.resolve("broken.txt")))
+        _ <- a.runSource("docs", maxRemovals = Some(1))
+        repaired <- runs(b, Some("docs"))
+        repairedStatus <- b.getStatus
+      } yield {
+        (result.documentsAdded, result.documentsFailed) shouldBe (1, 1)
+        result.failures.map(f => Path.of(f.document).getFileName.toString) shouldBe Seq("broken.txt")
+        shown.map(r => (r.state, r.failures)) shouldBe Seq(("succeeded_with_failures", result.failures))
+        status.lastResults.map(_.failures) shouldBe Seq(result.failures)
+        status.sources("docs").lastRun.map(_.failures) shouldBe Some(result.failures)
+        restarted shouldBe shown
+        // A later run does not change what is known of an earlier one
+        repaired.map(_.failures) shouldBe Seq(Nil, result.failures)
+        repairedStatus.lastResults.map(_.failures) shouldBe Seq(Nil)
+      }
+    })
+  }
+
+  it should "be stored whatever the errors contain, and never keep a run from ending" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    def result(failures: IngestionFailure*) = IngestionResult(
+      "s", "url", 0, 0, 0, 0, failures.size, java.time.Instant.EPOCH, java.time.Instant.EPOCH, failures = failures
+    )
+    val quoted = IngestionFailure("""C:\docs\"a".txt""", "line\tone \u0001 \\u0000 \u00fc \uD83D\uDE00 {\"json\": [1]}")
+    // PostgreSQL refuses U+0000 in JSON, and an error that is cut off can end in half a character
+    val awkward = IngestionFailure("a\u0000b", "cut \uD83D")
+    val (stored, unended) = run(pool(db).use { ds =>
+      val history = new IngestionHistory(ds)
+      for {
+        id <- history.started("s", "url", IngestionTrigger.Manual)
+        _ <- history.ended(id, IngestionHistory.RunEnd.of("s", result(quoted, awkward)))
+        _ <- history.add("s", "url", IngestionTrigger.Manual, 1.second, IngestionHistory.RunEnd.failed("s", "no such host"))
+        page <- history.list(None, 10, 0)
+      } yield (page._1.last, page._1.head)
+    })
+    stored.state shouldBe "succeeded_with_failures"
+    stored.documentsFailed shouldBe Some(2)
+    stored.failures.head shouldBe quoted
+    stored.failures(1).document shouldBe "ab"
+    stored.failures(1).error should startWith("cut ")
+    (unended.state, unended.failures) shouldBe ("failed", Nil)
+  }
+
+  it should "be none for a run from before they were recorded, without hiding how many there were" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val old = run(server(db, config(db, handbook())).use(service =>
+      insert(db, "docs", "succeeded_with_failures", 1) *> execute(db, "UPDATE ingestion_runs SET documents_failed = 3") *> runs(service)))
+    old.map(r => (r.documentsFailed, r.failures)) shouldBe Seq((Some(3), Nil))
+  }
+
+  it should "not have secrets, in the history or in the database" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val (shown, stored) = run(server(db, config(db, handbook())).use { service =>
+      service.ingestUrls(Seq("http://127.0.0.1:1/a?token=s3cr3t")) *>
+        runs(service).product(strings(db, "SELECT failures::text FROM ingestion_runs"))
+    })
+    shown.flatMap(_.failures).map(_.document) shouldBe Seq("http://127.0.0.1:1/a?token=****")
+    stored should have size 1
+    stored.head should not include "s3cr3t"
   }
 
   "Requests" should "be in the history under api:directory and api:url, unless they are refused" in withContainers { pg =>

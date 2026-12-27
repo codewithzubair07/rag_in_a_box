@@ -7,6 +7,7 @@ import { useWebSocketStore } from '@/stores/websocket'
 import { useNotification } from '@/composables/useNotification'
 import { isHttpStatus, toAppError, type AppError } from '@/composables/useApiError'
 import ErrorAlert from '@/components/ErrorAlert.vue'
+import FailedDocuments from '@/components/FailedDocuments.vue'
 
 const notification = useNotification()
 const wsStore = useWebSocketStore()
@@ -420,6 +421,7 @@ watch(() => wsStore.ingestionProgress, () => store.load(), { deep: true })
                       {{ [formatDate(source.lastRun.startedAt), formatDuration(source.lastRun), changes(source.lastRun)].filter(Boolean).join(' · ') }}
                       <!-- Removals held back have an alert below -->
                       <div v-if="!source.lastRun.removalsHeldBack && notes(source.lastRun)">{{ notes(source.lastRun) }}</div>
+                      <FailedDocuments :run="source.lastRun" />
                     </template>
                     <template v-else>None yet</template>
                   </td>
@@ -572,6 +574,7 @@ watch(() => wsStore.ingestionProgress, () => store.load(), { deep: true })
                   <span class="text-high-emphasis">{{ states[run.state].label }}</span>
                 </v-chip>
                 <div v-if="notes(run)" class="text-body-small mt-1">{{ notes(run) }}</div>
+                <FailedDocuments :run="run" />
               </td>
               <td class="source-name server-text">{{ run.source }}</td>
               <td class="text-no-wrap">{{ formatDate(run.startedAt) }}</td>

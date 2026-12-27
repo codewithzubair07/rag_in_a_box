@@ -13,7 +13,7 @@ import org.http4s.implicits._
 import org.llm4s.error.NetworkError
 import org.llm4s.rag.loader.{Document, DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
 import org.llm4s.rag.loader.s3.S3DocumentSource
-import org.llm4s.ragbox.model.DocumentUpsertResponse
+import org.llm4s.ragbox.model.{DocumentUpsertResponse, IngestionFailure}
 import org.llm4s.ragbox.routes.IngestionRoutes
 import org.llm4s.ragbox.testkit.{LogCapture, MockRAGService}
 import org.llm4s.security.Secret
@@ -401,6 +401,68 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     failed shouldBe 150
     logged should have size 101
     logged.last shouldBe "failing: more than 100 documents failed; the others are only counted"
+  }
+
+  it should "name the first documents that failed in the result, and why, without the secrets in it" in {
+    val secret = "hn4kd8hn"
+    val page = s"https://docs.example.com/a?token=$secret"
+    val refusing = new MockRAGService() {
+      override def upsertSourceDocument(
+        sourceId: String,
+        documentId: String,
+        content: String,
+        metadata: Map[String, String],
+        outdated: Map[String, String] => Boolean,
+        check: DocumentCheck
+      ): IO[DocumentUpsertResponse] =
+        if (content == "good") super.upsertSourceDocument(sourceId, documentId, content, metadata, outdated, check)
+        else IO.raiseError(new RuntimeException(if (content == "silent") null else s"Not stored: $documentId"))
+    }
+    val service = IngestionService(refusing, IngestionConfig(enabled = true))
+    def run(results: LoadResult*): IngestionResult =
+      IO.realTimeInstant.flatMap(service.syncSource("failing", "failing", "url", FixedResultsLoader(results), removeUnlisted = false, _)).unsafeRunSync()
+
+    val mixed = run(
+      LoadResult.success(Document("good", "good")),
+      LoadResult.success(Document(page, "bad")),
+      // The loader does not say which document it is: the address has to do
+      LoadResult.failure(page, NetworkError(s"HTTP 403 for $page", None, "docs")),
+      LoadResult.success(Document("silent", "silent"))
+    )
+    (mixed.documentsAdded, mixed.documentsFailed) shouldBe (1, 3)
+    mixed.failures shouldBe Seq(
+      IngestionFailure("https://docs.example.com/a?token=****", "Not stored: https://docs.example.com/a?token=****"),
+      IngestionFailure("https://docs.example.com/a?token=****", "HTTP 403 for https://docs.example.com/a?token=****"),
+      IngestionFailure("silent", "null")
+    )
+
+    run(LoadResult.success(Document("good", "good"))).failures shouldBe empty
+
+    // Exactly as many as are named, and more
+    val most = IngestionService.MaxReportedFailures
+    Seq(most, most + 1, 150).foreach { count =>
+      val result = run((1 to count).map(n => LoadResult.success(Document(s"doc-$n", "bad")))*)
+      result.documentsFailed shouldBe count
+      result.failures.map(_.document) shouldBe (1 to most).map(n => s"doc-$n")
+    }
+  }
+
+  it should "answer a run with the documents that failed" in {
+    val dir = Files.createTempDirectory("ragbox-failures")
+    Files.writeString(dir.resolve("good.txt"), "text")
+    Files.writeString(dir.resolve("broken.txt"), "%PDF-1.4 and no more")
+    val config = IngestionConfig(enabled = true, sources = Seq(DirectorySourceConfig("docs", dir.toString, Set("*.txt"))))
+    val routes = IngestionRoutes.routes(IngestionService(new MockRAGService(), config)).asAdmin.orNotFound
+    val response = routes.run(Request[IO](Method.POST, uri"/api/v1/ingest/run/docs")).unsafeRunSync()
+    val answer = io.circe.parser.parse(response.as[String].unsafeRunSync()).toOption.get.hcursor
+
+    // One bad file does not fail the run
+    response.status shouldBe Status.Ok
+    (answer.get[Int]("documentsAdded"), answer.get[Int]("documentsFailed")) shouldBe (Right(1), Right(1))
+    val failures = answer.get[Seq[IngestionFailure]]("failures").toOption.get
+    failures should have size 1
+    failures.head.document should endWith("broken.txt")
+    failures.head.error should not be empty
   }
 
   it should "run nothing, and leave its flag clear, when the cluster-wide lock is held elsewhere" in {

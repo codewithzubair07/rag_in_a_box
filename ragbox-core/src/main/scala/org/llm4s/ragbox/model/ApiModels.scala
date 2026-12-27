@@ -520,8 +520,13 @@ final case class UrlIngestRequest(
   metadata: Option[Map[String, String]] = None
 ) derives Codec.AsObject
 
+/** A document that a run could not read or store, and why. Both are fit to show: secrets in URLs are masked. */
+final case class IngestionFailure(document: String, error: String) derives Codec.AsObject
+
 /**
  * Response from an ingestion operation. The documents added and updated are stored; they are indexed in the background.
+ *
+ * @param failures the first of the failed documents; `documentsFailed` counts all
  */
 final case class IngestResponse(
   sourceName: String,
@@ -536,7 +541,8 @@ final case class IngestResponse(
   removalsHeldBack: Int,
   removalsHeldBackReason: Option[String] = None,
   notStarted: Boolean = false, // In a run of all sources: `error` says why
-  cancelled: Boolean = false // `error` says so
+  cancelled: Boolean = false, // `error` says so
+  failures: Seq[IngestionFailure] = Seq.empty
 ) derives Codec.AsObject
 
 /**
@@ -600,6 +606,7 @@ final case class IngestionStatusResponse(
  * @param endedAt None while it runs, and if it was interrupted
  * @param documentsAdded this and the other counts are None unless the run reached its end. They count what was stored: whether that is
  *                       indexed yet is in [[SourceInfo]]
+ * @param failures the first of the failed documents. Empty also if the run did not reach its end, or is from before they were recorded
  */
 final case class IngestionRun(
   id: Long,
@@ -616,7 +623,8 @@ final case class IngestionRun(
   documentsFailed: Option[Int],
   removalsHeldBack: Option[Int],
   removalsHeldBackReason: Option[String],
-  error: Option[String]
+  error: Option[String],
+  failures: Seq[IngestionFailure] = Seq.empty
 ) derives Codec.AsObject
 
 object IngestionRun {

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import type { AppError } from '@/composables/useApiError'
+import type { IngestResult } from '@/types/api'
 
 const push = vi.fn()
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
@@ -13,7 +14,7 @@ vi.mock('@/composables/useNotification', () => ({ useNotification: () => notify 
 import Upload from '../Upload.vue'
 
 /** The answer of `POST /ingest/url`, with `counts` in place of its zeros. */
-function result(counts: Record<string, number>) {
+function result(counts: Partial<IngestResult>) {
   return {
     data: {
       sourceName: 'url-ingest',
@@ -25,6 +26,7 @@ function result(counts: Record<string, number>) {
       documentsFailed: 0,
       durationMs: 5,
       error: null,
+      failures: [],
       ...counts
     }
   }
@@ -74,6 +76,15 @@ describe('Upload view, from a URL', () => {
 
     expect(wrapper.text()).toContain(message)
     expect(wrapper.text()).not.toContain('Success!')
+  })
+
+  it.each([
+    ['HTTP 404: Not Found', 'fetch or store this page: HTTP 404: Not Found. Check that'],
+    ["Collection 'missing' does not exist.", "fetch or store this page: Collection 'missing' does not exist. Check that"]
+  ])('says why a page failed: %s', async (error, message) => {
+    post.mockResolvedValue(result({ documentsFailed: 1, failures: [{ document: 'https://example.com/a', error }] }))
+
+    expect((await submitUrl('https://example.com/a')).text()).toContain(message)
   })
 
   it('shows why the server refused a URL', async () => {

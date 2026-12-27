@@ -381,6 +381,13 @@ curl -X POST http://localhost:8080/api/v1/documents \
 5. **Accepted (202), `"indexed": false`:** this is no error. The document is stored, but the embedding provider or the
    database failed. The server tries again: see [My document is not found](#my-document-is-not-found).
 
+### A run says that documents failed
+
+Open the *Ingestion* page: the run in the history, and the last run of the source, say which documents failed and why. The API has the same in
+[`failures`](api/ingestion.md#failures). It names the first 10 documents of a run, and the server log the first 100.
+
+Runs of versions that did not record this yet have only the number. Run the source again to see the reasons.
+
 ### Documents gone from a source are still found
 
 The run may have held back the removals because the source listed nothing, or far fewer documents than
@@ -390,7 +397,7 @@ documents are really gone, approve the removal (for `POST /api/v1/ingest/directo
 [Limit on removals](guide/configuration.md#removal-limit).
 
 If `removalsHeldBack` is `0` but there is a reason, the run could not tell what is gone, and an approval does not help.
-Raise `max-pages` of the source, or look in the log for what could not be read. A page that answers `404` or `410` does not cause this.
+Raise `max-pages` of the source, or see [`failures`](api/ingestion.md#failures) and the log for what could not be read. A page that answers `404` or `410` does not cause this.
 
 ### Duplicate documents
 
