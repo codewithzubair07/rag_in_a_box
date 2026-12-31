@@ -83,6 +83,10 @@ start the servers with `DB_MIGRATE_ON_START=false`:
 docker run --rm --env-file .env ragbox:latest --migrate-only
 ```
 
+Migrations at startup need `DB_POOL_SIZE` of at least 2. To run with `DB_POOL_SIZE=1`, migrate
+with `--migrate-only` first (it uses a pool of its own with two connections) and start the servers
+with `DB_MIGRATE_ON_START=false`.
+
 The database user needs permission to create tables and indexes in its schema.
 `scripts/init-db.sql` only creates the `vector` extension (which needs a superuser); everything
 else is created by the migrations and by llm4s.
@@ -787,6 +791,15 @@ kubectl rollout status statefulset/ragbox-postgres -n ragbox
 The data stays, as it is in the claim `ragbox-postgres-pvc`: do not delete that. The server cannot answer until the new pod is ready.
 If you forget to delete the Deployment, the new pod does not start and the old PostgreSQL goes on, except on storage that several nodes can use at once, such as NFS. Your volume must still have the data of
 the same PostgreSQL version: [15 to 18](#postgres-18) needs its own steps.
+
+### Ingestion runs say why documents failed {#run-failures}
+
+The result of an ingestion run and the [history](api/ingestion.md#runs) name [the first 10 documents that failed, and why](api/ingestion.md#failures). Before,
+only the server log had the reasons. The admin UI shows them on the *Ingestion* page.
+
+- **Only administrators can see them**, as all of the ingestion API. Secrets in URLs are masked before they are stored.
+- **Rolling updates work**, and you can go back to the previous version. Runs of older servers have no reasons, only the number.
+- **The migration** adds a column to `ingestion_runs`, and changes no rows.
 
 ### Ingestion runs store, and the servers index in the background {#background-indexing}
 

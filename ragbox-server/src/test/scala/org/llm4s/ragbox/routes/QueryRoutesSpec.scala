@@ -19,6 +19,7 @@ import org.llm4s.ragbox.testkit.{MockRAGService, InMemoryQueryLogRegistry, TestF
 import org.llm4s.ragbox.auth.Principal
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.service.RAGService
+import org.llm4s.vectorstore.MetadataFilter
 
 import scala.concurrent.duration._
 
@@ -77,9 +78,10 @@ class QueryRoutesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEach 
     }
     val service = new MockRAGService() {
       override def answer(
-        principal: Principal, question: String, collectionPattern: String, topK: Option[Int], overrides: RAGService.SettingsOverride
+        principal: Principal, question: String, collectionPattern: String, topK: Option[Int], overrides: RAGService.SettingsOverride,
+        filter: Option[MetadataFilter]
       ): IO[QueryResponse] =
-        IO { clockChange = (-1).hour.toMillis } *> super.answer(principal, question, collectionPattern, topK, overrides)
+        IO { clockChange = (-1).hour.toMillis } *> super.answer(principal, question, collectionPattern, topK, overrides, filter)
     }
     val request = Request[IO](Method.POST, uri"/api/v1/query").withEntity("""{"question": "What is RAG?"}""")
       .withContentType(`Content-Type`(MediaType.application.json))

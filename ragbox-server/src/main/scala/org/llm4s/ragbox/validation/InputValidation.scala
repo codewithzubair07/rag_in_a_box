@@ -25,7 +25,9 @@ object InputValidation {
     maxMetadataKeys: Int = 50,                           // 50 keys
     maxMetadataValueLength: Int = 10000,                 // 10,000 chars per value
     maxDocumentIdLength: Int = 500,                      // 500 chars
-    maxBatchSize: Int = 1000                             // 1000 items per batch
+    maxBatchSize: Int = 1000,                            // 1000 items per batch
+    maxFilterFields: Int = 10,                           // 10 fields in a metadata filter
+    maxFilterValues: Int = 100                           // 100 values for each of them
   )
 
   object Config {
@@ -107,6 +109,28 @@ object InputValidation {
         case None =>
           Valid
       }
+    }
+  }
+
+  /**
+   * Validate the metadata `filter` of a search or query. One that names no field, or no value for a field, is
+   * refused rather than guessed at: it could mean everything or nothing. PostgreSQL cannot store a null
+   * character, and fails on one.
+   */
+  def validateFilter(filter: Map[String, Seq[String]], config: Config = Config.default): ValidationResult = {
+    def fieldError(field: String, values: Seq[String]): Option[String] =
+      if ((field +: values).exists(_.contains('\u0000'))) Some("filter must not contain null characters")
+      else if (values.isEmpty) Some(s"filter field '$field' needs at least one value")
+      else if (values.size > config.maxFilterValues)
+        Some(s"filter field '$field' has too many values: ${values.size} exceeds maximum of ${config.maxFilterValues}")
+      else None
+
+    if (filter.isEmpty) {
+      Invalid("filter must name at least one field")
+    } else if (filter.size > config.maxFilterFields) {
+      Invalid(s"filter has too many fields: ${filter.size} exceeds maximum of ${config.maxFilterFields}")
+    } else {
+      filter.toSeq.collectFirst(Function.unlift(fieldError.tupled)).fold(Valid)(Invalid(_))
     }
   }
 

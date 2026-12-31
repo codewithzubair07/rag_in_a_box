@@ -12,7 +12,7 @@ import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
 import org.llm4s.ragbox.service.RagPipelines.blockingResult
 import org.llm4s.types.Result
-import org.llm4s.vectorstore.FusionStrategy
+import org.llm4s.vectorstore.{FusionStrategy, MetadataFilter}
 
 /**
  * Search, answers and chat replies through the llm4s pipelines, with each answer's metrics
@@ -36,11 +36,18 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
 
   /**
    * Search for relevant chunks (no LLM answer generation), among what `auth` may read in the
-   * collections `collectionPattern` matches.
+   * collections `collectionPattern` matches. `filter` narrows that further; it cannot widen it.
    */
-  def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
+  def searchWithPermissions(
+    query: String,
+    auth: UserAuthorization,
+    collectionPattern: String,
+    topK: Option[Int],
+    filter: Option[MetadataFilter] = None
+  ): IO[SearchResponse] =
     parsePattern(collectionPattern).flatMap { pattern =>
-      pipelines.withCurrent(r => searchOn(r, r.queryWithPermissions(auth, pattern, query, Some(resolveTopK(topK)))))
+      val options = RAGQueryOptions(topK = Some(resolveTopK(topK)), filter = filter)
+      pipelines.withCurrent(r => searchOn(r, r.queryWithPermissions(auth, pattern, query, options)))
     }
 
   /** Run `call`, a search on `r`, collecting what llm4s traced. */
@@ -60,6 +67,7 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
    * built on first use, then reused).
    *
    * @param history a chat session's earlier messages, oldest first; the caller bounds how many
+   * @param filter  document metadata every context must have, on top of what `auth` may read
    */
   def answer(
     question: String,
@@ -67,9 +75,10 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
     collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride
+    overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter] = None
   ): IO[QueryResponse] =
-    prepare(question, auth, collectionPattern, history, topK, overrides).flatMap(ask => run(ask, None))
+    prepare(question, auth, collectionPattern, history, topK, overrides, filter).flatMap(ask => run(ask, None))
 
   /**
    * [[answer]], streamed: the contexts the answer is generated from, then each piece of the answer
@@ -86,10 +95,11 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
     collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride
+    overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter] = None
   ): Stream[IO, AnswerEvent] =
     for {
-      ask <- Stream.eval(prepare(question, auth, collectionPattern, history, topK, overrides))
+      ask <- Stream.eval(prepare(question, auth, collectionPattern, history, topK, overrides, filter))
       dispatcher <- Stream.resource(Dispatcher.sequential[IO])
       queue <- Stream.eval(Queue.unbounded[IO, Option[Either[Throwable, AnswerEvent]]])
       emit = (event: AnswerEvent) => dispatcher.unsafeRunSync(queue.offer(Some(Right(event))))
@@ -110,6 +120,7 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
     history: Seq[Message],
     topK: Int,
     overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter],
     options: CompletionOptions
   )
 
@@ -119,7 +130,8 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
     collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride
+    overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter]
   ): IO[Ask] =
     for {
       pattern <- parsePattern(collectionPattern)
@@ -131,6 +143,7 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
       history = Llm4sPipeline.history(history),
       topK = topK.getOrElse(current.topK),
       overrides = overrides,
+      filter = filter,
       options = CompletionOptions().withTemperature(overrides.llmTemperature.getOrElse(current.llmTemperature))
     )
 
@@ -157,6 +170,7 @@ final class QueryService(pipelines: RagPipelines, metrics: Option[AppMetrics] = 
   private def llm4sAnswer(r: RAG, ask: Ask, sink: Option[Sink]): Result[RAGAnswerResult] = {
     val query = RAGQueryOptions(
       topK = Some(ask.topK),
+      filter = ask.filter,
       minScore = ask.overrides.similarityThreshold.flatMap(minScore(r.config, _))
     )
     def onContexts(s: Sink)(contexts: Seq[RAGSearchResult]): Unit = s.onContexts(contexts.map(toContextItem(r.config, _)))
@@ -238,6 +252,15 @@ object QueryService {
    */
   def minScore(config: RAGConfig, similarityThreshold: Double): Option[Double] =
     Option.when(similarityThreshold > 0 && config.fusionStrategy != FusionStrategy.KeywordOnly)((1 + similarityThreshold) / 2)
+
+  /**
+   * The llm4s filter for the `filter` of a request: a chunk's document must have, for every field, one of
+   * the values given for it. None, no filter, without fields; a field without values matches nothing.
+   */
+  def metadataFilter(fields: Map[String, Seq[String]]): Option[MetadataFilter] =
+    fields.toSeq
+      .map { case (field, values) => MetadataFilter.In(field, values.toSet): MetadataFilter }
+      .reduceOption(MetadataFilter.And(_, _))
 
   def parsePattern(pattern: String): IO[CollectionPattern] =
     IO.fromEither(

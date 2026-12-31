@@ -32,6 +32,32 @@ collection-restricted token must pass a `collection` pattern inside its restrict
 | `parent/*` | Direct children of `parent` |
 | `parent/**` | All descendants of `parent` |
 
+## Metadata Filter {#filter}
+
+`/query`, `/query/stream` and `/search` take an optional `filter` on the metadata documents were stored
+with. A document must have, for every field named, one of the values given for it:
+
+```json
+{ "question": "How do refunds work?", "filter": { "lang": ["en"], "team": ["docs", "support"] } }
+```
+
+This searches documents whose `lang` is `en` and whose `team` is `docs` or `support`. A document without
+one of the fields is left out.
+
+- Names and values are compared exactly, including upper and lower case. An unknown field finds nothing.
+- Values are strings, as in the metadata of a document: `"2026"`, not `2026`.
+- A filter names 1 to 10 fields, with 1 to 100 values each. Anything else is refused with `400`.
+- It is applied within the search, to vector and keyword matches alike, so a filter that few documents
+  match still finds up to `topK` chunks.
+- It narrows what the caller may read in `collection`, and never adds to it.
+
+Chat does not take a filter, and the query log does not record it.
+
+A filter uses the metadata that is stored. When a document is sent again with the same content and
+other metadata, the new metadata is [not stored](/api/documents), and the filter goes by the old values.
+
+---
+
 ## Who the Query Runs As
 
 Results are filtered by the authenticated caller's collection permissions and each document's
@@ -56,6 +82,7 @@ POST /api/v1/query
 | `includeMetadata` | boolean | No | `false` returns contexts with an empty `metadata` (`documentId` and `chunkIndex` remain). Default `true` |
 | `experimentId` | string | No | Route the query through this running [experiment](/api/experiments); otherwise the single running experiment (if any) applies |
 | `overrides` | object | No | Per-request settings, see below |
+| `filter` | object | No | Only documents with this metadata, see [Metadata Filter](#filter) |
 
 `overrides` fields: `topK` (1 to 100), `fusionStrategy` (`rrf`, `weighted`, `vector_only`,
 `keyword_only`), `systemPrompt`, `llmTemperature`, `similarityThreshold`. Precedence is experiment group config,
@@ -230,6 +257,7 @@ POST /api/v1/search
 | `query` | string | Yes | The search query (at most 10,000 characters) |
 | `collection` | string | No | Collection pattern (default `*`) |
 | `topK` | integer | No | Chunks to return, 1 to 100 (default: runtime `topK`) |
+| `filter` | object | No | Only documents with this metadata, see [Metadata Filter](#filter) |
 
 ### Example
 
@@ -269,7 +297,7 @@ Searches are not recorded in the query log.
 
 | Status | `error` | When |
 |--------|---------|------|
-| 400 | `bad_request` | Empty or too long question/query, invalid body |
+| 400 | `bad_request` | Empty or too long question/query, invalid `filter`, invalid body |
 | 400 | `configuration_error` | `/query` when no LLM could be built (check `LLM_MODEL` and the provider API key; the server log says why) |
 | 403 | `forbidden` | Token without the `query` scope, or a pattern outside its collection restriction |
 | 500 | `internal_error` | Retrieval or the LLM failed |

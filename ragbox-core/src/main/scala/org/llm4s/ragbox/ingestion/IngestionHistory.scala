@@ -1,8 +1,10 @@
 package org.llm4s.ragbox.ingestion
 
 import cats.effect.IO
+import io.circe.parser.decode
+import io.circe.syntax._
 import org.llm4s.ragbox.db.ConnectionPool
-import org.llm4s.ragbox.model.IngestionRun
+import org.llm4s.ragbox.model.{IngestionFailure, IngestionRun}
 
 import java.sql.{Connection, PreparedStatement, ResultSet}
 import javax.sql.DataSource
@@ -85,7 +87,8 @@ final class IngestionHistory(dataSource: DataSource) {
   private def update(conn: Connection, id: Long, end: RunEnd): Unit =
     Using.resource(conn.prepareStatement(
       """UPDATE ingestion_runs SET state = ?, ended_at = now(), documents_added = ?, documents_updated = ?, documents_deleted = ?,
-        |  documents_unchanged = ?, documents_failed = ?, removals_held_back = ?, removals_held_back_reason = ?, error = ?
+        |  documents_unchanged = ?, documents_failed = ?, removals_held_back = ?, removals_held_back_reason = ?, error = ?,
+        |  failures = ?::jsonb
         |WHERE id = ? AND state = 'running'""".stripMargin
     )) { stmt =>
       stmt.setQueryTimeout(TimeoutSeconds)
@@ -95,9 +98,9 @@ final class IngestionHistory(dataSource: DataSource) {
       )
       counts.zipWithIndex.foreach { case (count, i) => stmt.setObject(i + 2, end.result.map(r => Int.box(count(r))).orNull, java.sql.Types.INTEGER) }
       stmt.setString(8, end.result.flatMap(_.removalsHeldBackReason).orNull)
-      // PostgreSQL cannot store U+0000
-      stmt.setString(9, end.error.map(_.replace("\u0000", "")).orNull)
-      stmt.setLong(10, id)
+      stmt.setString(9, end.error.map(storable).orNull)
+      stmt.setString(10, end.result.map(_.failures.map(f => IngestionFailure(storable(f.document), storable(f.error))).asJson.noSpaces).orNull)
+      stmt.setLong(11, id)
       stmt.executeUpdate()
     }
 
@@ -196,7 +199,8 @@ final class IngestionHistory(dataSource: DataSource) {
       documentsFailed = int("documents_failed"),
       removalsHeldBack = int("removals_held_back"),
       removalsHeldBackReason = Option(rs.getString("removals_held_back_reason")),
-      error = if (state == IngestionRun.Interrupted) Some(InterruptedMessage) else Option(rs.getString("error"))
+      error = if (state == IngestionRun.Interrupted) Some(InterruptedMessage) else Option(rs.getString("error")),
+      failures = Option(rs.getString("failures")).flatMap(decode[Seq[IngestionFailure]](_).toOption).getOrElse(Seq.empty)
     )
   }
 }
@@ -224,6 +228,9 @@ object IngestionHistory {
     "The run was interrupted: its server stopped suddenly, or lost its connection to the database"
 
   private val TimeoutSeconds = 30
+
+  /** PostgreSQL cannot store U+0000, neither in text nor in JSON. */
+  private def storable(text: String): String = text.replace("\u0000", "")
 
   /** The states of a run that reached its end, as SQL. */
   private val Successes = s"'${IngestionRun.Succeeded}', '${IngestionRun.SucceededWithFailures}'"

@@ -7,6 +7,7 @@ import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{DocumentEntry, DocumentRegistry}
 import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.llm4s.ragbox.store.ChunkStore
+import org.llm4s.vectorstore.MetadataFilter
 
 import java.time.Instant
 import java.security.MessageDigest
@@ -36,6 +37,10 @@ class MockRAGService(
 
   /** The settings overrides each answered query was given, oldest first. */
   def getQueryOverrides: Seq[RAGService.SettingsOverride] = overrideCalls
+  private var filterCalls: Seq[Option[MetadataFilter]] = Seq.empty
+
+  /** The metadata filter each search and answered query was given, oldest first. */
+  def getFilters: Seq[Option[MetadataFilter]] = filterCalls
   private var ingestCalls: Seq[(String, String, Map[String, String])] = Seq.empty
   private var deleteCalls: Seq[String] = Seq.empty
 
@@ -87,8 +92,15 @@ class MockRAGService(
   // Override Core Methods
   // ============================================================
 
-  override def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] = {
+  override def searchWithPermissions(
+    query: String,
+    auth: UserAuthorization,
+    collectionPattern: String,
+    topK: Option[Int],
+    filter: Option[MetadataFilter]
+  ): IO[SearchResponse] = {
     searchCalls = searchCalls :+ (query, topK)
+    filterCalls = filterCalls :+ filter
     errorToThrow match {
       case Some(e) => IO.raiseError(e)
       case None => IO.pure(searchResponse)
@@ -100,10 +112,12 @@ class MockRAGService(
     auth: UserAuthorization,
     collectionPattern: String,
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride
+    overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter]
   ): IO[QueryResponse] = {
     queryCalls = queryCalls :+ (question, topK)
     overrideCalls = overrideCalls :+ overrides
+    filterCalls = filterCalls :+ filter
     errorToThrow match {
       case Some(e) => IO.raiseError(e)
       case None => IO.pure(queryResponse)
@@ -142,9 +156,10 @@ class MockRAGService(
     question: String,
     collectionPattern: String,
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride
+    overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter]
   ): fs2.Stream[IO, org.llm4s.ragbox.service.AnswerEvent] =
-    whole(answer(principal, question, collectionPattern, topK, overrides))
+    whole(answer(principal, question, collectionPattern, topK, overrides, filter))
 
   override def chatStreamAs(
     principal: org.llm4s.ragbox.auth.Principal,

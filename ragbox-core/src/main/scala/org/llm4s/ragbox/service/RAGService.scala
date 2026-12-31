@@ -17,6 +17,7 @@ import org.llm4s.ragbox.service.Llm4sPipeline.{ChatTurn, PipelineSettings}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry, PgIndexRegistry}
 import org.llm4s.ragbox.store.{ChunkStore, PgChunkStore}
+import org.llm4s.vectorstore.MetadataFilter
 
 import javax.sql.DataSource
 import scala.concurrent.duration._
@@ -106,15 +107,16 @@ class RAGService(
   /** The caller's llm4s authorization. */
   def authorizationFor(principal: Principal): IO[UserAuthorization] = PermissionContext.authorization(principal, principals)
 
-  /** Answer `question` as `principal`, from what they may read in `collectionPattern`. */
+  /** Answer `question` as `principal`, from what they may read in `collectionPattern` and `filter` admits. */
   def answer(
     principal: Principal,
     question: String,
     collectionPattern: String,
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
+    overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty,
+    filter: Option[MetadataFilter] = None
   ): IO[QueryResponse] =
-    counted(QueryKind.Query, authorizationFor(principal).flatMap(queryWithPermissionsAndAnswer(question, _, collectionPattern, topK, overrides)))(
+    counted(QueryKind.Query, authorizationFor(principal).flatMap(queryWithPermissionsAndAnswer(question, _, collectionPattern, topK, overrides, filter)))(
       answered(QueryKind.Query, _)
     )
 
@@ -124,15 +126,22 @@ class RAGService(
     question: String,
     collectionPattern: String,
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
+    overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty,
+    filter: Option[MetadataFilter] = None
   ): Stream[IO, AnswerEvent] =
     countedStream(QueryKind.Query, Stream.eval(authorizationFor(principal)).flatMap { auth =>
-      streamAnswer(question, auth, collectionPattern, Nil, topK, overrides)
+      streamAnswer(question, auth, collectionPattern, Nil, topK, overrides, filter)
     })
 
-  /** Search as `principal`, what they may read in `collectionPattern`. */
-  def searchAs(principal: Principal, query: String, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
-    counted(QueryKind.Search, authorizationFor(principal).flatMap(searchWithPermissions(query, _, collectionPattern, topK)))(found =>
+  /** Search as `principal`, what they may read in `collectionPattern` and `filter` admits. */
+  def searchAs(
+    principal: Principal,
+    query: String,
+    collectionPattern: String,
+    topK: Option[Int],
+    filter: Option[MetadataFilter] = None
+  ): IO[SearchResponse] =
+    counted(QueryKind.Search, authorizationFor(principal).flatMap(searchWithPermissions(query, _, collectionPattern, topK, filter)))(found =>
       ended(QueryKind.Search, if (found.results.isEmpty) Outcome.NoResults else Outcome.Ok, found.keywordOnly)
     )
 
@@ -324,17 +333,24 @@ class RAGService(
   // Queries (QueryService)
   // ============================================================
 
-  def searchWithPermissions(query: String, auth: UserAuthorization, collectionPattern: String, topK: Option[Int]): IO[SearchResponse] =
-    queries.searchWithPermissions(query, auth, collectionPattern, topK)
+  def searchWithPermissions(
+    query: String,
+    auth: UserAuthorization,
+    collectionPattern: String,
+    topK: Option[Int],
+    filter: Option[MetadataFilter] = None
+  ): IO[SearchResponse] =
+    queries.searchWithPermissions(query, auth, collectionPattern, topK, filter)
 
   def queryWithPermissionsAndAnswer(
     question: String,
     auth: UserAuthorization,
     collectionPattern: String,
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty
+    overrides: RAGService.SettingsOverride = RAGService.SettingsOverride.Empty,
+    filter: Option[MetadataFilter] = None
   ): IO[QueryResponse] =
-    queries.answer(question, auth, collectionPattern, Nil, topK, overrides)
+    queries.answer(question, auth, collectionPattern, Nil, topK, overrides, filter)
 
   /**
    * A chat reply: an answer with the session's earlier messages as conversation history, at the
@@ -359,9 +375,10 @@ class RAGService(
     collectionPattern: String,
     history: Seq[ChatTurn],
     topK: Option[Int],
-    overrides: RAGService.SettingsOverride
+    overrides: RAGService.SettingsOverride,
+    filter: Option[MetadataFilter] = None
   ): Stream[IO, AnswerEvent] =
-    queries.answerStream(question, auth, collectionPattern, history, topK, overrides)
+    queries.answerStream(question, auth, collectionPattern, history, topK, overrides, filter)
 
   // ============================================================
   // Statistics and visibility (StatsService)

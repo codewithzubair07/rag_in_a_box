@@ -214,8 +214,10 @@ async function submitUrl() {
       Object.keys(metadataObj).length > 0 ? metadataObj : undefined
     )
     if (result.documentsFailed > 0) {
+      const reason = result.failures[0]?.error.replace(/[.\s]+$/, '')
       setError(
-        'The server could not fetch or store this page. Check that the address is right, that the server can reach it, and that the collection exists.',
+        `The server could not fetch or store this page${reason ? `: ${reason}` : ''}. ` +
+          'Check that the address is right, that the server can reach it, and that the collection exists.',
         'Failed to ingest URL'
       )
       return

@@ -22,6 +22,7 @@ behaviour was last reworked.
   Anthropic, Voyage, Ollama, or any provider module on the classpath) (#39)
 - Hybrid search: pgvector + PostgreSQL full-text with RRF or weighted fusion; vector-only and
   keyword-only modes (#39)
+- Searches and queries narrowed by document metadata, on top of the permissions (#169)
 - Optional reranking (Cohere or LLM) and LLM query rewriting (#39)
 - Chunking with llm4s chunkers (simple, sentence, markdown, semantic); each document is chunked
   once, with the chunking its collection resolves to (#39, #42)

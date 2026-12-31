@@ -247,10 +247,17 @@ client = RagBoxClient(base_url="http://localhost:8080", timeout=30, api_key=None
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `query(question, top_k, collection, include_metadata, similarity_threshold, temperature)` | `POST /api/v1/query` | Query with answer generation; `QueryResult.query_id` is the query-log id, `QueryResult.citations` the numbers (from 1) of the contexts the answer cites |
+| `query(question, top_k, collection, include_metadata, similarity_threshold, temperature, filter)` | `POST /api/v1/query` | Query with answer generation; `QueryResult.query_id` is the query-log id, `QueryResult.citations` the numbers (from 1) of the contexts the answer cites |
 | `feedback(query_id, rating, comment, relevant_chunks)` | `POST /api/v1/feedback` | Rate one of your queries' answers |
-| `query_stream(question, top_k, collection, include_metadata, similarity_threshold, temperature)` | `POST /api/v1/query/stream` | Like `query`, the answer streamed as `StreamEvent`s (SSE) |
-| `search(query, top_k, collection)` | `POST /api/v1/search` | Search without LLM |
+| `query_stream(question, top_k, collection, include_metadata, similarity_threshold, temperature, filter)` | `POST /api/v1/query/stream` | Like `query`, the answer streamed as `StreamEvent`s (SSE) |
+| `search(query, top_k, collection, filter)` | `POST /api/v1/search` | Search without LLM |
+
+`filter` narrows a query or search to documents with the given metadata: for every field, one of the
+values in its list. It needs a server that knows the option; an earlier one ignores it.
+
+```python
+client.query("How do refunds work?", filter={"lang": ["en"], "team": ["docs", "support"]})
+```
 
 #### Chat Operations
 

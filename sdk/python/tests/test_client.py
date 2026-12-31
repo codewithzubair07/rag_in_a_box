@@ -262,8 +262,29 @@ def test_query_sends_temperature(client):
 
 
 @responses.activate
-@pytest.mark.parametrize("falsy, sent", [({"top_k": 0}, {"topK": 0}), ({"collection": ""}, {"collection": ""})])
-def test_falsy_arguments_are_left_to_the_server_to_refuse(client, falsy, sent):
+def test_filter_is_sent_on_query_stream_and_search(client):
+    metadata = {"lang": ["en"], "team": ["docs", "support"]}
+    responses.post(f"{BASE}/api/v1/query", json={"answer": "a", "contexts": []},
+                   match=[matchers.json_params_matcher({"question": "q", "topK": 3, "filter": metadata})])
+    responses.post(f"{BASE}/api/v1/query/stream", body=b'event: start\ndata: {"queryId":"q1"}\n\n',
+                   content_type="text/event-stream",
+                   match=[matchers.json_params_matcher({"question": "q", "filter": metadata})])
+    responses.post(f"{BASE}/api/v1/search", json={"results": [], "count": 0},
+                   match=[matchers.json_params_matcher({"query": "q", "collection": "docs", "filter": metadata})])
+    assert client.query("q", top_k=3, filter=metadata).answer == "a"
+    assert [e.event for e in client.query_stream("q", filter=metadata)] == ["start"]
+    assert client.search("q", collection="docs", filter=metadata).count == 0
+
+
+@responses.activate
+@pytest.mark.parametrize("falsy, sent", [
+    ({"top_k": 0}, {"topK": 0}),
+    ({"collection": ""}, {"collection": ""}),
+    ({"filter": {}}, {"filter": {}}),
+    ({"filter": {"lang": []}}, {"filter": {"lang": []}}),
+    ({"filter": {"lang": "en"}}, {"filter": {"lang": "en"}}),
+])
+def test_falsy_or_wrong_arguments_are_left_to_the_server_to_refuse(client, falsy, sent):
     refusal = {"status": 400, "json": {"error": "bad_request", "message": "refused"}}
     for path, question in (("query", "question"), ("query/stream", "question"), ("search", "query")):
         responses.post(f"{BASE}/api/v1/{path}", match=[matchers.json_params_matcher({question: "q", **sent})], **refusal)

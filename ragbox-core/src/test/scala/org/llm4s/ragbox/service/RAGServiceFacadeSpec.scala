@@ -8,6 +8,7 @@ import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.service.DocumentCheck
 import org.llm4s.ragbox.service.Llm4sPipeline.ChatTurn
 import org.llm4s.ragbox.testkit.{InMemoryChunkStore, InMemoryDocumentRegistry, StubSearchIndex, TestPrincipals, TestFixtures}
+import org.llm4s.vectorstore.MetadataFilter
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -31,10 +32,10 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
   ) {
     val calls = mutable.ListBuffer.empty[(String, Any)]
 
-    override def queryWithPermissionsAndAnswer(question: String, auth: UserAuthorization, pattern: String, topK: Option[Int], overrides: RAGService.SettingsOverride): IO[QueryResponse] =
-      IO { calls += "queryWithPermissionsAndAnswer" -> (question, auth, pattern, topK, overrides) }.as(answered)
-    override def searchWithPermissions(query: String, auth: UserAuthorization, pattern: String, topK: Option[Int]): IO[SearchResponse] =
-      IO { calls += "searchWithPermissions" -> (query, auth, pattern, topK) }.as(found)
+    override def queryWithPermissionsAndAnswer(question: String, auth: UserAuthorization, pattern: String, topK: Option[Int], overrides: RAGService.SettingsOverride, filter: Option[MetadataFilter]): IO[QueryResponse] =
+      IO { calls += "queryWithPermissionsAndAnswer" -> (question, auth, pattern, topK, overrides, filter) }.as(answered)
+    override def searchWithPermissions(query: String, auth: UserAuthorization, pattern: String, topK: Option[Int], filter: Option[MetadataFilter]): IO[SearchResponse] =
+      IO { calls += "searchWithPermissions" -> (query, auth, pattern, topK, filter) }.as(found)
     override def chatAnswer(question: String, history: Seq[ChatTurn], auth: UserAuthorization, pattern: String, topK: Option[Int]): IO[QueryResponse] =
       IO { calls += "chatAnswer" -> (question, history, auth, pattern, topK) }.as(answered)
     override def ingestWithPermissions(path: String, documentId: String, content: String, metadata: Map[String, String], readableBy: Set[PrincipalId], indexLater: Boolean): IO[DocumentUploadResponse] =
@@ -47,6 +48,7 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
   }
 
   private val overrides = RAGService.SettingsOverride(fusionStrategy = Some("keyword_only"))
+  private val english = Some(MetadataFilter.In("lang", Set("en")))
   private val history = Seq(ChatTurn("user", "q0"), ChatTurn("assistant", "a0"))
   private val alice = TestPrincipals.user("alice", groups = Set("eng", "admins-not"))
 
@@ -55,8 +57,8 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
     val rag = new Recording(index)
     val auth = (for {
       auth <- rag.authorizationFor(alice)
-      _ <- rag.answer(alice, "q", "docs/*", Some(3), overrides)
-      _ <- rag.searchAs(alice, "s", "docs", None)
+      _ <- rag.answer(alice, "q", "docs/*", Some(3), overrides, english)
+      _ <- rag.searchAs(alice, "s", "docs", None, english)
       _ <- rag.chatAs(alice, "c", history, "eng/**")
     } yield auth).unsafeRunSync()
 
@@ -66,8 +68,8 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
     auth.isAdmin shouldBe false
 
     rag.calls.toList shouldBe List(
-      "queryWithPermissionsAndAnswer" -> ("q", auth, "docs/*", Some(3), overrides),
-      "searchWithPermissions" -> ("s", auth, "docs", None),
+      "queryWithPermissionsAndAnswer" -> ("q", auth, "docs/*", Some(3), overrides, english),
+      "searchWithPermissions" -> ("s", auth, "docs", None, english),
       "chatAnswer" -> ("c", history, auth, "eng/**", None)
     )
   }

@@ -692,6 +692,12 @@
     "documentsUpdated" : 2,
     "durationMs" : 1200,
     "error" : "cancelled",
+    "failures" : [
+      {
+        "document" : "https://docs.example.com/a?token=****",
+        "error" : "HTTP 403: Forbidden"
+      }
+    ],
     "notStarted" : false,
     "removalsHeldBack" : 6,
     "removalsHeldBackReason" : "over the limit",
@@ -702,6 +708,10 @@
     "message" : "The source runs once more as soon as it can",
     "source" : "handbook"
   },
+  "IngestionFailure" : {
+    "document" : "https://docs.example.com/a?token=****",
+    "error" : "HTTP 403: Forbidden"
+  },
   "IngestionRun" : {
     "documentsAdded" : 1,
     "documentsDeleted" : 3,
@@ -710,6 +720,12 @@
     "documentsUpdated" : 2,
     "endedAt" : "2024-01-01T00:00:00Z",
     "error" : "cancelled",
+    "failures" : [
+      {
+        "document" : "https://docs.example.com/a?token=****",
+        "error" : "HTTP 403: Forbidden"
+      }
+    ],
     "id" : 42,
     "removalsHeldBack" : 6,
     "removalsHeldBackReason" : "over the limit",
@@ -731,6 +747,12 @@
         "documentsUpdated" : 2,
         "endedAt" : "2024-01-01T00:00:00Z",
         "error" : "cancelled",
+        "failures" : [
+          {
+            "document" : "https://docs.example.com/a?token=****",
+            "error" : "HTTP 403: Forbidden"
+          }
+        ],
         "id" : 42,
         "removalsHeldBack" : 6,
         "removalsHeldBackReason" : "over the limit",
@@ -754,6 +776,12 @@
         "documentsUpdated" : 2,
         "durationMs" : 1200,
         "error" : "cancelled",
+        "failures" : [
+          {
+            "document" : "https://docs.example.com/a?token=****",
+            "error" : "HTTP 403: Forbidden"
+          }
+        ],
         "notStarted" : false,
         "removalsHeldBack" : 6,
         "removalsHeldBackReason" : "over the limit",
@@ -780,6 +808,12 @@
           "documentsUpdated" : 2,
           "endedAt" : "2024-01-01T00:00:00Z",
           "error" : "cancelled",
+          "failures" : [
+            {
+              "document" : "https://docs.example.com/a?token=****",
+              "error" : "HTTP 403: Forbidden"
+            }
+          ],
           "id" : 42,
           "removalsHeldBack" : 6,
           "removalsHeldBackReason" : "over the limit",
@@ -1196,6 +1230,12 @@
       "documentsUpdated" : 2,
       "endedAt" : "2024-01-01T00:00:00Z",
       "error" : "cancelled",
+      "failures" : [
+        {
+          "document" : "https://docs.example.com/a?token=****",
+          "error" : "HTTP 403: Forbidden"
+        }
+      ],
       "id" : 42,
       "removalsHeldBack" : 6,
       "removalsHeldBackReason" : "over the limit",

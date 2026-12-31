@@ -376,8 +376,8 @@ Every server but those with the role `api` looks every 5 seconds, and when the n
 
 ### Run history
 
-`ingestion_runs` has a row for each run of one source: what started it, start and end by the database's clock, the counts and the error, with URLs,
-passwords and ids masked before it is stored. The source is a name, not a reference, so the history outlives the configuration.
+`ingestion_runs` has a row for each run of one source: what started it, start and end by the database's clock, the counts, the error and the first
+documents that failed with their errors, with URLs, passwords and ids masked before it is stored. The source is a name, not a reference, so the history outlives the configuration.
 
 | State | Written | By |
 |---|---|---|

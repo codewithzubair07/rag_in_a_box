@@ -11,8 +11,9 @@ import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.config.{AppConfig, RuntimeConfigManager}
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.{QueryLogRegistryBase, QueryLogging}
-import org.llm4s.ragbox.service.{AnswerEvent, ExperimentService, InvalidRequestError, RAGService}
+import org.llm4s.ragbox.service.{AnswerEvent, ExperimentService, InvalidRequestError, QueryService, RAGService}
 import org.llm4s.ragbox.validation.InputValidation
+import org.llm4s.vectorstore.MetadataFilter
 
 /**
  * HTTP routes for query operations.
@@ -26,6 +27,9 @@ import org.llm4s.ragbox.validation.InputValidation
  * - "exact" - Exact collection match
  * - "parent/wildcard" - Direct children of parent
  * - "parent/deep-wildcard" - All descendants of parent
+ *
+ * A `filter` narrows a request further, to documents with the given metadata. It is applied on top of
+ * the caller's permissions, so it never adds a document.
  */
 object QueryRoutes {
 
@@ -41,6 +45,7 @@ object QueryRoutes {
         validation = InputValidation.validateQuery(body.question)
         response <- InputValidation.toResponse(validation)
           .orElse(settingsError(body))
+          .orElse(filterError(body.filter))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
@@ -70,10 +75,11 @@ object QueryRoutes {
         validation = InputValidation.validateQuery(body.query)
         response <- InputValidation.toResponse(validation)
           .orElse(topKError(body.topK))
+          .orElse(filterError(body.filter))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
-            ragService.searchAs(principal, body.query, body.collection.getOrElse("*"), body.topK)
+            ragService.searchAs(principal, body.query, body.collection.getOrElse("*"), body.topK, metadataFilter(body.filter))
               .flatMap(searchResponse => Ok(searchResponse.asJson))
         }
       } yield response
@@ -87,6 +93,7 @@ object QueryRoutes {
         validation = InputValidation.validateQuery(body.question)
         response <- InputValidation.toResponse(validation)
           .orElse(settingsError(body))
+          .orElse(filterError(body.filter))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
@@ -100,7 +107,7 @@ object QueryRoutes {
             } yield AnswerSse.response(
               start = QueryStartEvent(queryId).asJson,
               queryId = queryId,
-              events = ragService.answerStream(principal, body.question, collectionPattern, plan.topK, plan.overrides).map {
+              events = ragService.answerStream(principal, body.question, collectionPattern, plan.topK, plan.overrides, plan.filter).map {
                 case AnswerEvent.Contexts(contexts) => AnswerEvent.Contexts(contexts.map(shownContext(plan)))
                 case AnswerEvent.Completed(answer) => AnswerEvent.Completed(shownResponse(plan)(answer))
                 case delta => delta
@@ -117,9 +124,9 @@ object QueryRoutes {
   })
 
   /**
-   * How a query runs and is logged: the experiment and group it was assigned to, and the
+   * How a query runs and is logged: the experiment and group it was assigned to, the
    * settings it runs with - the group's config over the request's overrides over the runtime
-   * settings.
+   * settings - and the request's metadata filter, which no experiment changes.
    */
   private final case class QueryPlan(
     experimentId: Option[String],
@@ -127,6 +134,7 @@ object QueryRoutes {
     topK: Option[Int],
     overrides: RAGService.SettingsOverride,
     snapshot: Option[QueryConfigSnapshot],
+    filter: Option[MetadataFilter],
     includeMetadata: Boolean = true
   )
 
@@ -144,6 +152,13 @@ object QueryRoutes {
         case t if t.isNaN || t < 0 || t > 1 => s"overrides.similarityThreshold must be between 0 and 1 (got $t)"
       })
     }.map(message => BadRequest(ErrorResponse.badRequest(message).asJson)))
+
+  /** 400 for a `filter` without fields or values, or with too many (a wrong type is refused when the body is read). */
+  private def filterError(filter: Option[Map[String, Seq[String]]]): Option[IO[Response[IO]]] =
+    filter.flatMap(fields => InputValidation.toResponse(InputValidation.validateFilter(fields)))
+
+  private def metadataFilter(filter: Option[Map[String, Seq[String]]]): Option[MetadataFilter] =
+    filter.flatMap(QueryService.metadataFilter)
 
   /**
    * Plan a query: assign it to an experiment group if an experiment applies (see
@@ -184,6 +199,7 @@ object QueryRoutes {
         topK = topK,
         overrides = overrides,
         snapshot = snapshot,
+        filter = metadataFilter(body.filter),
         includeMetadata = body.includeMetadata.getOrElse(true)
       )
     }
@@ -199,7 +215,7 @@ object QueryRoutes {
     collectionPattern: String,
     plan: QueryPlan
   ): IO[QueryResponse] =
-    ragService.answer(principal, question, collectionPattern, plan.topK, plan.overrides).map(shownResponse(plan))
+    ragService.answer(principal, question, collectionPattern, plan.topK, plan.overrides, plan.filter).map(shownResponse(plan))
 
   /** A context as the response shows it: without its metadata unless the request asked for it. */
   private def shownContext(plan: QueryPlan)(context: ContextItem): ContextItem =

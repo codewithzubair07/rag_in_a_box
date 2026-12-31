@@ -115,6 +115,7 @@ conforms<Api.IndexesResponse>()(contract.IndexesResponse, nulls.IndexesResponse,
 conforms<Api.RebuildEstimate>()(contract.RebuildEstimate, nulls.RebuildEstimate, true)
 
 // Ingestion
+conforms<Api.IngestionFailure>()(contract.IngestionFailure, nulls.IngestionFailure, true)
 conforms<Api.IngestResult>()(contract.IngestResponse, nulls.IngestResponse, true)
 conforms<Api.IngestionRun>()(contract.IngestionRun, nulls.IngestionRun, true)
 conforms<Api.IngestionRunListResponse>()(contract.IngestionRunListResponse, nulls.IngestionRunListResponse, true)

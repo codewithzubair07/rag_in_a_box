@@ -264,6 +264,7 @@ final case class QueryOverrides(
  * @param includeMetadata Whether contexts carry their chunk metadata (default true)
  * @param experimentId Optional experiment ID to track this query
  * @param overrides Optional parameter overrides for experimentation
+ * @param filter Document metadata every context must have: for each field, one of the given values
  */
 final case class QueryRequest(
   question: String,
@@ -271,7 +272,8 @@ final case class QueryRequest(
   topK: Option[Int] = None,
   includeMetadata: Option[Boolean] = Some(true),
   experimentId: Option[String] = None,
-  overrides: Option[QueryOverrides] = None
+  overrides: Option[QueryOverrides] = None,
+  filter: Option[Map[String, Seq[String]]] = None
 ) derives Codec.AsObject
 
 /**
@@ -341,11 +343,14 @@ final case class UsageInfo(
 
 /**
  * Request to search without answer generation.
+ *
+ * @param filter as in [[QueryRequest]]
  */
 final case class SearchRequest(
   query: String,
   topK: Option[Int] = None,
-  collection: Option[String] = None
+  collection: Option[String] = None,
+  filter: Option[Map[String, Seq[String]]] = None
 ) derives Codec.AsObject
 
 /**
@@ -515,8 +520,13 @@ final case class UrlIngestRequest(
   metadata: Option[Map[String, String]] = None
 ) derives Codec.AsObject
 
+/** A document that a run could not read or store, and why. Both are fit to show: secrets in URLs are masked. */
+final case class IngestionFailure(document: String, error: String) derives Codec.AsObject
+
 /**
  * Response from an ingestion operation. The documents added and updated are stored; they are indexed in the background.
+ *
+ * @param failures the first of the failed documents; `documentsFailed` counts all
  */
 final case class IngestResponse(
   sourceName: String,
@@ -531,7 +541,8 @@ final case class IngestResponse(
   removalsHeldBack: Int,
   removalsHeldBackReason: Option[String] = None,
   notStarted: Boolean = false, // In a run of all sources: `error` says why
-  cancelled: Boolean = false // `error` says so
+  cancelled: Boolean = false, // `error` says so
+  failures: Seq[IngestionFailure] = Seq.empty
 ) derives Codec.AsObject
 
 /**
@@ -595,6 +606,7 @@ final case class IngestionStatusResponse(
  * @param endedAt None while it runs, and if it was interrupted
  * @param documentsAdded this and the other counts are None unless the run reached its end. They count what was stored: whether that is
  *                       indexed yet is in [[SourceInfo]]
+ * @param failures the first of the failed documents. Empty also if the run did not reach its end, or is from before they were recorded
  */
 final case class IngestionRun(
   id: Long,
@@ -611,7 +623,8 @@ final case class IngestionRun(
   documentsFailed: Option[Int],
   removalsHeldBack: Option[Int],
   removalsHeldBackReason: Option[String],
-  error: Option[String]
+  error: Option[String],
+  failures: Seq[IngestionFailure] = Seq.empty
 ) derives Codec.AsObject
 
 object IngestionRun {

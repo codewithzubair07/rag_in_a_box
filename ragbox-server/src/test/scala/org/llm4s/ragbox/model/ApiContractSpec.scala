@@ -155,15 +155,17 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
   )
 
   // --- Ingestion ----------------------------------------------------------------
+  private val ingestionFailure = IngestionFailure("https://docs.example.com/a?token=****", "HTTP 403: Forbidden")
   private val ingestResponse = IngestResponse(
     sourceName = "handbook", sourceType = "directory", documentsAdded = 1, documentsUpdated = 2, documentsDeleted = 3,
     documentsUnchanged = 4, documentsFailed = 5, durationMs = 1200, error = Some("cancelled"), removalsHeldBack = 6,
-    removalsHeldBackReason = Some("over the limit"), notStarted = false, cancelled = true
+    removalsHeldBackReason = Some("over the limit"), notStarted = false, cancelled = true, failures = Seq(ingestionFailure)
   )
   private val ingestionRun = IngestionRun(
     id = 42, source = "handbook", sourceType = "directory", trigger = "schedule", state = IngestionRun.Succeeded, startedAt = t0,
     endedAt = Some(t0), documentsAdded = Some(1), documentsUpdated = Some(2), documentsDeleted = Some(3), documentsUnchanged = Some(4),
-    documentsFailed = Some(5), removalsHeldBack = Some(6), removalsHeldBackReason = Some("over the limit"), error = Some("cancelled")
+    documentsFailed = Some(5), removalsHeldBack = Some(6), removalsHeldBackReason = Some("over the limit"), error = Some("cancelled"),
+    failures = Seq(ingestionFailure)
   )
   private val scheduleRequest = ScheduleRequest("daily", Some("UTC"))
   private val sourceSchedule = SourceScheduleInfo(
@@ -267,6 +269,7 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
       characters = 12000, chunks = 20, embeddingCalls = 6, documentsWithoutText = 1, withoutTextExamples = Seq("old-1")
     )),
     // Ingestion
+    entry("IngestionFailure", ingestionFailure),
     entry("IngestResponse", ingestResponse),
     entry("IngestionRun", ingestionRun),
     entry("IngestionRunListResponse", IngestionRunListResponse(Seq(ingestionRun), total = 1, page = 1, pageSize = 50)),

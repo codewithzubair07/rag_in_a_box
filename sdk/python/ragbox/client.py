@@ -731,7 +731,8 @@ class RagBoxClient:
         collection: Optional[str] = None,
         include_metadata: bool = True,
         similarity_threshold: Optional[float] = None,
-        temperature: Optional[float] = None
+        temperature: Optional[float] = None,
+        filter: Optional[Dict[str, List[str]]] = None
     ) -> QueryResult:
         """
         Query with answer generation (``POST /api/v1/query``).
@@ -746,11 +747,15 @@ class RagBoxClient:
                 dropped. Does not apply when the fusion strategy is ``keyword_only``
             temperature: Temperature the answer is generated at (0 to 2); the server's
                 runtime ``llmTemperature`` when not given
+            filter: Document metadata every context must have: for each field, one of the
+                values in its list, e.g. ``{"lang": ["en"], "team": ["docs", "support"]}``. At most
+                10 fields with 100 values each. A server from before the option ignores it and
+                searches every document
 
         Returns:
             QueryResult with answer and supporting contexts
         """
-        data = self._query_body(question, top_k, collection, include_metadata, similarity_threshold, temperature)
+        data = self._query_body(question, top_k, collection, include_metadata, similarity_threshold, temperature, filter)
 
         response = self._request("POST", "/api/v1/query", json=data)
         result = response.json()
@@ -776,6 +781,7 @@ class RagBoxClient:
         include_metadata: bool,
         similarity_threshold: Optional[float],
         temperature: Optional[float],
+        filter: Optional[Dict[str, List[str]]],
     ) -> Dict[str, Any]:
         data: Dict[str, Any] = {"question": question}
         if top_k is not None:
@@ -791,6 +797,8 @@ class RagBoxClient:
             overrides["llmTemperature"] = temperature
         if overrides:
             data["overrides"] = overrides
+        if filter is not None:
+            data["filter"] = filter
         return data
 
     def query_stream(
@@ -801,6 +809,7 @@ class RagBoxClient:
         include_metadata: bool = True,
         similarity_threshold: Optional[float] = None,
         temperature: Optional[float] = None,
+        filter: Optional[Dict[str, List[str]]] = None,
     ) -> EventStream:
         """
         Query with the answer streamed as Server-Sent Events (``POST /api/v1/query/stream``).
@@ -820,7 +829,7 @@ class RagBoxClient:
                 if event.event == "chunk":
                     print(event.text, end="", flush=True)
         """
-        data = self._query_body(question, top_k, collection, include_metadata, similarity_threshold, temperature)
+        data = self._query_body(question, top_k, collection, include_metadata, similarity_threshold, temperature, filter)
         return self._stream("POST", "/api/v1/query/stream", json=data)
 
     def _stream(self, method: str, path: str, **kwargs) -> EventStream:
@@ -861,7 +870,8 @@ class RagBoxClient:
         self,
         query: str,
         top_k: Optional[int] = None,
-        collection: Optional[str] = None
+        collection: Optional[str] = None,
+        filter: Optional[Dict[str, List[str]]] = None
     ) -> SearchResult:
         """
         Search without LLM answer generation (``POST /api/v1/search``).
@@ -870,6 +880,7 @@ class RagBoxClient:
             query: Search query
             top_k: Number of results to return, 1 to 100
             collection: Optional collection or pattern to search
+            filter: Document metadata every result must have, as in :meth:`query`
 
         Returns:
             SearchResult with matching contexts
@@ -879,6 +890,8 @@ class RagBoxClient:
             data["topK"] = top_k
         if collection is not None:
             data["collection"] = collection
+        if filter is not None:
+            data["filter"] = filter
 
         response = self._request("POST", "/api/v1/search", json=data)
         result = response.json()

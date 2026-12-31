@@ -44,7 +44,8 @@ background, so a new one is found a little later. See [Documents that wait to be
   "removalsHeldBack": 0,
   "removalsHeldBackReason": null,
   "notStarted": false,
-  "cancelled": false
+  "cancelled": false,
+  "failures": []
 }
 ```
 
@@ -59,8 +60,24 @@ it removed none: the crawl reached `max-pages`, or something could not be read. 
 The other counts say what was stored: `documentsAdded` and `documentsUpdated` are not all indexed yet, and `documentsFailed` could not be read or
 stored. What was deleted is gone from searches at once.
 
-A result with an `error` is returned with status `500`. The server log says why documents failed, for the
-first 100 of a run.
+A result with an `error` is returned with status `500`.
+
+### Why documents failed {#failures}
+
+`failures` names the first 10 documents that failed, and why. `documentsFailed` counts all of them, and the server log has the reasons
+for the first 100 of a run.
+
+```json
+"documentsFailed": 2,
+"failures": [
+  { "document": "/data/docs/broken.pdf", "error": "..." },
+  { "document": "https://docs.example.com/page?token=****", "error": "HTTP 404: Not Found" }
+]
+```
+
+`document` is the document's id, or the address it was read from if the source does not say which document it is. Secrets in URLs are hidden
+[as in the log](#sources). The [history](#runs) keeps the list, and the admin UI shows it on the *Ingestion* page. Documents that
+are stored but could not be indexed are not in it: see [the next section](#waiting).
 
 ### Documents that wait to be indexed {#waiting}
 
@@ -295,7 +312,8 @@ One entry for each run of one source, newest first. `total` counts all pages.
       "documentsFailed": 0,
       "removalsHeldBack": 0,
       "removalsHeldBackReason": null,
-      "error": null
+      "error": null,
+      "failures": []
     }
   ],
   "total": 1,
@@ -308,7 +326,7 @@ One entry for each run of one source, newest first. `total` counts all pages.
 |---------|---------|
 | `running` | In progress, on any replica |
 | `succeeded` | Everything is stored. Documents can still [wait to be indexed](#waiting). Removals can be held back |
-| `succeeded_with_failures` | It reached its end, but `documentsFailed` documents could not be read or stored |
+| `succeeded_with_failures` | It reached its end, but `documentsFailed` documents could not be read or stored. [`failures`](#failures) says why |
 | `failed` | It stopped, for example because the source could not be listed. `error` says why |
 | `cancelled` | It was stopped before its end, because an administrator [cancelled](#cancel) it or the replica was shut down |
 | `interrupted` | Nobody runs it any more, and its end is not known: its replica stopped suddenly, or lost its connection to the database |
@@ -321,6 +339,7 @@ One entry for each run of one source, newest first. `total` counts all pages.
 
 - **Counts** are `null` unless the run reached its end: what it did before is not known. `endedAt` is `null` while it runs
   and if it was interrupted. Times are from the database's clock.
+- **`failures`** is empty unless the run reached its end, and for runs of versions that did not record it.
 - **One-shot requests** have the source `api:directory:<path>` or `api:url`. Those for URLs are there only once they ended,
   so one whose replica died is missing. Requests that are refused (`400`, `409`) are not runs.
 - **An interrupted run** is noticed when the database notices that the replica's connection is gone. That is at once if the
