@@ -184,6 +184,7 @@ final case class IndexesResponse(indexes: Seq[IndexStatus]) derives Codec.AsObje
  * What rebuilding the index with the configured settings would take.
  *
  * @param address             where the provider gets the text of every document
+ * @param destination         opaque name of the whole URL, to send back when starting
  * @param chunks              roughly, from the lengths of the texts and the default chunking
  * @param embeddingCalls      roughly
  * @param documentsWithoutText documents that the new index would not have, as their text is not stored; `withoutTextExamples` names some
@@ -191,6 +192,7 @@ final case class IndexesResponse(indexes: Seq[IndexStatus]) derives Codec.AsObje
 final case class RebuildEstimate(
   embeddingProvider: String,
   address: String,
+  destination: String,
   embeddingModel: String,
   embeddingDimensions: Option[Int],
   chunkingStrategy: String,

@@ -2411,6 +2411,9 @@ paths:
                 address:
                   type: string
                   description: That of the estimate. 409 if this server would send the documents elsewhere
+                destination:
+                  type: string
+                  description: That of the estimate. 409 if this server would send the documents to another URL, also if `address` is the same
                 embeddingModel:
                   type: string
                   description: That of the estimate. 409 if this server would use another one
@@ -3421,6 +3424,9 @@ components:
         address:
           type: string
           description: Where the text of every document would be sent
+        destination:
+          type: string
+          description: Opaque name of the whole URL, to send back when starting
         embeddingModel:
           type: string
         embeddingDimensions:

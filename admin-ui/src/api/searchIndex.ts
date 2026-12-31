@@ -16,8 +16,8 @@ export async function estimateRebuild(signal?: AbortSignal): Promise<RebuildEsti
 
 /** Refused if the server that answers would send the documents elsewhere than the estimate says. */
 export async function startRebuild(estimate: RebuildEstimate, acceptMissingDocuments: boolean): Promise<void> {
-  const { embeddingProvider, address, embeddingModel } = estimate
-  await client.post('/index/rebuild', { acceptMissingDocuments, embeddingProvider, address, embeddingModel }, slow)
+  const { embeddingProvider, address, destination, embeddingModel } = estimate
+  await client.post('/index/rebuild', { acceptMissingDocuments, embeddingProvider, address, destination, embeddingModel }, slow)
 }
 
 export async function pauseRebuild(id: number): Promise<void> {

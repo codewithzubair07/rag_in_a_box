@@ -18,7 +18,8 @@ object IndexRoutes {
     acceptMissingDocuments: Option[Boolean] = None,
     embeddingProvider: Option[String] = None,
     address: Option[String] = None,
-    embeddingModel: Option[String] = None
+    embeddingModel: Option[String] = None,
+    destination: Option[String] = None
   ) derives Decoder
   final case class ActivateRequest(evenIfIncomplete: Option[Boolean] = None) derives Decoder
   final case class RetryRequest(documentId: Option[String] = None) derives Decoder
@@ -36,7 +37,7 @@ object IndexRoutes {
     // POST /api/v1/index/rebuild - Build an index with the configured settings
     case (req @ POST -> Root / "api" / "v1" / "index" / "rebuild") as _ =>
       req.as[RebuildRequest].flatMap(body => ragService.indexes.flatMap(
-        _.start(body.acceptMissingDocuments.contains(true), body.embeddingProvider, body.address, body.embeddingModel)
+        _.start(body.acceptMissingDocuments.contains(true), body.embeddingProvider, body.address, body.embeddingModel, body.destination)
       )).flatMap(started => Accepted(started.asJson))
 
     // PUT /api/v1/index/:id/pause - Stop filling it for now

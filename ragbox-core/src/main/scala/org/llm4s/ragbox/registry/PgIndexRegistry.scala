@@ -134,6 +134,9 @@ final class PgIndexRegistry(dataSource: DataSource, firstVectors: String) {
 
   // ------------------------------------------------------------ several indexes
 
+  /** The key all servers name an embedding destination with. */
+  def destinationKey: IO[String] = query(dataSource, "SELECT key FROM destination_key")(_.getString(1)).map(_.head)
+
   /** The id of an index to come, which is used for nothing else. */
   def nextId: IO[Int] = query(dataSource, "SELECT nextval(pg_get_serial_sequence('search_indexes', 'id'))")(_.getInt(1)).map(_.head)
 

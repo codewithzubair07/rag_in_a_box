@@ -37,8 +37,9 @@ final class IndexRebuild(indexes: ActiveIndex, pipelines: RagPipelines, dataSour
       chunking = indexes.chunking
       size <- records.rebuildSize(chunking, EmbeddingBatching.default.maxInputs)
       (missing, examples) <- records.withoutText
+      destination <- indexes.destination(model)
     } yield RebuildEstimate(
-      indexes.configured.provider, indexes.address(model), model.model, indexes.configured.dimensions,
+      indexes.configured.provider, indexes.address(model), destination, model.model, indexes.configured.dimensions,
       chunking.strategy, chunking.size, chunking.overlap,
       size.documents, size.characters, size.chunks, size.calls, missing, examples
     )
@@ -48,19 +49,25 @@ final class IndexRebuild(indexes: ActiveIndex, pipelines: RagPipelines, dataSour
   /**
    * Create an index with the configured settings, which is then filled.
    *
-   * The provider, address and model are those of the [[estimate]] that was confirmed, if given: it can come from a server with another
+   * The provider, address, destination and model are those of the [[estimate]] that was confirmed, if given: it can come from a server with another
    * configuration.
    *
    * @param acceptMissing whether it may be without the documents whose text is not stored
    */
   def start(
-    acceptMissing: Boolean, embeddingProvider: Option[String] = None, address: Option[String] = None, embeddingModel: Option[String] = None
+    acceptMissing: Boolean, embeddingProvider: Option[String] = None, address: Option[String] = None, embeddingModel: Option[String] = None,
+    destination: Option[String] = None
   ): IO[IndexStatus] =
     for {
       model <- configured
       here = (indexes.configured.provider, indexes.address(model), model.model)
       _ <- IO.raiseWhen(embeddingProvider.exists(_ != here._1) || address.exists(_ != here._2) || embeddingModel.exists(_ != here._3))(ConflictError(
         s"This differs from the estimate: this server would send the documents to ${here._1} at ${here._2}, for the model ${here._3}. " +
+          "Nothing was started. Check that all servers have the same configuration, and estimate again"
+      ))
+      current <- indexes.destination(model)
+      _ <- IO.raiseWhen(destination.exists(_ != current))(ConflictError(
+        s"This differs from the estimate: this server would send the documents to another URL at ${here._2}. " +
           "Nothing was started. Check that all servers have the same configuration, and estimate again"
       ))
       _ <- records.all.flatMap(all => IO.raiseWhen(all.exists(_.state == IndexRecord.Building))(IndexRebuild.AlreadyBuilding))

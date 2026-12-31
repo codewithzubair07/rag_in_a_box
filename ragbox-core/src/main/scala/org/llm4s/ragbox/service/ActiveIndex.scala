@@ -8,7 +8,11 @@ import org.llm4s.ragbox.model.IndexInfo
 import org.llm4s.ragbox.registry.{IndexEmbedding, IndexRecord, PgIndexRegistry}
 
 import java.net.URI
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.HexFormat
 import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import scala.util.Try
 
 /**
@@ -148,6 +152,15 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
     if (ActiveIndex.isPlain(url)) Some(url)
     else Try(new URI(url)).toOption.filter(_.getHost != null).map(u => s"${u.getScheme}://${u.getHost}${if (u.getPort < 0) "" else s":${u.getPort}"}")
   }.getOrElse("an unknown address")
+
+  /** Names the whole URL that texts are sent to, secrets included, without revealing it: an HMAC with the database's key. */
+  def destination(used: EmbeddingConfig): IO[String] = records.destinationKey.flatMap(key => IO.fromEither(
+    resolved(used, config.apiKeys).bimap(error => new IllegalStateException(error.message), provider => {
+      val mac = Mac.getInstance("HmacSHA256")
+      mac.init(new SecretKeySpec(key.getBytes(UTF_8), "HmacSHA256"))
+      HexFormat.of.formatHex(mac.doFinal(provider.baseUrl.asUrl.getBytes(UTF_8)))
+    })
+  ))
 
   private def resolved(used: EmbeddingConfig, apiKeys: ApiKeysConfig) =
     Llm4sPipeline.embeddingProviderConfig(config.copy(embedding = used, apiKeys = apiKeys), providerRegistry)(used.provider)

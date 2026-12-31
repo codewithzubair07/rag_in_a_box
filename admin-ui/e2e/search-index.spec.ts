@@ -26,7 +26,10 @@ test.describe('Search Index', () => {
       await expect(active).toContainText('The index was built with other default chunking')
       const before = (await active.getByRole('heading', { level: 2 }).textContent())!.trim()
 
+      const estimated = page.waitForResponse((r) => r.url().endsWith('/index/estimate'))
       await active.getByRole('button', { name: 'Estimate a rebuild' }).click()
+      const { destination } = (await (await estimated).json()) as { destination: string }
+      expect(destination).toMatch(/^[0-9a-f]{64}$/)
       const dialog = page.getByRole('dialog')
       await expect(dialog).toContainText(/sent to openai at http:\/\/127\.0\.0\.1:\d+\/v1\. This can cost money/)
       await expect(dialog).toContainText(`size ${config.chunkSize + 40}`)
@@ -36,6 +39,7 @@ test.describe('Search Index', () => {
         acceptMissingDocuments: false,
         embeddingProvider: 'openai',
         address: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/v1$/),
+        destination,
         embeddingModel: expect.any(String)
       })
       await expect(dialog).toBeHidden()

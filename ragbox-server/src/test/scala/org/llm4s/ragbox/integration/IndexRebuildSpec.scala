@@ -10,7 +10,7 @@ import org.llm4s.ragbox.model.IndexStatus
 import org.llm4s.ragbox.registry.IndexRecord
 import org.llm4s.ragbox.routes.CollectionPermissionRoutes
 import org.llm4s.ragbox.service.{AnswerEvent, ConflictError, InvalidRequestError, NotFoundError, RAGService}
-import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, PgVectorFixture, TestAuth}
+import org.llm4s.ragbox.testkit.{FakeEmbeddings, FakeLLM, LogCapture, PgVectorFixture, TestAuth}
 import org.llm4s.ragbox.testkit.FakeEmbeddings.{Model, LongModel2 => LongModel, OtherModel2 => OtherModel}
 import org.llm4s.ragbox.testkit.TestAuth.*
 import org.http4s.{Method, Request, Status, Uri}
@@ -520,6 +520,39 @@ class IndexRebuildSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         }
       }
     }).unsafeRunSync()
+  }
+
+  it should "tell apart URLs that are shown alike, without revealing them" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    def at(secret: String): AppConfig => AppConfig = model(OtherModel) andThen (c =>
+      c.copy(embedding = c.embedding.copy(baseUrl = Some(s"https://gateway.internal/v1?key=$secret"))))
+    def estimate(secret: String) = server(db, at(secret))(_.indexes.flatMap(_.estimate))
+    LogCapture.of("org.llm4s.ragbox").use(log => for {
+      _ <- server(db)(ingest(_))
+      first <- estimate("first-secret")
+      second <- estimate("second-secret")
+      again <- estimate("first-secret")
+      _ <- IO {
+        second.address shouldBe first.address
+        second.destination should not be first.destination
+        again.destination shouldBe first.destination
+        first.toString should not include "first-secret"
+      }
+      _ <- server(db, at("second-secret")) { service =>
+        service.indexes.flatMap(_.start(false, destination = Some(first.destination)).attempt).flatMap { refused =>
+          states(service).map { now =>
+            now should have size 1
+            val error = refused.left.toOption.get
+            error shouldBe a[ConflictError]
+            error.getMessage should not include "-secret"
+          }
+        }
+      }
+      _ <- server(db, at("first-secret"))(service =>
+        service.indexes.flatMap(_.start(false, destination = Some(first.destination))) *> states(service).map(_ should have size 2))
+      messages <- log.messages
+      _ <- IO(messages.filter(m => m.contains("first-secret") || m.contains("second-secret")) shouldBe Nil)
+    } yield ()).unsafeRunSync()
   }
 
   "The estimate" should "name the address without what can be secret in it" in withContainers { pg =>
