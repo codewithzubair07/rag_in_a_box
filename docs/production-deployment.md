@@ -792,6 +792,15 @@ The data stays, as it is in the claim `ragbox-postgres-pvc`: do not delete that.
 If you forget to delete the Deployment, the new pod does not start and the old PostgreSQL goes on, except on storage that several nodes can use at once, such as NFS. Your volume must still have the data of
 the same PostgreSQL version: [15 to 18](#postgres-18) needs its own steps.
 
+### A rebuild checks the whole address of the embedding provider {#rebuild-destination}
+
+The [estimate](api/rebuild.md#estimate) of a rebuild now has a `destination`, an opaque name of the whole URL that the documents would be sent to. Send it back
+[to start the rebuild](api/rebuild.md#start), and the server refuses (`409`) if it would use another URL, also if both look the same because the difference is hidden. The admin UI does this.
+
+- **Scripts go on working.** Without `destination`, the server checks only what it did before.
+- **Rolling updates work**, and you can go back to the previous version. Older servers ignore `destination`, so the whole URL is checked only once all servers are updated.
+- **The migration** creates one small table, `destination_key`, with a random key that all servers share, and touches no other.
+
 ### Ingestion runs say why documents failed {#run-failures}
 
 The result of an ingestion run and the [history](api/ingestion.md#runs) name [the first 10 documents that failed, and why](api/ingestion.md#failures). Before,
