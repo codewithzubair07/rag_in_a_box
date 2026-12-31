@@ -122,8 +122,8 @@ lazy val core = (project in file("ragbox-core"))
       // Prometheus metrics of the model calls, and the Prometheus client for ragbox's own
       llm4s("observability-prometheus"),
 
-      // Streamed answers, and the addresses of trusted proxies in the configuration. The versions http4s asks for
-      "co.fs2" %% "fs2-core" % "3.15.0",
+      // Streamed answers, and the addresses of trusted proxies in the configuration. At least the versions http4s asks for
+      "co.fs2" %% "fs2-core" % "3.16.0",
       "com.comcast" %% "ip4s-core" % "3.8.0",
 
       // JSON
