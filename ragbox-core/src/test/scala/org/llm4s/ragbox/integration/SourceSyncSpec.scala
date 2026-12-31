@@ -6,7 +6,7 @@ import com.sun.net.httpserver.HttpServer
 import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.config.DatabaseConfig
 import org.llm4s.ragbox.ingestion._
-import org.llm4s.ragbox.model.DocumentUpsertResponse
+import org.llm4s.ragbox.model.{DocumentUpsertResponse, IngestionFailure}
 import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.llm4s.ragbox.testkit.{FakeEmbeddings, LogCapture, MockRAGService, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
@@ -253,6 +253,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         Using.resource(new java.io.RandomAccessFile(dir.resolve("large.txt").toFile, "rw"))(_.setLength((256L << 20) + 1))
         val result = ingestion.runAll().unsafeRunSync().head
         (counts(result), result.documentsFailed, result.removalsHeldBackReason) shouldBe ((0, 0, 1, 2, None), 3, None)
+        result.failures.map(f => Path.of(f.document).getFileName.toString) should contain theSameElementsAs Seq("picture.txt", "large.txt", "broken.pdf.txt")
         ownedBy(service, "alpha").map(id => Path.of(id).getFileName.toString) shouldBe Set("picture.txt", "large.txt", "broken.pdf.txt", "same.txt")
       }
     }.unsafeRunSync()
@@ -564,7 +565,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
     assertSourceSessionCloses(db)
   }
 
-  it should "log why a row failed" in withContainers { pg =>
+  it should "log why a row failed, and say so in the result" in withContainers { pg =>
     val db = freshDatabase(pg)
     val service = new RecordingRAGService(IO.raiseError(new RuntimeException("no embedding")))
     val (result, logged) = LogCapture.of(classOf[IngestionService]).use(log =>
@@ -572,6 +573,11 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         .runSource("rows").flatMap(result => log.messages.map(result.get -> _))
     ).unsafeRunSync()
     result.documentsFailed shouldBe 3
+    result.failures shouldBe Seq(
+      IngestionFailure("rows:1", "no embedding"),
+      IngestionFailure("rows:2", "the row has no id or no content"),
+      IngestionFailure("rows:", "the row has no id or no content")
+    )
     logged.filter(_.startsWith("rows: ")) shouldBe List(
       "rows: could not ingest 'rows:1': no embedding",
       "rows: could not ingest 'rows:2': the row has no id or no content",

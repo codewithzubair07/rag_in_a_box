@@ -4847,6 +4847,18 @@ components:
             format: uri
         metadata:
           $ref: '#/components/schemas/Metadata'
+    IngestionFailure:
+      type: object
+      description: A document that a run could not read or store
+      required: [document, error]
+      properties:
+        document:
+          type: string
+          description: Its id, or the address it was read from. Secrets in URLs are shown as `****`
+          example: /data/docs/broken.pdf
+        error:
+          type: string
+          description: Why it failed, on one line of at most 500 characters
     IngestResult:
       type: object
       properties:
@@ -4881,6 +4893,12 @@ components:
         cancelled:
           type: boolean
           description: Whether the run was cancelled; `error` says so
+        failures:
+          type: array
+          maxItems: 10
+          description: The first documents that failed. `documentsFailed` counts all
+          items:
+            $ref: '#/components/schemas/IngestionFailure'
     SourceInfo:
       type: object
       properties:
@@ -5013,6 +5031,12 @@ components:
         error:
           type: string
           nullable: true
+        failures:
+          type: array
+          maxItems: 10
+          description: The first documents that failed. Empty if none did, if the run did not reach its end, and for runs from before they were recorded
+          items:
+            $ref: '#/components/schemas/IngestionFailure'
     IngestionRunListResponse:
       type: object
       required: [runs, total, page, pageSize]

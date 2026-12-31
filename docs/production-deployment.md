@@ -792,6 +792,15 @@ The data stays, as it is in the claim `ragbox-postgres-pvc`: do not delete that.
 If you forget to delete the Deployment, the new pod does not start and the old PostgreSQL goes on, except on storage that several nodes can use at once, such as NFS. Your volume must still have the data of
 the same PostgreSQL version: [15 to 18](#postgres-18) needs its own steps.
 
+### Ingestion runs say why documents failed {#run-failures}
+
+The result of an ingestion run and the [history](api/ingestion.md#runs) name [the first 10 documents that failed, and why](api/ingestion.md#failures). Before,
+only the server log had the reasons. The admin UI shows them on the *Ingestion* page.
+
+- **Only administrators can see them**, as all of the ingestion API. Secrets in URLs are masked before they are stored.
+- **Rolling updates work**, and you can go back to the previous version. Runs of older servers have no reasons, only the number.
+- **The migration** adds a column to `ingestion_runs`, and changes no rows.
+
 ### Ingestion runs store, and the servers index in the background {#background-indexing}
 
 A run of an ingestion source now ends once everything is stored. The servers then index the documents, each server several at once.

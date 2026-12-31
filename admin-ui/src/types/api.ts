@@ -393,6 +393,12 @@ export interface StrategyRecommendation {
 
 // Ingestion types
 
+/** A document that a run could not read or store, and why. */
+export interface IngestionFailure {
+  document: string
+  error: string
+}
+
 /** Scala `IngestResponse`: what a run did. */
 export interface IngestResult {
   sourceName: string
@@ -412,6 +418,8 @@ export interface IngestResult {
   notStarted: boolean
   /** `error` says so, and the counts are 0. */
   cancelled: boolean
+  /** The first of the failed documents; `documentsFailed` counts all */
+  failures: IngestionFailure[]
 }
 
 export type IngestionRunState =
@@ -441,6 +449,8 @@ export interface IngestionRun {
   removalsHeldBack: number | null
   removalsHeldBackReason: string | null
   error: string | null
+  /** The first of the failed documents. Empty also if they were not recorded */
+  failures: IngestionFailure[]
 }
 
 export interface IngestionRunListResponse {

@@ -1049,10 +1049,10 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 - **A file without text is removed.** If a file of a directory or S3 source is empty now, or has only white space, its
   old text leaves the index. This does not count as a failure. If no file has text any more, the source counts as empty,
   and the [limit](#removal-limit) holds the removals back.
-- **A file that cannot be read keeps its indexed version.** It counts in `documentsFailed`, and the log says why. This
-  holds for a file without read permission, a damaged one, one of a format that the server cannot read, a PDF without
-  text, a file over 256 MB, and a text over [`MAX_DOCUMENT_TEXT_MB`](#document-text-size). If a directory cannot be listed, the run
-  fails and removes nothing.
+- **A file that cannot be read keeps its indexed version.** It counts in `documentsFailed`, and
+  [the result](/api/ingestion#failures) and the log say why. This holds for a file without read permission, a damaged
+  one, one of a format that the server cannot read, a PDF without text, a file over 256 MB, and a text over
+  [`MAX_DOCUMENT_TEXT_MB`](#document-text-size). If a directory cannot be listed, the run fails and removes nothing.
 - **A file that `patterns` no longer match is removed,** for example after it was renamed or the patterns were changed.
 - **`max-depth` limits what a web source covers.** A page that can no longer be reached within
   `max-depth` links of a seed URL is treated as no longer listed, and removed (up to the

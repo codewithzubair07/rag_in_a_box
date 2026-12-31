@@ -653,6 +653,12 @@
     "documentsUpdated" : 2,
     "durationMs" : 1200,
     "error" : null,
+    "failures" : [
+      {
+        "document" : "https://docs.example.com/a?token=****",
+        "error" : "HTTP 403: Forbidden"
+      }
+    ],
     "notStarted" : false,
     "removalsHeldBack" : 6,
     "removalsHeldBackReason" : null,
@@ -663,6 +669,10 @@
     "message" : "The source runs once more as soon as it can",
     "source" : "handbook"
   },
+  "IngestionFailure" : {
+    "document" : "https://docs.example.com/a?token=****",
+    "error" : "HTTP 403: Forbidden"
+  },
   "IngestionRun" : {
     "documentsAdded" : null,
     "documentsDeleted" : null,
@@ -671,6 +681,12 @@
     "documentsUpdated" : null,
     "endedAt" : null,
     "error" : null,
+    "failures" : [
+      {
+        "document" : "https://docs.example.com/a?token=****",
+        "error" : "HTTP 403: Forbidden"
+      }
+    ],
     "id" : 42,
     "removalsHeldBack" : null,
     "removalsHeldBackReason" : null,
@@ -692,6 +708,12 @@
         "documentsUpdated" : 2,
         "endedAt" : "2024-01-01T00:00:00Z",
         "error" : "cancelled",
+        "failures" : [
+          {
+            "document" : "https://docs.example.com/a?token=****",
+            "error" : "HTTP 403: Forbidden"
+          }
+        ],
         "id" : 42,
         "removalsHeldBack" : 6,
         "removalsHeldBackReason" : "over the limit",
@@ -715,6 +737,12 @@
         "documentsUpdated" : 2,
         "durationMs" : 1200,
         "error" : "cancelled",
+        "failures" : [
+          {
+            "document" : "https://docs.example.com/a?token=****",
+            "error" : "HTTP 403: Forbidden"
+          }
+        ],
         "notStarted" : false,
         "removalsHeldBack" : 6,
         "removalsHeldBackReason" : "over the limit",
@@ -741,6 +769,12 @@
           "documentsUpdated" : 2,
           "endedAt" : "2024-01-01T00:00:00Z",
           "error" : "cancelled",
+          "failures" : [
+            {
+              "document" : "https://docs.example.com/a?token=****",
+              "error" : "HTTP 403: Forbidden"
+            }
+          ],
           "id" : 42,
           "removalsHeldBack" : 6,
           "removalsHeldBackReason" : "over the limit",

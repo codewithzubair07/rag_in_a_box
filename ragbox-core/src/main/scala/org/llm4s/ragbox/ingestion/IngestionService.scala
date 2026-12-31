@@ -9,7 +9,7 @@ import org.llm4s.rag.loader.{CrawlerConfig, DirectoryLoader, UrlLoader, WebCrawl
 import org.llm4s.rag.loader.internal.UrlNormalizer
 import org.llm4s.rag.loader.s3.S3Loader
 import org.llm4s.ragbox.metrics.AppMetrics
-import org.llm4s.ragbox.model.IngestionRun
+import org.llm4s.ragbox.model.{IngestionFailure, IngestionRun}
 import org.llm4s.ragbox.registry.SourceBacklog
 import org.llm4s.ragbox.service.{DocumentCheck, RAGService}
 import org.slf4j.LoggerFactory
@@ -37,7 +37,8 @@ final case class IngestionResult(
   removalsHeldBack: Int = 0, // documents kept by the removal limit, which an approval can remove
   removalsHeldBackReason: Option[String] = None, // why; also set, with 0 above, if the run cannot tell which are gone
   cancelled: Boolean = false, // through the API; `error` says so
-  notStarted: Boolean = false // `error` says why
+  notStarted: Boolean = false, // `error` says why
+  failures: Seq[IngestionFailure] = Seq.empty // the first of the failed documents, up to IngestionService.MaxReportedFailures
 ) {
   def duration: Long = endTime.toEpochMilli - startTime.toEpochMilli
   def totalProcessed: Int = documentsAdded + documentsUpdated + documentsUnchanged + documentsFailed
@@ -724,14 +725,19 @@ class IngestionService(
           }
       }
 
-  /** Count a document that was not ingested, and log why, up to [[IngestionService.MaxLoggedFailures]] times a run. */
-  private def recordFailure(sourceName: String, state: SyncState, id: String, reason: String): IO[SyncState] =
+  /**
+   * Count a document that was not ingested, and say why: in the log up to [[IngestionService.MaxLoggedFailures]] times a
+   * run, and in its result up to [[IngestionService.MaxReportedFailures]] times.
+   */
+  private def recordFailure(sourceName: String, state: SyncState, id: String, reason: String): IO[SyncState] = {
+    lazy val failure = IngestionFailure(UrlPolicy.maskError(id, id), UrlPolicy.maskError(id, reason))
     IO {
       if (state.failed < IngestionService.MaxLoggedFailures)
-        logger.warn(s"$sourceName: could not ingest '${UrlPolicy.maskError(id, id)}': ${UrlPolicy.maskError(id, reason)}")
+        logger.warn(s"$sourceName: could not ingest '${failure.document}': ${failure.error}")
       else if (state.failed == IngestionService.MaxLoggedFailures)
         logger.warn(s"$sourceName: more than ${IngestionService.MaxLoggedFailures} documents failed; the others are only counted")
-    }.as(state.fail)
+    }.as(state.fail(failure))
+  }
 
   /** The documents `sourceId` owns whose id `select` selects. */
   private def ownedIds(sourceId: String)(select: String => Boolean): IO[List[String]] =
@@ -827,6 +833,7 @@ class IngestionService(
     updated: Int = 0,
     unchanged: Int = 0,
     failed: Int = 0,
+    failures: Vector[IngestionFailure] = Vector.empty, // the first of them
     seenIds: Set[String] = Set.empty,
     storedIds: Set[String] = Set.empty,
     unnamedFailures: Int = 0,
@@ -846,7 +853,8 @@ class IngestionService(
       case _ => copy(added = added + 1)
     }
 
-    def fail: SyncState = copy(failed = failed + 1)
+    def fail(failure: => IngestionFailure): SyncState =
+      copy(failed = failed + 1, failures = if (failures.size < IngestionService.MaxReportedFailures) failures :+ failure else failures)
 
     def toResult(sourceName: String, sourceType: String, startTime: Instant, deleted: Int): IngestionResult =
       IngestionResult(
@@ -858,7 +866,8 @@ class IngestionService(
         documentsUnchanged = unchanged,
         documentsFailed = failed,
         startTime = startTime,
-        endTime = Instant.now()
+        endTime = Instant.now(),
+        failures = failures
       )
   }
 
@@ -906,7 +915,8 @@ class IngestionService(
     error = run.error,
     removalsHeldBack = run.removalsHeldBack.getOrElse(0),
     removalsHeldBackReason = run.removalsHeldBackReason,
-    cancelled = run.state == IngestionRun.Cancelled
+    cancelled = run.state == IngestionRun.Cancelled,
+    failures = run.failures
   )
 
   /** A page of the history, of one source (configured or not) or all, newest first, and how many runs there are. */
@@ -938,6 +948,9 @@ object IngestionService {
 
   /** Failed documents one run of a source logs: a dead embedding service fails every document of it. */
   private[ingestion] val MaxLoggedFailures = 100
+
+  /** Failed documents the result of a run names. Few, as the history keeps them for each run and returns many runs at once. */
+  private[ingestion] val MaxReportedFailures = 10
 
   /** How soon a run notices that it is to be cancelled. */
   private val CancelCheckEvery = 2.seconds
