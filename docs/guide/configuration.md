@@ -807,9 +807,10 @@ values of the database stay). With a connection pooler or proxy in between, that
 ### Several replicas
 
 Replicas sharing a database write a document one at a time: each ingest, upsert and delete holds a
-PostgreSQL session-level advisory lock for that document, on a separate pool of up to
-`DB_POOL_SIZE` connections. Deleting all documents (`DELETE /api/v1/documents?all=true`) waits for
-the writes in progress on every replica, and writes that come later wait for it. Replicas of a
+PostgreSQL session-level advisory lock for that document while changing the stores, on a separate pool of up to
+`DB_POOL_SIZE` connections. Embedding runs without that lock. Deleting all documents
+(`DELETE /api/v1/documents?all=true`) waits for the locked writes on every replica, not for embedding:
+the deleted revisions cannot be written afterwards. Writes that come later wait for it. Replicas of a
 version without this, during a rolling upgrade, do not: delete all documents once every replica is
 upgraded. Session locks do not work through a connection pooler in transaction
 mode (e.g. PgBouncer `pool_mode = transaction`).

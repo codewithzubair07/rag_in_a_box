@@ -40,7 +40,7 @@ object DocumentCheck {
  * A document's vectors, chunk store rows and registry entry are separate writes. Two writes of the
  * same document that overlap can leave the vectors from one and the registry entry from the other,
  * so the registry lists different readers from the ones search uses. Upserts, ingests and deletes
- * of a document therefore run under this lock; writes of different documents stay parallel.
+ * therefore change these stores under this lock; chunking and embedding run outside it.
  *
  * Deleting every document changes the same stores, so it runs with no write in progress
  * ([[withAllLocked]], issue #130). Servers from before that do not take part in it.
@@ -48,7 +48,7 @@ object DocumentCheck {
  * If the lock's connection drops during a write, PostgreSQL releases the lock and the write carries
  * on without it. See `DocumentIngestion` for what keeps an older version from replacing a newer one then.
  *
- * The lock is not reentrant: take it once, at the outermost write, and call the
+ * The lock is not reentrant: take it at the outermost locked step, and call the
  * unlocked steps inside (see `DocumentIngestion`).
  */
 trait DocumentLock {

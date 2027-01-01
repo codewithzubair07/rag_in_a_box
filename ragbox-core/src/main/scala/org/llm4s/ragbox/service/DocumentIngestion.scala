@@ -64,13 +64,12 @@ import scala.util.Using
  * gets its text with its next write, without being indexed again if it is unchanged.
  *
  * '''One writer per document.''' Every write of a document - ingest, upsert, delete - holds the
- * document's [[DocumentLock]] from its first read to its last write, on every server, so two
- * writes of one document never interleave their steps. The lock is taken once, by the public entry
- * point, and the private steps it calls take none (the lock is not reentrant). What a caller decided
+ * document's [[DocumentLock]] while reading and changing its stored version, and again while writing
+ * its vectors and chunks. These writes cannot interleave on any server. What a caller decided
  * before the lock was taken, such as that the document may be written, is checked again under it
  * (see [[DocumentCheck]]). [[clearAll]] runs while no document is written at all.
  *
- * [[indexWaiting]] embeds without this lock, so that no write waits for the provider. Its claim on the document
+ * Both requests and [[indexWaiting]] embed without this lock, so that no write waits for the provider. A claim on the document
  * (`DocumentRegistry.claim`) keeps others from embedding the same revision, and a write in the meantime changes the
  * revision, so that it finds out before it writes the vectors.
  */
@@ -273,11 +272,11 @@ final class DocumentIngestion(
     readableBy: Set[PrincipalId] = Set.empty,
     indexLater: Boolean = false
   ): IO[DocumentUploadResponse] =
-    checkTextSize(content) *> documentLock.withLock(documentId) {
+    checkTextSize(content) *> withUploadLock(documentId) { prepareIndex =>
       DocumentIngestion.parsePath(collectionPath).flatMap { path =>
-        storeAndIndex(path, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None, fromRun = false, indexLater).map { indexed =>
+        storeAndIndex(path, documentId, content, metadata, readableBy, DocumentIngestion.contentHash(content), None, fromRun = false, indexLater, prepareIndex).map(_.map { indexed =>
           DocumentUploadResponse(documentId, indexed.getOrElse(0), ingested(path, indexed, indexLater), indexed.isDefined)
-        }
+        })
       }
     }
 
@@ -287,7 +286,7 @@ final class DocumentIngestion(
   /**
    * Store a document in the collection `path`, and index it, unless that is left for later.
    *
-   * @return how many chunks were indexed, or `None` if the document waits
+   * @return the work to run after releasing the lock: how many chunks were indexed, or `None` if the document waits
    */
   private def storeAndIndex(
     path: CollectionPath,
@@ -298,8 +297,9 @@ final class DocumentIngestion(
     contentHash: String,
     sourceId: Option[String],
     fromRun: Boolean,
-    indexLater: Boolean
-  ): IO[Option[Int]] = {
+    indexLater: Boolean,
+    prepareIndex: PrepareIndex
+  ): IO[IO[Option[Int]]] = {
     // The registry records documents in the default collection with no collection, which is
     // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
     val collection = Option.when(path.value != DefaultCollection)(path.value)
@@ -312,7 +312,7 @@ final class DocumentIngestion(
       stored <- documentRegistry.store(DocumentEntry(
         documentId, contentHash, chunkCount = 0, metadata ++ collection.map("collection" -> _), collection, now, now, readableBy.map(_.value), sourceId
       ), content, fromRun = fromRun)
-      indexed <- if (indexLater) leaveForLater(documentId).as(None) else indexOrWait(stored)
+      indexed <- if (indexLater) leaveForLater(documentId).as(IO.none[Int]) else prepareIndex(stored)
     } yield indexed
   }
 
@@ -321,8 +321,64 @@ final class DocumentIngestion(
     withdrawVectors(on, documentId).flatMap(IO.whenA(_)(documentRegistry.retryLater(on.id, documentId, None, Duration.Zero, nothingIndexed = true)))
   ).void
 
-  private def indexOrWait(document: StoredDocument): IO[Option[Int]] =
-    inActive(document.entry.documentId)(on => embedded(on, document).flatMap(write(on, document, _)))
+  // Prepare the claim under the lock; the returned effect embeds and writes after it is released.
+  private type PrepareIndex = StoredDocument => IO[IO[Option[Int]]]
+
+  private def withUploadLock[A](documentId: String)(prepare: PrepareIndex => IO[IO[A]]): IO[A] =
+    Ref.of[IO, IO[Unit]](IO.unit).flatMap { cleanup =>
+      documentLock.withLock(documentId)(prepare(document => prepareIndexing(document, cleanup)))
+        .flatten.guarantee(cleanup.get.flatten)
+    }
+
+  /** Take the active index's claim before releasing the lock, so a background server cannot also take this revision. */
+  private def prepareIndexing(document: StoredDocument, cleanup: Ref[IO, IO[Unit]]): IO[IO[Option[Int]]] = {
+    val id = document.entry.documentId
+    pipelines.active.flatMap { on =>
+      // Cancellation must not leave a claim between taking it and installing its cleanup.
+      IO.uncancelable { _ =>
+        documentRegistry.claim(on.id, id).flatMap {
+          case None => IO.pure(IO.none[Int])
+          case Some(claim) =>
+            Ref.of[IO, Instant](claim).flatMap { held =>
+              val release = held.get.flatMap(documentRegistry.release(on.id, id, _))
+              cleanup.set(release.void.handleErrorWith(warn(id, "could not release its indexing claim"))).as(
+                indexClaimed(on, document, held, release)
+              )
+            }
+        }
+      }
+    }.handleErrorWith(warn(id, "waits, but could not be claimed for indexing")(_).as(IO.none[Int]))
+  }
+
+  private def indexClaimed(on: IndexRecord, document: StoredDocument, held: Ref[IO, Instant], release: IO[Boolean]): IO[Option[Int]] = {
+    val id = document.entry.documentId
+    // Renew while the provider is running. Stop renewing before writing or releasing the claim;
+    // the final renewal under the lock also proves this server still owns it.
+    val renew = held.get.flatMap(claim => documentRegistry.claim(on.id, id, Some(claim)))
+      .flatTap(_.traverse_(held.set)).map(_.isDefined).uncancelable
+    val extend = renew.void.handleErrorWith(warn(id, "may be indexed by another server too"))
+    val work = (IO.sleep(DocumentRegistry.ClaimedFor / 5) *> extend).foreverM.background.surround(embedded(on, document))
+      .flatMap { chunks =>
+        documentLock.withLock(id) {
+          pipelines.active.flatMap(active =>
+            if (active.id != on.id) IO.none[Int]
+            else renew.ifM(write(on, document, chunks).map(Some(_)), IO.none[Int]))
+        }
+      }
+    work.handleErrorWith {
+      case _: ConflictError => IO.none
+      case e => documentLock.withLock(id) {
+        // Only a failure of the version we still own can change its retry state.
+        pipelines.indexes.flatMap { indexes =>
+          IO.whenA(indexes.exists(_.id == on.id)) {
+            release.flatMap(owned => IO.whenA(owned) {
+              isCurrent(document.entry).flatMap(IO.whenA(_)(retryLater(on, id, e)))
+            })
+          }
+        }
+      }.handleErrorWith(warn(id, "waits, but the failure could not be recorded")).as(None)
+    }
+  }
 
   /**
    * Index a document in `on` from what is stored: chunk it once (with its collection's chunking, see
@@ -345,6 +401,12 @@ final class DocumentIngestion(
     }
   }
 
+  // A server from before texts were stored leaves the revision as it is.
+  private def isCurrent(entry: DocumentEntry): IO[Boolean] =
+    documentRegistry.get(entry.documentId).map(_.exists(e =>
+      e.revision == entry.revision && e.contentHash == entry.contentHash && e.collection == entry.collection && e.readableBy == entry.readableBy
+    ))
+
   /** The second half of [[embedded]], under the document's lock. @return how many chunks were indexed */
   private def write(on: IndexRecord, document: StoredDocument, chunks: Seq[(DocumentChunk, ChunkWithEmbedding)]): IO[Int] = {
     val entry = document.entry
@@ -353,10 +415,7 @@ final class DocumentIngestion(
       path <- DocumentIngestion.parsePath(entry.collection.getOrElse(DefaultCollection))
       _ <- pipelines.requireSameModel(on)
       _ <- pipelines.index.filter(_ => on.isActive).traverse_(_.followChunking(on))
-      // A server from before texts were stored leaves the revision as it is
-      _ <- documentRegistry.get(documentId).flatMap(now => IO.raiseUnless(now.exists(e =>
-        e.revision == entry.revision && e.contentHash == entry.contentHash && e.collection == entry.collection && e.readableBy == entry.readableBy
-      ))(changed(documentId)))
+      _ <- isCurrent(entry).flatMap(IO.raiseUnless(_)(changed(documentId)))
       ids <- blockingResult(pipelines.searchIndex(on).moveDocument(path, documentId, chunks.map(_._2), entry.metadata, entry.readableBy.map(PrincipalId(_))))
       _ <- chunkStore.store(on.id, documentId, chunkInfos(documentId, entry.collection, chunks.map(_._1), ids))
       recorded <- entry.revision.existsM(documentRegistry.indexed(on.id, documentId, _, ids.size))
@@ -478,7 +537,7 @@ final class DocumentIngestion(
     val onlyDeleted = !on.isActive && pipelines.index.exists(_.embedding(on).isLeft)
     // What the runs stored waits for the others, but gets every fourth turn, so that it is never held up for good
     val due = documentRegistry.due(on.id, DocumentIngestion.BatchSize, changesFirst = turn % 4 != 3, onlyDeleted)
-    // A request that writes the document holds its lock until it is indexed, as do servers of earlier versions that index what waits
+    // A request claims its revision before embedding; earlier servers hold the document's lock until it is indexed.
     def take(ids: List[String]): IO[Option[(String, Instant)]] =
       ids.collectFirstSomeM(id => documentLock.tryLock(id)(documentRegistry.claim(on.id, id)).map(_.flatten.map(id -> _)))
     val activeFirst = if (on.isActive || activeInOutage) IO.pure(false) else pipelines.index.existsM(_.records.activeIsBehind)
@@ -561,7 +620,7 @@ final class DocumentIngestion(
 
     // An unchanged document a source lists becomes that source's, so the source's sync removes it
     // once it is gone. Upserts not from a source change no owner
-    def keep(existing: DocumentEntry): IO[DocumentUpsertResponse] = {
+    def keep(existing: DocumentEntry, prepareIndex: PrepareIndex): IO[IO[DocumentUpsertResponse]] = {
       val owned = existing.copy(sourceId = sourceId.orElse(existing.sourceId))
       val waits = existing.waitingSince.isDefined
       for {
@@ -572,33 +631,33 @@ final class DocumentIngestion(
         // One that an earlier version wrote may have no text yet
         _ <- if (existing.textStored && !first) IO.unlessA(owned == existing)(documentRegistry.put(owned))
           else documentRegistry.store(owned, content, indexed = !waits, fromRun = fromRun)
-        indexed <- if (!waits) IO.pure(Some(existing.chunkCount)) else if (later) IO.none
-          else documentRegistry.stored(documentId).flatMap(_.flatTraverse(indexOrWait))
-      } yield DocumentUpsertResponse(
-        documentId, indexed.getOrElse(0), "unchanged",
-        if (indexed.isDefined) s"Document unchanged (hash: ${contentHash.take(8)}...)"
+        indexed <- if (!waits) IO.pure(IO.pure(Option(existing.chunkCount))) else if (later) IO.pure(IO.none[Int])
+          else documentRegistry.stored(documentId).flatMap(_.fold(IO.pure(IO.none[Int]))(prepareIndex))
+      } yield indexed.map(chunks => DocumentUpsertResponse(
+        documentId, chunks.getOrElse(0), "unchanged",
+        if (chunks.isDefined) s"Document unchanged (hash: ${contentHash.take(8)}...)"
           else if (later) DocumentIngestion.IndexedLater else DocumentIngestion.NotIndexed,
-        indexed.isDefined
-      )
+        chunks.isDefined
+      ))
     }
 
     // One lock covers the registry read that decides "unchanged" and the writes that follow it
-    checkTextSize(content) *> documentLock.withLock(documentId) {
+    checkTextSize(content) *> withUploadLock(documentId) { prepareIndex =>
       (DocumentIngestion.parsePath(collectionPath), documentRegistry.get(documentId).flatTap(check)).flatMapN {
         case (path, Some(existing))
             if existing.contentHash == contentHash && !outdated(existing.metadata) &&
               existing.collection.getOrElse(DefaultCollection) == path.value &&
               existing.readableBy == readableBy.map(_.value) =>
-          keep(existing)
+          keep(existing, prepareIndex)
 
         case (path, existing) =>
           // Register the caller's hash, so the next upsert with the same hash is unchanged
-          storeAndIndex(path, documentId, content, metadata, readableBy, contentHash, sourceId, fromRun, indexLater).map { indexed =>
+          storeAndIndex(path, documentId, content, metadata, readableBy, contentHash, sourceId, fromRun, indexLater, prepareIndex).map(_.map { indexed =>
             DocumentUpsertResponse(
               documentId, indexed.getOrElse(0), if (existing.isDefined) "updated" else "created",
               ingested(path, indexed, indexLater), indexed.isDefined
             )
-          }
+          })
       }
     }
   }

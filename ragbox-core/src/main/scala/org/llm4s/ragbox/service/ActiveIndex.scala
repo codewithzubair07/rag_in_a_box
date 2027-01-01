@@ -54,7 +54,7 @@ final class ActiveIndex(config: AppConfig, providerRegistry: ProviderRegistry, s
     for {
       before <- records.active
       empty <- records.isEmpty(before)
-      // Under the lock no write is between embedding a document and storing its vectors
+      // This excludes writes of vectors; embeddings already in progress check the model before writing
       _ <- IO.whenA(empty && !(before.embedding.contains(configured) && before.chunking.contains(chunking)))(
         documentLock.withAllLocked(records.follow(before, configured, chunking))
       )

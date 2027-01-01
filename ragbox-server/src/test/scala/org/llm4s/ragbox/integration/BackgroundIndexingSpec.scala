@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.integration
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import io.circe.Json
@@ -134,6 +134,94 @@ class BackgroundIndexingSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       found should have size 9
       gate.mostHeld shouldBe 3
       gate.seen should have size 8
+    }
+  }
+
+  "An upload with indexLater" should "not wait for synchronous embedding on the same lock stripe" in withFixture() { f =>
+    def upsert(id: String, text: String, later: Boolean = false) =
+      f.service.upsertWithPermissions("default", id, text, indexLater = later)
+
+    def check(id: String, prepare: IO[Unit], upload: IO[Boolean]): IO[Unit] = {
+      // Different advisory lock keys, but one of the 256 local queues is shared.
+      val other = Iterator.from(0).map(n => s"other-$id-$n").find(n =>
+        n.hashCode != id.hashCode && Math.floorMod(n.hashCode, 256) == Math.floorMod(id.hashCode, 256)).get
+      val gate = Gate(f.embeddings, _.startsWith("Dam"))
+      prepare *> Resource.make(upload.start)(fiber => gate.open *> fiber.cancel).use { fiber =>
+        for {
+          _ <- until(IO(gate.held == 1))
+          deferred <- upsert(other, "Wind gives electricity.", later = true).timeout(10.seconds)
+          _ <- IO(deferred.indexed shouldBe false)
+          _ <- IO(gate.held shouldBe 1)
+          _ <- f.rows("SELECT 'lock' FROM pg_locks WHERE locktype = 'advisory'").map(_ shouldBe Nil)
+          _ <- gate.open
+          indexed <- fiber.joinWithNever
+          _ <- IO(indexed shouldBe true)
+        } yield ()
+      }
+    }
+
+    for {
+      _ <- check("new", IO.unit, f.service.ingestDocument("Dam gives electricity.", "new").map(_.indexed))
+      _ <- check("updated", upsert("updated", "Wind gives electricity.").void,
+        upsert("updated", "Dam gives electricity.").map(_.indexed))
+      _ <- check("waiting", upsert("waiting", "Dam gives electricity.", later = true).void,
+        upsert("waiting", "Dam gives electricity.").map(_.indexed))
+    } yield ()
+  }
+
+  "A synchronous upload that is superseded while embedding" should "not write or retry the older revision" in withFixture() { f =>
+    val (embedding, goOn) = (new CountDownLatch(1), new CountDownLatch(1))
+    f.embeddings.failingOn = text => text.startsWith("Dam") && {
+      embedding.countDown()
+      goOn.await()
+      true
+    }
+    val old = f.service.upsertWithPermissions("default", "dam", "Dam gives electricity.")
+    Resource.make(old.start)(fiber => IO(goOn.countDown()) *> fiber.cancel).use { fiber =>
+      for {
+        _ <- IO.interruptible(embedding.await()).timeout(10.seconds)
+        updated <- f.service.upsertWithPermissions("team", "dam", "Wind gives electricity.").timeout(10.seconds)
+        _ <- IO(updated.indexed shouldBe true)
+        _ <- IO(goOn.countDown())
+        previous <- fiber.joinWithNever
+        _ <- IO(previous.indexed shouldBe false)
+        entry <- f.entry("dam")
+        _ <- IO(entry.map(e => (e.collection, e.waitingSince, e.indexingError)) shouldBe Some((Some("team"), None, None)))
+        _ <- f.rows(s"SELECT content FROM ${f.db.tableName}").map(_ shouldBe List("Wind gives electricity."))
+        _ <- f.rows("SELECT document_id FROM document_index WHERE attempts > 0").map(_ shouldBe Nil)
+      } yield ()
+    }
+  }
+
+  "A synchronous embedding overtaken by a delete" should "not recreate the document" in withFixture() { f =>
+    val gate = Gate(f.embeddings, _.startsWith("Dam"))
+    val request = f.service.ingestDocument("Dam gives electricity.", "dam")
+    Resource.make(request.start)(fiber => gate.open *> fiber.cancel).use { fiber =>
+      for {
+        _ <- until(IO(gate.held == 1))
+        _ <- f.service.deleteDocument("dam").timeout(10.seconds)
+        _ <- gate.open
+        result <- fiber.joinWithNever
+        _ <- IO(result.indexed shouldBe false)
+        _ <- f.entry("dam").map(_ shouldBe None)
+        _ <- f.rows(s"SELECT content FROM ${f.db.tableName}").map(_ shouldBe Nil)
+      } yield ()
+    }
+  }
+
+  "A cancelled synchronous upload" should "release its claim for another server" in withFixture() { f =>
+    val gate = Gate(f.embeddings, _.startsWith("Dam"))
+    val request = f.service.ingestDocument("Dam gives electricity.", "dam")
+    Resource.make(request.start)(fiber => gate.open *> fiber.cancel).use { fiber =>
+      for {
+        _ <- until(IO(gate.held == 1))
+        _ <- fiber.cancel.timeout(10.seconds)
+        _ <- gate.open
+        due <- f.service.getDocumentRegistry.due(1, 10)
+        _ <- IO(due should contain("dam"))
+        _ <- working(f.service)(until(f.waiting.map(_ == 0)))
+        _ <- f.found().map(_ shouldBe Set("Dam gives electricity."))
+      } yield ()
     }
   }
 

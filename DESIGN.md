@@ -487,7 +487,8 @@ the document for later, vectors that are in another collection or admit someone 
   request never waits for the provider here.
 - **A claim** keeps servers from embedding the same document: `next_attempt_at` goes 2 minutes ahead, and is extended while the server works on it. `claimed_until` has the
   same time, so that a claim can be told from a failure's delay. Whoever changes the document sets `next_attempt_at`, which ends the claim. The claim is taken under the
-  document's lock, which is only tried: a request holds it from storing to indexing.
+  document's lock, which is only tried. A synchronous request also takes a claim when it stores the document, releases the lock while
+  embedding, then takes it again to check the claim and revision and write. Cancelling the request gives the claim back.
 - If the document changed meanwhile, its revision differs, nothing is written, and it is due again. A server from before texts were stored leaves
   the revision as it is, so the hash, collection and readers are compared too. A failure is then not recorded either.
 - Documents of a source's run (`from_run`) come after all others, but get every fourth turn.
