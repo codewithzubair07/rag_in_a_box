@@ -48,7 +48,8 @@ callers get `404` (session ids are not confirmed to exist).
   "id": "m-123",
   "sessionId": "c0a8...",
   "role": "assistant",
-  "content": "You get 25 days of leave...",
+  "content": "You get 25 days of leave [1].",
+  "citations": [1],
   "contexts": [ { "content": "...", "score": 0.9, "metadata": {}, "documentId": "doc-1", "chunkIndex": 0 } ],
   "usage": { "promptTokens": 400, "completionTokens": 60, "totalTokens": 460 },
   "rating": null,
@@ -59,7 +60,10 @@ callers get `404` (session ids are not confirmed to exist).
 ```
 
 `role` is `user` or `assistant`. `contexts`, `usage`, `rating` and `queryLogId` are `null`
-when not applicable.
+when not applicable. `citations` is the ordered list of one-based numbers of the contexts the
+answer cites, as in [query responses](/api/query). It is empty (`[]`) for an answer with no
+citations and `null` for user messages, error replies and messages written before citations
+were stored. Existing text and context numbering are unchanged.
 
 ---
 
@@ -175,7 +179,8 @@ Same body. The response is `text/event-stream` with the same events as the
 `error`); the `start` event's data is `{"queryId", "userMessageId"}`. The answer is streamed as
 the LLM generates it, with the session's history, and the assistant message is stored before the
 `answer` event is sent. `queryId` is the id of the answer's
-query-log entry, which the stored assistant message links to (`queryLogId`).
+query-log entry, which the stored assistant message links to (`queryLogId`). The citation
+numbers in the `answer` event are also stored in the message.
 
 If the query log cannot be written, the answer is still sent and stored (either endpoint), without a
 `queryLogId`. If the answer cannot be stored, the stream ends with an `error` event, and the other

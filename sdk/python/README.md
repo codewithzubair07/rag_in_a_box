@@ -115,6 +115,8 @@ with client.query_stream("What is PostgreSQL?") as stream:
 
 An assistant `ChatMessage` carries the server's token usage as `prompt_tokens`,
 `completion_tokens` and `total_tokens`, like `QueryResult`; they are `None` on a user message.
+Its `citations` are the ordered one-based context numbers cited by the answer. They are
+`[]` for an answer that cited none, and `None` when not recorded (including older messages).
 
 ```python
 for event in client.query_stream("What is PostgreSQL?"):

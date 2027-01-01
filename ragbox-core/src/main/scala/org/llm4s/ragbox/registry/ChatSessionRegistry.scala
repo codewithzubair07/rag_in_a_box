@@ -233,7 +233,8 @@ class ChatSessionRegistry(dataSource: DataSource) {
     content: String,
     contexts: Option[Seq[ContextItem]] = None,
     usage: Option[UsageInfo] = None,
-    queryLogId: Option[String] = None
+    queryLogId: Option[String] = None,
+    citations: Option[Seq[Int]] = None
   ): IO[ChatMessageRecord] = ConnectionPool.withTransaction(dataSource) { conn =>
     val id = s"msg-${UUID.randomUUID()}"
     val now = Instant.now()
@@ -254,8 +255,8 @@ class ChatSessionRegistry(dataSource: DataSource) {
 
     val sql =
       """INSERT INTO chat_messages
-        |    (id, session_id, role, content, contexts, usage_info, query_log_id, created_at, message_index)
-        |VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?)""".stripMargin
+        |    (id, session_id, role, content, contexts, usage_info, query_log_id, created_at, message_index, citations)
+        |VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?::jsonb)""".stripMargin
     val stmt = conn.prepareStatement(sql)
     try {
       stmt.setString(1, id)
@@ -267,6 +268,7 @@ class ChatSessionRegistry(dataSource: DataSource) {
       stmt.setString(7, queryLogId.orNull)
       stmt.setTimestamp(8, Timestamp.from(now))
       stmt.setInt(9, messageIndex)
+      stmt.setString(10, citations.map(_.asJson.noSpaces).orNull)
       stmt.executeUpdate()
     } finally {
       stmt.close()
@@ -282,7 +284,8 @@ class ChatSessionRegistry(dataSource: DataSource) {
       rating = None,
       queryLogId = queryLogId,
       createdAt = now,
-      messageIndex = messageIndex
+      messageIndex = messageIndex,
+      citations = citations
     )
   }
 
@@ -403,7 +406,8 @@ class ChatSessionRegistry(dataSource: DataSource) {
       rating = Option(rs.getInt("rating")).filter(_ => !rs.wasNull()),
       queryLogId = Option(rs.getString("query_log_id")),
       createdAt = rs.getTimestamp("created_at").toInstant,
-      messageIndex = rs.getInt("message_index")
+      messageIndex = rs.getInt("message_index"),
+      citations = Option(rs.getString("citations")).flatMap(decode[Seq[Int]](_).toOption)
     )
   }
 }
@@ -422,7 +426,7 @@ object ChatSessionRegistry {
     "id, title, collection_pattern, message_count, created_at, updated_at, is_archived, owner_id"
 
   private val MessageColumns =
-    "id, session_id, role, content, contexts, usage_info, rating, query_log_id, created_at, message_index"
+    "id, session_id, role, content, contexts, usage_info, rating, query_log_id, created_at, message_index, citations"
 
   /**
    * A chat session registry over the connection pool. The schema is managed by Flyway ([[org.llm4s.ragbox.db.Migrations]]); this does no I/O.

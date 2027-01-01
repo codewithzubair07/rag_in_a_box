@@ -305,7 +305,8 @@ object ChatRoutes {
           content = answer.answer,
           contexts = Some(answer.contexts),
           usage = answer.usage,
-          queryLogId = logId
+          queryLogId = logId,
+          citations = Some(answer.citations)
         ))
 
     /**

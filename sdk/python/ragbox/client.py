@@ -160,6 +160,8 @@ class ChatMessage:
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     """Token usage of an assistant message, as on :class:`QueryResult`; ``None`` for a user message."""
+    citations: Optional[List[int]] = None
+    """One-based context numbers cited by the answer; None if not recorded."""
 
 
 @dataclass
@@ -269,6 +271,7 @@ def _chat_message(m: Dict[str, Any]) -> ChatMessage:
         prompt_tokens=usage.get("promptTokens") if usage else None,
         completion_tokens=usage.get("completionTokens") if usage else None,
         total_tokens=usage.get("totalTokens") if usage else None,
+        citations=m.get("citations"),
     )
 
 

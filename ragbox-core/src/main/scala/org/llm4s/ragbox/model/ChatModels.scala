@@ -46,6 +46,7 @@ final case class ChatSession(
  * @param queryLogId Link to query_logs for analytics
  * @param createdAt When the message was created
  * @param messageIndex Order within the session
+ * @param citations Context numbers cited by the answer (from 1), in order; None for messages without recorded citations
  */
 final case class ChatMessageRecord(
   id: String,
@@ -57,7 +58,8 @@ final case class ChatMessageRecord(
   rating: Option[Int] = None,
   queryLogId: Option[String] = None,
   createdAt: Instant,
-  messageIndex: Int
+  messageIndex: Int,
+  citations: Option[Seq[Int]] = None
 ) derives Codec.AsObject
 
 /**

@@ -199,7 +199,7 @@ function processSSEMessage(message: string, callbacks: ChatStreamingCallbacks): 
       }
       case 'answer': {
         const event = parsed as QueryAnswerEvent
-        callbacks.onAnswer?.(event.answer, event.keywordOnly)
+        callbacks.onAnswer?.(event.answer, event.keywordOnly, event.citations)
         break
       }
       case 'usage': {

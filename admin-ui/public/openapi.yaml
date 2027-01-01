@@ -4218,6 +4218,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ContextItem'
+        citations:
+          type: array
+          nullable: true
+          description: One-based context numbers cited by the answer, in order. Null if not recorded; empty if the answer cited none.
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
         usage:
           $ref: '#/components/schemas/UsageInfo'
         rating:

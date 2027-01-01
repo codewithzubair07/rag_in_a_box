@@ -699,6 +699,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   contexts?: ContextItem[]
+  /** One-based context numbers in the answer, if recorded. */
+  citations?: number[]
   usage?: UsageInfo
   timestamp: Date
   rating?: number
@@ -1033,6 +1035,8 @@ export interface ChatMessageRecord {
   role: string
   content: string
   contexts?: ContextItem[]
+  /** null or absent if not recorded; [] for an answer that cited nothing. */
+  citations?: number[] | null
   usage?: UsageInfo
   rating?: number
   queryLogId?: string
@@ -1128,7 +1132,7 @@ export interface ChatStreamingCallbacks {
   /** The next piece of the answer, as the LLM generates it. */
   onChunk?: (chunk: string) => void
   /** The whole answer, after its chunks. */
-  onAnswer?: (answer: string, keywordOnly: boolean) => void
+  onAnswer?: (answer: string, keywordOnly: boolean, citations?: number[]) => void
   onUsage?: (usage: UsageInfo) => void
   onComplete?: (queryId: string, totalContexts: number) => void
   onError?: (error: string, message: string) => void

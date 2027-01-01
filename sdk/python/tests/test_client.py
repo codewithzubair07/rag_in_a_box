@@ -564,7 +564,8 @@ def test_get_chat_session_with_messages(client):
         json={"session": SESSION, "messages": [
             _message("m1", "user", "hi"),
             _message("m2", "assistant", "hello", queryLogId="q1", rating=5,
-                     contexts=[{"content": "c", "score": 0.9, "metadata": {}}]),
+                     citations=[2, 1], contexts=[{"content": "c", "score": 0.9, "metadata": {}},
+                                                 {"content": "d", "score": 0.8, "metadata": {}}]),
         ]},
     )
     detail = client.get_chat_session("s1")
@@ -573,6 +574,8 @@ def test_get_chat_session_with_messages(client):
     assert detail.messages[1].query_id == "q1"
     assert detail.messages[1].rating == 5
     assert detail.messages[1].contexts[0].content == "c"
+    assert detail.messages[1].citations == [2, 1]
+    assert detail.messages[0].citations is None
 
 
 @responses.activate
@@ -605,7 +608,7 @@ def test_send_message(client):
     responses.post(
         f"{BASE}/api/v1/chat/sessions/s1/messages",
         json={"userMessage": _message("m1", "user", "hi"),
-              "assistantMessage": _message("m2", "assistant", "hello", queryLogId="q1"),
+              "assistantMessage": _message("m2", "assistant", "hello", queryLogId="q1", citations=[]),
               "keywordOnly": True},
         match=[matchers.json_params_matcher({"content": "hi"})],
     )
@@ -613,6 +616,8 @@ def test_send_message(client):
     assert reply.user_message.content == "hi"
     assert reply.assistant_message.content == "hello"
     assert reply.assistant_message.query_id == "q1"
+    assert reply.assistant_message.citations == []
+    assert reply.user_message.citations is None
     assert reply.keyword_only is True
     assert reply.error is None
 

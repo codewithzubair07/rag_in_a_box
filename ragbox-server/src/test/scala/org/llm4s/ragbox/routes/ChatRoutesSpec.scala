@@ -391,6 +391,41 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       logCount shouldBe 0
     }
 
+    it should "preserve citation numbers in order in responses and reloaded history" in withContainers { pg =>
+      run(chat(freshDatabase(pg)).use { c =>
+        def send(id: String, question: String): IO[String] =
+          c.raw(Method.POST, s"/api/v1/chat/sessions/$id/$endpoint", Some(Json.obj("content" -> question.asJson)))
+            .flatMap(r => IO(r.status shouldBe Status.Ok) *> r.bodyText.compile.string)
+        def cited(body: String): Either[io.circe.DecodingFailure, Seq[Int]] =
+          if (endpoint == "messages/stream") events(body).find(_._1 == "answer").get._2.hcursor.get[Seq[Int]]("citations")
+          else io.circe.parser.parse(body).toOption.get.hcursor.downField("assistantMessage").get[Seq[Int]]("citations")
+        val withCitations = answer.copy(answer = "Stripes confuse flies [2] and zebras have stripes [1].", citations = Seq(2, 1))
+        for {
+          id <- c.newSession()
+          _ <- IO(c.rag.setQueryResponse(withCitations))
+          first <- send(id, "stripes?")
+          _ <- IO(cited(first) shouldBe Right(Seq(2, 1)))
+          _ <- IO(c.rag.setQueryResponse(answer.copy(citations = Nil)))
+          second <- send(id, "another question")
+          _ <- IO(cited(second) shouldBe Right(Seq.empty))
+          _ <- IO(c.rag.setError(InvalidRequestError("No answer")))
+          _ <- send(id, "failed question")
+          history <- c.call(Method.GET, s"/api/v1/chat/sessions/$id")
+          messages <- c.registry.getMessages(id)
+          byId <- c.registry.getMessage(messages(1).id)
+        } yield {
+          history._1 shouldBe Status.Ok
+          val values = history._2.hcursor.downField("messages").values.get.toSeq
+          values.map(_.hcursor.get[Option[Seq[Int]]]("citations")) shouldBe
+            Seq(Right(None), Right(Some(Seq(2, 1))), Right(None), Right(Some(Seq.empty)), Right(None), Right(None))
+          // The numbers still address the original contexts, not a reordered or reduced list.
+          messages(1).contexts shouldBe Some(answer.contexts)
+          messages(1).citations shouldBe Some(Seq(2, 1))
+          byId.flatMap(_.citations) shouldBe Some(Seq(2, 1))
+        }
+      })
+    }
+
     it should "store and log each answer, send the earlier ones as history, and title an untitled session once" in withContainers { pg =>
       val ann = TestAuth.user("ann")
       val first = "Why do zebras have stripes, and what do the flies make of them?"

@@ -25,6 +25,7 @@ function recordToMessage(record: ChatMessageRecord): ChatMessage {
     role: record.role as 'user' | 'assistant',
     content: record.content,
     contexts: record.contexts,
+    citations: record.citations ?? undefined,
     usage: record.usage,
     timestamp: new Date(record.createdAt),
     rating: record.rating,
@@ -268,11 +269,12 @@ export const useChatStore = defineStore('chat', () => {
             }
           },
           // ...and then whole, which replaces the pieces
-          onAnswer: (answer: string, keywordOnly: boolean) => {
+          onAnswer: (answer: string, keywordOnly: boolean, citations?: number[]) => {
             const msg = getMessage()
             if (msg) {
               msg.content = answer
               msg.keywordOnly = keywordOnly
+              msg.citations = citations
             }
           },
           onUsage: (usage: UsageInfo) => {
