@@ -235,7 +235,8 @@ object IngestionRoutes {
         sourceType = "url",
         enabled = url.enabled,
         config = Map(
-          "urls" -> url.urls.map(UrlPolicy.maskSecrets).mkString(",")
+          "urls" -> url.urls.map(UrlPolicy.maskSecrets).mkString(","),
+          "secret-query-params-configured" -> url.secretQueryParams.nonEmpty.toString
         )
       )
     case db: DatabaseSourceConfig =>
@@ -256,7 +257,8 @@ object IngestionRoutes {
         config = Map(
           "seed-urls" -> web.seedUrls.map(UrlPolicy.maskSecrets).mkString(","),
           "max-depth" -> web.maxDepth.toString,
-          "max-pages" -> web.maxPages.toString
+          "max-pages" -> web.maxPages.toString,
+          "secret-query-params-configured" -> web.secretQueryParams.nonEmpty.toString
         )
       )
     case s3: S3SourceConfig =>

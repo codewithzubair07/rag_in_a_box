@@ -239,6 +239,43 @@ class IngestionRoutesSpec extends AnyFlatSpec with Matchers {
     (dirSource \\ "enabled").head.asBoolean shouldBe Some(true)
   }
 
+  it should "indicate whether secret query parameters are configured without exposing their names or values" in {
+    val secret = "private-query-value"
+    val hiddenName = "configured-name-not-in-url"
+    val url = s"https://example.com/page?token=$secret"
+    val configured = Seq("token", hiddenName)
+    val sourceConfigs = Seq(
+      UrlSourceConfig("url-set", Seq(url), secretQueryParams = configured),
+      UrlSourceConfig("url-unset", Seq(url)),
+      WebCrawlerSourceConfig("web-set", Seq(url), enabled = false, secretQueryParams = configured),
+      WebCrawlerSourceConfig("web-unset", Seq(url)),
+      DirectorySourceConfig("local", "/data")
+    )
+    val service = new MockIngestionService {
+      override def listSources: IO[Seq[SourceConfig]] = IO.pure(sourceConfigs)
+    }
+    val app = IngestionRoutes.routes(service).asAdmin.orNotFound
+    val key = "secret-query-params-configured"
+    val expected = Map(
+      "url-set" -> Some("true"), "url-unset" -> Some("false"),
+      "web-set" -> Some("true"), "web-unset" -> Some("false"), "local" -> None
+    )
+    for (path <- Seq("sources", "status")) {
+      val response = app.run(Request[IO](Method.GET, Uri.unsafeFromString(s"/api/v1/ingest/$path"))).unsafeRunSync()
+      response.status shouldBe Status.Ok
+      val json = response.as[Json].unsafeRunSync()
+      val sources = if (path == "status") json.hcursor.downField("sources").values.get else json.asArray.get
+      val configs = sources.map { source =>
+        source.hcursor.get[String]("name").toOption.get -> source.hcursor.get[Map[String, String]]("config").toOption.get
+      }.toMap
+      configs.map { case (name, config) => name -> config.get(key) } shouldBe expected
+      configs("url-set")("urls") shouldBe "https://example.com/page?token=****"
+      configs("web-set")("seed-urls") shouldBe "https://example.com/page?token=****"
+      json.noSpaces should not include secret
+      json.noSpaces should not include hiddenName
+    }
+  }
+
   it should "mask the passwords in a database source's URL" in {
     val json = runRequest(Request[IO](Method.GET, uri"/api/v1/ingest/sources")).as[Json].unsafeRunSync()
     json.asArray.get.flatMap(_.hcursor.downField("config").get[String]("url").toOption) shouldBe Vector(

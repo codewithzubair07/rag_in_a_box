@@ -4916,6 +4916,7 @@ components:
           type: boolean
         config:
           type: object
+          description: Source configuration with secrets masked. URL and web sources include secret-query-params-configured (string true or false).
           additionalProperties:
             type: string
         running:

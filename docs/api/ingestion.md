@@ -396,6 +396,10 @@ GET /api/v1/ingest/sources
 
 `sourceType` is `directory`, `url`, `database`, `web` or `s3`.
 
+For `url` and `web` sources, `config["secret-query-params-configured"]` is the string
+`"true"` if the `secret-query-params` list is non-empty, or `"false"` otherwise. The same flag
+appears in the ingestion status. It does not list the configured parameter names or their values.
+
 Secrets in the listed URLs are shown as `****`, here and in the status:
 
 - `database` sources: the passwords in the connection URL.
