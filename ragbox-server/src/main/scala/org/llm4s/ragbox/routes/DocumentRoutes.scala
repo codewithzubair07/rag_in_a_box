@@ -124,7 +124,7 @@ object DocumentRoutes {
       chunkCount = entry.chunkCount,
       metadata = entry.metadata,
       createdAt = Some(entry.indexedAt),
-      collection = entry.collection.orElse(entry.metadata.get("collection")),
+      collection = Some(entry.collection.getOrElse(RAGService.DefaultCollection)),
       updatedAt = Some(entry.updatedAt),
       indexed = entry.waitingSince.isEmpty,
       waitingSince = entry.waitingSince,

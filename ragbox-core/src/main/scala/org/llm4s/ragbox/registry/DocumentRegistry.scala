@@ -16,7 +16,7 @@ import scala.concurrent.duration._
  *                    `DocumentIngestion.IncompleteHash` if a write of an earlier version did not finish
  * @param chunkCount Number of chunks that are indexed, which can be of an older version (see `waitingSince`)
  * @param metadata Document metadata
- * @param collection Optional collection name for grouping documents;
+ * @param collection Collection name (None for the default collection);
  *                   `DocumentIngestion.MovingCollection` if a move by an earlier version did not finish
  * @param indexedAt When the document was first stored
  * @param updatedAt When the document was last updated
@@ -233,8 +233,7 @@ trait DocumentRegistry {
    * A page of the documents in `collections` that `auth` may read ([[DocumentEntry.readableTo]]),
    * most recently updated first (to the millisecond, then by id).
    *
-   * @param collection only documents shown under this collection: their own or, when they have
-   *                   none, the one their metadata names
+   * @param collection only documents stored in this collection: "default" when the registry names none
    * @param search only documents whose id, filename or title contains this text, ignoring case
    */
   def listReadablePage(

@@ -694,7 +694,7 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
         answer <- f.run(r(request))
         document <- answer._2.hcursor.get[String]("documentId").toOption.traverse { id =>
           (
-            // GET /documents/{id} may take the collection from the metadata; the sync state never does
+            // The sync state uses null for the default collection; read the stored metadata separately
             f.run(asAdmin(get(s"/api/v1/sync/documents/$id"))).map(_._2.hcursor.get[String]("collection").getOrElse("default")),
             f.run(asAdmin(get(s"/api/v1/documents/$id"))).map(_._2.hcursor.downField("metadata").get[String]("collection").toOption)
           ).tupled <* f.status(asAdmin(req(Method.DELETE, s"/api/v1/documents/$id")))

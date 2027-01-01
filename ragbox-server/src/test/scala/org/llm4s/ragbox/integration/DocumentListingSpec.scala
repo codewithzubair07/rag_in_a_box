@@ -64,7 +64,7 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       .run(Request[IO](Method.GET, uri"/api/v1/documents".withQueryParams(params)))
       .flatMap(r => r.as[Json].map(r.status -> _))
 
-  /** The response the listing gave when it filtered `entries` in memory. */
+  /** The expected response from filtering `entries` in memory. */
   private def expected(
     entries: Seq[DocumentEntry],
     admits: DocumentEntry => Boolean,
@@ -80,7 +80,7 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
       documents = shown.map(e => DocumentInfo(
         id = e.documentId, filename = e.metadata.getOrElse("filename", e.documentId), chunkCount = e.chunkCount,
         metadata = e.metadata, createdAt = Some(e.indexedAt),
-        collection = e.collection.orElse(e.metadata.get("collection")), updatedAt = Some(e.updatedAt)
+        collection = Some(e.collection.getOrElse("default")), updatedAt = Some(e.updatedAt)
       )),
       total = all.size, page = page, pageSize = pageSize, hasMore = offset + shown.size < all.size
     ).asJson
@@ -117,6 +117,48 @@ class DocumentListingSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private val tokens = Seq(
     Set("eng"), Set("eng/api"), Set("a%"), Set("a_"), Set("a\\"), Set("a"), Set("default", "hr"), Set.empty[String]
   )
+
+  "Document details and collection filters" should "use the registered collection rather than stale metadata" in withContainers { pg =>
+    ragService(freshDatabase(pg)).use { service =>
+      val now = Instant.parse("2026-01-01T00:00:00Z")
+      // The registry uses None for the default collection. Older documents can still name
+      // another collection in their user metadata, which is not the access or listing rule.
+      val stale = DocumentEntry("legacy-default", "hash", 0, Map("collection" -> "eng"), None, now, now)
+      val plain = stale.copy(documentId = "plain-default", metadata = Map.empty)
+      val named = stale.copy(documentId = "named", collection = Some("eng"), metadata = Map("collection" -> "default"))
+      val restricted = TestAuth.token(Set("documents:read"), Some(Set("default")))
+      def detail(id: String, caller: Principal = TestAuth.Admin): IO[(Status, Json)] =
+        DocumentRoutes.routes(service).asPrincipal(caller).orNotFound
+          .run(Request[IO](Method.GET, Uri.unsafeFromString(s"/api/v1/documents/$id")))
+          .flatMap(r => r.as[Json].map(r.status -> _))
+      def names(response: (Status, Json)): Set[String] = {
+        response._1 shouldBe Status.Ok
+        response._2.hcursor.downField("documents").values.get.map(_.hcursor.get[String]("id").toOption.get).toSet
+      }
+      for {
+        _ <- createPublic(service, "eng")
+        _ <- List(stale, plain, named).traverse_(service.getDocumentRegistry.put)
+        legacy <- detail(stale.documentId, restricted)
+        ordinary <- detail(plain.documentId)
+        explicitlyNamed <- detail(named.documentId)
+        default <- get(service, TestAuth.Admin, Map("collection" -> "default"))
+        eng <- get(service, TestAuth.Admin, Map("collection" -> "eng"))
+        restrictedDefault <- get(service, restricted, Map("collection" -> "default"))
+        restrictedEng <- get(service, restricted, Map("collection" -> "eng"))
+        hidden <- detail(named.documentId, restricted)
+      } yield {
+        val details = Seq(legacy, ordinary, explicitlyNamed)
+        details.map(_._1) shouldBe Seq.fill(3)(Status.Ok)
+        details.map(_._2.hcursor.get[String]("collection")) shouldBe Seq(Right("default"), Right("default"), Right("eng"))
+        legacy._2.hcursor.downField("metadata").get[String]("collection") shouldBe Right("eng")
+        names(default) shouldBe Set(stale.documentId, plain.documentId)
+        names(eng) shouldBe Set(named.documentId)
+        names(restrictedDefault) shouldBe Set(stale.documentId, plain.documentId)
+        names(restrictedEng) shouldBe empty
+        hidden._1 shouldBe Status.NotFound
+      }
+    }.unsafeRunSync()
+  }
 
   "GET /api/v1/documents" should "list what filtering in memory did, for every caller" in withContainers { pg =>
     ragService(freshDatabase(pg)).use { service =>

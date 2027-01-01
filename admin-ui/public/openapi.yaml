@@ -3775,6 +3775,7 @@ components:
           format: date-time
         collection:
           type: string
+          description: Registered collection, or default if the registry names none; not inferred from metadata.
         updatedAt:
           type: string
           format: date-time

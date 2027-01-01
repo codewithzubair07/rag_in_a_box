@@ -308,7 +308,7 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
         connection,
         inScope(connection, collections) ++
           List(Condition(ReadableBy, auth.isAdmin, principalIds(connection, auth))) ++
-          collection.toList.map(Condition("COALESCE(collection, metadata->>'collection') = ?", _)) ++
+          collection.toList.map(Condition("COALESCE(collection, 'default') = ?", _)) ++
           // Both sides lower-cased by the database, so they always agree (in a database with the C locale,
           // for ASCII letters only). A missing filename shows as the id, which is searched anyway
           search.toList.map(q => Condition(

@@ -299,7 +299,9 @@ curl "http://localhost:8080/api/v1/documents?collection=docs/guides&search=insta
 }
 ```
 
-`total` is the number of documents matching the filters across all pages.
+`total` is the number of documents matching the filters across all pages. The top-level `collection`
+is the registry's collection (`default` if it names none), also used by the collection filter.
+It takes precedence over any older collection name in the document's metadata.
 
 `indexed` is `false` while this version is [not searchable yet](#not-indexed). Then `waitingSince` says since when, and for
 administrators `indexingError` says why the last attempt failed. `chunkCount` counts the chunks that are indexed,
